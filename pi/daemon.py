@@ -5860,7 +5860,7 @@ WIFI_PS_TICK_S = float(os.environ.get("VIBB_WIFI_PS_TICK", "15"))
 _PS_KICK = threading.Event()
 
 
-def _streaming_now():
+def _streaming_now(skip_marker=False):
     """True while audio streams OVER THE NETWORK (Spotify, or mpv on a
     remote URL); False when idle/cached; None when it CANNOT be known
     right now. go-librespot's api blocks while it loads a track — which
@@ -5873,7 +5873,7 @@ def _streaming_now():
     # NOW, whatever the api says — during a /next the api can answer with
     # an idle-looking state mid-load, and the governor flipped PS ON in
     # the middle of the CDN fetch (field 2026-07-18 20:26:32, 23s skip)
-    if _radio.busy():
+    if not skip_marker and _radio.busy():
         return True
     with ORCH.lock:
         alive = ORCH._mpv_alive()
@@ -6109,7 +6109,13 @@ def _sweep_busy_now():
     from the cache. _audible_now gated this before and paused for every
     kind of sound; the soloist warm pass had the narrower rule all along
     (not(audible and streaming)) — this aligns the two."""
-    streaming = _streaming_now()
+    # While a warm pass runs, the BUSY marker is the pass's OWN: its poll
+    # loop touches it every tick (for the wifi power-save governor), and
+    # reading it here made every pass abort itself in its first second —
+    # "box quiet — retrying … queued … box busy — aborting", all at
+    # 17:31:03 (field, the first cutover 2026-11-29; an AM-103 regression,
+    # the gate before it never read the marker).
+    streaming = _streaming_now(skip_marker=_radio.warming())
     if streaming is None or streaming:
         return True   # streaming, or cannot tell (api blocked mid-load)
     if ORCH.source == "sonos":

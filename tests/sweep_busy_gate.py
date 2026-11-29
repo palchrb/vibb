@@ -74,6 +74,7 @@ print("6. blocked api + running unit: busy (unknown is busy) OK")
 daemon._radio.touch_busy()
 assert daemon._sweep_busy_now() is True
 os.remove(daemon._radio.BUSY_FILE) if hasattr(daemon._radio, "BUSY_FILE") else None
+_real_busy = daemon._radio.busy
 daemon._radio.busy = lambda: False
 print("7. a start/skip in flight (BUSY marker): busy OK")
 
@@ -88,5 +89,24 @@ print("8. sonos playing: not busy OK")
 src = open(os.path.join(REPO, "pi", "daemon.py")).read()
 assert "_library.BUSY_CHECK = _sweep_busy_now" in src
 print("9. BUSY_CHECK is the radio-aware gate OK")
+
+
+# 10. the warm pass must not abort itself: its poll loop touches BUSY and
+#     WARMING every tick, and the gate read that BUSY marker as a stream
+#     — every pass died in its first second (field 2026-11-29). With the
+#     warming marker fresh the BUSY marker is the pass's own; a real
+#     stream still trips the gate.
+orch.source = "mpv"
+daemon._radio.busy = _real_busy
+MPV["pause"] = True
+daemon._radio.touch_busy()
+assert daemon._sweep_busy_now() is True, "a start/skip in flight stays busy"
+daemon._radio.touch_warming()
+assert daemon._sweep_busy_now() is False, "the pass's own marker is not a stream"
+daemon.spotify_playing = lambda: True
+assert daemon._sweep_busy_now() is True, "a real stream aborts the pass"
+daemon.spotify_playing = lambda: False
+MPV["pause"] = False
+print("10. a warm pass does not read its own BUSY marker as a stream OK")
 
 print("SWEEP BUSY GATE OK — the sweep yields to streams and BT, never to a cached file on the HAT or a Sonos.")
