@@ -202,4 +202,18 @@ HEALTH.update(days_left=80)
 assert U.update(URL, BIN, budget_s=30, force=True)["result"] == "updated", "--force ignores the threshold"
 print("7. download only near expiry (or expired/unknown/forced); the check stays free OK")
 
+# 8. one updater at a time: a timer run while another holds the lock skips
+#    (two runs shared the download tmp and soloist.new — ETXTBSY on the
+#    first cutover, 2026-11-29); a forced run waits its turn instead
+import fcntl
+_lk = open(BIN + ".lock", "w")
+fcntl.flock(_lk, fcntl.LOCK_EX)
+r = U.update(url=URL, dest=BIN)
+assert r == {"result": "skipped", "why": "locked"}, r
+threading.Timer(0.5, _lk.close).start()
+_t = time.monotonic()
+r = U.update(url=URL, dest=BIN, force=True)
+assert time.monotonic() - _t >= 0.4 and r["result"] != "skipped", r
+print("8. a second run skips while one is in flight; a forced run waits OK")
+
 print("\nall soloist_updater checks passed")

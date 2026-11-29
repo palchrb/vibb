@@ -279,13 +279,32 @@ def update(url=URL, dest=BIN, budget_s=BUDGET_S, force=False):
     """The whole ladder. Returns a dict: {"result": current|updated|deferred|
     skipped, ...}. Never raises for the timer's sake; errors land in the
     dict and the state file."""
-    st = state()
     if not clock_trusted():
         log("clock not trusted yet (no RTC) — skipping this run")
         return {"result": "skipped", "why": "clock"}
     if not force and _busy():
         log("box is busy (audio or hands on it) — skipping this run")
         return {"result": "skipped", "why": "busy"}
+    # ONE updater at a time. install.sh enables the timer (which fires at
+    # once when the box has been up > OnBootSec) and then runs the forced
+    # fetch: two runs shared soloist.download.tmp and soloist.new, and the
+    # loser died on ETXTBSY — opening for write the file the other was
+    # executing for --version (field, first cutover 2026-11-29).
+    import fcntl
+    lock = open(dest + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if force else fcntl.LOCK_NB))
+    except OSError:
+        lock.close()
+        log("another update run is in flight — skipping this one")
+        return {"result": "skipped", "why": "locked"}
+    try:
+        return _update_locked(url, dest, budget_s, force, state())
+    finally:
+        lock.close()
+
+
+def _update_locked(url, dest, budget_s, force, st):
     deadline = time.monotonic() + budget_s
     tmp = dest + ".download.tmp"
     for stale in os.listdir(os.path.dirname(dest) or "."):
