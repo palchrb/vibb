@@ -97,5 +97,44 @@ rec._ifaces_added(btwatchd.dev_path(rec.target), {})
 assert ATT and rec.backoff == btwatchd.BACKOFF_MIN_S
 print("5. device-appeared evidence revives a parked ladder OK")
 
+# 6. AM-113: a speaker OFF AT BOOT never dropped — the first failed page
+#    starts the absent clock but not the fresh-drop window: the ladder's own
+#    step, and the log names the wait actually scheduled (field 2026-11-29:
+#    "next blind attempt in 300s", paged every 20 s for 2.5 min)
+LOG = []
+btwatchd.log = LOG.append
+SCHED.clear()
+rec.attempt = lambda why, **kw: None
+rec.state, rec.connecting = "WAITING", None
+rec.disconnected_since, rec.never_dropped = None, False
+rec.backoff = 40.0
+rec._attempt_failed("Failed")
+assert rec.never_dropped and rec.disconnected_since is not None
+assert SCHED == [40.0], SCHED
+assert LOG[-1] == "connect failed (Failed) — next blind attempt in 40s", LOG
+# a real drop afterwards is fresh again (someone power-cycling it)
+SCHED.clear()
+rec.disconnected_since, rec.never_dropped = None, True
+rec.target = "AA:BB:CC:DD:EE:FF"
+rec._notify_lost = lambda: None
+rec._props_changed("org.bluez.Device1", {"Connected": False},
+                   None, path=btwatchd.dev_path(rec.target))
+assert rec.never_dropped is False
+SCHED.clear()
+rec.state, rec.connecting, rec.backoff = "WAITING", None, 40.0
+rec._attempt_failed("Failed")
+assert SCHED == [btwatchd.RECENT_RETRY_S], SCHED
+assert LOG[-1].endswith(f"in {int(btwatchd.RECENT_RETRY_S)}s (fresh drop)"), LOG[-1]
+# and a play press inside a boot failure's window gets the rest of it
+rec.disconnected_since, rec.never_dropped = time.monotonic() - 30, True
+rec.refusals = 0   # the un-committed drop above counted one; a refusing peer keeps its ladder
+rec._kicked()
+assert rec.never_dropped is False
+SCHED.clear()
+rec.state, rec.connecting, rec.backoff = "WAITING", None, 40.0
+rec._attempt_failed("Failed")
+assert SCHED == [btwatchd.RECENT_RETRY_S], SCHED
+print("6. AM-113: off at boot = patient ladder, honest log; a real drop or a play press is fresh OK")
+
 print("BT ABSENT PARK OK — a speaker off for the night stops costing "
       "radio TX, and every wake path stays instant and event-driven.")

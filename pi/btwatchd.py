@@ -190,6 +190,10 @@ class Reconnector:
         self.kick_monitor = None     # ditto, for the connect-now kick
         self.announced = None        # last output we told vibbd about
         self.disconnected_since = None  # when the target went away
+        # AM-113: disconnected_since was stamped by a FAILED PAGE, not by a
+        # drop — the speaker was never here (off at boot). It still runs
+        # the absent clock, but it is no reason for the fresh-drop window
+        self.never_dropped = False
         self._pcm_waiting = False    # a bt announcement awaits the PCM
         self._nudged = False         # one A2DP nudge per steady period
         self._committed = False      # this steady period reached audio
@@ -237,6 +241,7 @@ class Reconnector:
                 else:
                     self.state = "WAITING"
                     self._nudged = False  # fresh nudge for the next link
+                    self.never_dropped = False  # a real drop (AM-113)
                     committed, self._committed = self._committed, False
                     if self.disconnected_since is None:
                         self.disconnected_since = time.monotonic()
@@ -333,6 +338,10 @@ class Reconnector:
             if self.disconnected_since is None \
                     or now - self.disconnected_since > RECENT_DROP_S:
                 self.disconnected_since = now
+            # someone wants the speaker NOW: the fast window applies, but
+            # only what is left of it — the stamp rule above still bounds
+            # a mashing kid (AM-113)
+            self.never_dropped = False
         self.attempt("output switched to bt", debounce=True)
 
     def _mac_file_changed(self, *_args):
@@ -740,10 +749,12 @@ class Reconnector:
                 return
             else:
                 self.state = "WAITING"
-        log(f"connect failed ({detail}) — next blind attempt in "
-            f"{int(self.backoff)}s")
         if self.disconnected_since is None:
+            # no drop came first: the speaker was simply not there (off at
+            # boot, field 2026-11-29) — the absent clock starts, the
+            # fresh-drop window does not (AM-113)
             self.disconnected_since = time.monotonic()
+            self.never_dropped = True
         # NO automatic switch to the built-in speaker (owner decision
         # 2026-08-13). It used to flip the output here once the speaker
         # had been away FALLBACK_S. Nothing played through it at the
@@ -759,13 +770,18 @@ class Reconnector:
         # with no bt target at all, local is the only output there is.)
         away_s = time.monotonic() - self.disconnected_since
         if away_s >= ABSENT_AFTER_S:
+            log(f"connect failed ({detail})")
             log(f"speaker away {int(away_s / 60)} min — parking blind pages "
                 "(an inbound page, nearby evidence or a play press wakes "
                 "them instantly)")
             return  # stay in WAITING, just stop paying for politeness
-        fresh = away_s < RECENT_DROP_S
-        self.schedule(min(self.backoff, RECENT_RETRY_S) if fresh
-                      else self.backoff, None)
+        fresh = away_s < RECENT_DROP_S and not self.never_dropped
+        wait = min(self.backoff, RECENT_RETRY_S) if fresh else self.backoff
+        # the wait ACTUALLY scheduled: the log used to print the ladder's
+        # step while the fresh window paged every 15 s (AM-113)
+        log(f"connect failed ({detail}) — next blind attempt in {int(wait)}s"
+            + (" (fresh drop)" if fresh and wait < self.backoff else ""))
+        self.schedule(wait, None)
         self.backoff = min(self.backoff * 2, BACKOFF_MAX_S)
 
     def _finish_attempt(self):
