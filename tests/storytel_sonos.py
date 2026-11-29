@@ -471,5 +471,36 @@ assert "sonos poll tick failed" in src, \
     "one guard around the whole tick, not point defences"
 print("20. a raising poller tick cannot kill the thread OK")
 
+# 21. THE LENGTH VANISHING IS JOURNALLED (field 2026-11: it went missing
+#     after a long pause, sporadically). One line when it goes and one when
+#     it comes back, never one per poll, and never the signed url itself.
+lines = []
+_orig_log = daemon.log
+daemon.log = lines.append
+try:
+    daemon._dur_seen = None
+    signed = ("https://cdn.example/a?consumableId=c42&token=SECRET"
+              "0123456789")
+    daemon._sonos_dur_note("poll", 0, {"dur_s": 3600, "uri": signed,
+                                       "dur_from_shelf": True})
+    assert lines == [], "a normal start is not news"
+    daemon._sonos_dur_note("poll", 0, {"dur_s": 3600, "uri": signed,
+                                       "dur_from_shelf": True})
+    daemon._sonos_dur_note("live", 0, {"dur_s": 0, "uri": signed,
+                                       "transport": "PAUSED_PLAYBACK"})
+    daemon._sonos_dur_note("poll", 0, {"dur_s": 0, "uri": signed})
+    assert len(lines) == 1 and "GONE" in lines[0] and "[live]" in lines[0] \
+        and "cid=c42" in lines[0], lines
+    daemon._sonos_dur_note("poll", 0, {"dur_s": 3600, "uri": signed,
+                                       "dur_from_shelf": True})
+    assert len(lines) == 2 and "3600s via shelf" in lines[1], lines
+    assert not any("SECRET" in ln or "token" in ln for ln in lines), \
+        "the signed url's token must never reach the journal"
+finally:
+    daemon.log = _orig_log
+assert src.count("_sonos_dur_note(") >= 3, \
+    "noted from the poller AND from the live refresh (it replaces raw)"
+print("21. the length appearing/vanishing is journalled once, token-free OK")
+
 print("\nSTORYTEL ON SONOS OK — the url is minted at the last moment, the "
       "queue keeps the local key, and a failed mint never kills a thread.")

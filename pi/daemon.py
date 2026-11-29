@@ -478,6 +478,37 @@ def log(msg):
     print(f"vibbd: {msg}", flush=True)
 
 
+_dur_seen = None   # (had a length, where it came from) at the last note
+
+
+def _sonos_dur_note(where, raw, snap):
+    """Journal the Sonos length only when it APPEARS or VANISHES (field
+    2026-11: it sporadically went missing after a long pause, cause
+    unknown). One line per change, never per poll: where the snapshot
+    came from, what the speaker itself reported, and which fallback (if
+    any) supplied the value. The signed url is never logged — only its
+    scheme and consumableId."""
+    global _dur_seen
+    snap = snap or {}
+    dur = snap.get("dur_s")
+    src = ("none" if not dur else "shelf" if snap.get("dur_from_shelf")
+           else "speaker" if raw else "carried")
+    key = (bool(dur), src)
+    if key == _dur_seen:
+        return
+    first = _dur_seen is None
+    _dur_seen = key
+    if first and dur:
+        return  # a normal start is not news
+    uri = str(snap.get("uri") or "")
+    cid = (urllib.parse.parse_qs(urllib.parse.urlsplit(uri).query)
+           .get("consumableId") or [None])[0]
+    log(f"sonos dur: {'%ds' % dur if dur else 'GONE'} via {src} "
+        f"[{where}] speaker={raw!r} transport={snap.get('transport')} "
+        f"ours={snap.get('ours')} stale={snap.get('stale_s')} "
+        f"uri={uri.split(':', 1)[0] or '-'} cid={cid}")
+
+
 def player_path():
     p = os.path.join(_here, "player.py")
     return p if os.path.exists(p) else "/usr/local/bin/vibb-player"
@@ -1367,6 +1398,7 @@ class Orchestrator:
             if snap.get("armed") and snap.get("rel_s") is not None:
                 self.sonos_snap = snap
                 self.sonos_snap_at = time.monotonic()
+                _sonos_dur_note("live", snap.get("dur_s"), snap)
         except (_renderer.SidecarDown, ValueError):
             pass
 
@@ -4750,6 +4782,7 @@ def _sonos_poller():
         except _renderer.SidecarDown:
             continue  # keep the LAST snapshot — it goes stale honestly,
             #           and stale reads as not-playing; never zeroed
+        raw_dur = snap.get("dur_s")
         try:
 
             pend = ORCH.sonos_pending
@@ -4802,6 +4835,7 @@ def _sonos_poller():
                             snap = dict(snap, dur_s=kept)
                 ORCH.sonos_snap = snap
                 ORCH.sonos_snap_at = time.monotonic()
+            _sonos_dur_note("poll", raw_dur, ORCH.sonos_snap)
             opt = ORCH.sonos_opt_tr
             if opt:
                 if (snap.get("transport") == opt[0]
