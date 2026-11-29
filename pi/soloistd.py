@@ -1681,8 +1681,24 @@ class Handler(BaseHTTPRequestHandler):
                 elif warming and path in ("/player/pause", "/player/volume", "/player/shuffle_context"):
                     self._send(200, {"ok": True, "result": {"type": "command_result", "warming": True}})
                     return
-                if path.startswith("/player/"):
-                    ENGINE._frozen = None      # the box acts: the live child speaks for itself (AM-88)
+                if ENGINE._frozen is not None and path in (
+                        "/player/resume", "/player/playpause", "/player/next",
+                        "/player/prev", "/player/seek"):
+                    # AM-109: after a pass the restored child holds the PASS's
+                    # last track, not the kid's. A bare resume/skip here played
+                    # a song from the warmed list (field 2026-11-29 18:13,
+                    # "Bette Davis Eyes" from 80s stemning). The snapshot says
+                    # stopped, so the daemon replays the context; refuse the
+                    # rest rather than play the wrong item.
+                    self._send(409, {"error": "no-session",
+                                     "detail": "the engine holds a warm pass's track — play the context"})
+                    return
+                if path == "/player/play":
+                    # ONLY a play lifts the snapshot (AM-88/109): it loads the
+                    # kid's context. A volume or pause before it — player.py
+                    # sets the volume first — lifted it too, and the live
+                    # status then showed the pass's track as loaded
+                    ENGINE._frozen = None
                 if path == "/player/play":
                     ok, r = ENGINE.play(body)
                 elif path == "/player/pause":

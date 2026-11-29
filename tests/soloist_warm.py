@@ -311,6 +311,35 @@ assert st["stopped"] is False and st["track"]["uri"] == TRACKS[0], st
 p.terminate(); p.wait(5)
 print("W14. after a pass /status keeps the kid's track until the box acts OK")
 
+# ---- W15: after a pass only a PLAY lifts the snapshot; a bare resume is refused (AM-109)
+fresh_fake("fast")
+install_pw_dump("follow", null=True)
+p, base, data = start_sidecar()
+wait_state(base, "ok")
+assert post(base, "/player/play", {"uri": CTX})[1]["ok"]
+time.sleep(0.3)
+assert post(base, "/player/pause")[1]["ok"]
+time.sleep(0.3)
+post(base, "/cache/download", {"uri": CTX})
+h = wait_for(base, lambda h: h["warming"] is None and h["warm_last"], 90, "pass")
+wait_state(base, "ok")
+post(base, "/player/volume", {"volume": 45})          # player.py does this first
+st = get(base, "/status")[1]
+assert st["track"]["uri"] == TRACKS[0] and st["stopped"] is True, \
+    f"a volume must not lift the snapshot: {st}"
+for path in ("/player/resume", "/player/playpause", "/player/next"):
+    code, r = post(base, path)
+    assert code == 409 and r.get("error") == "no-session", (path, code, r)
+time.sleep(0.3)
+assert FAKE.status != "playing", "the pass's track must never start from a bare resume"
+assert post(base, "/player/play", {"uri": CTX})[1]["ok"]
+time.sleep(0.5)
+st = get(base, "/status")[1]
+assert st["stopped"] is False and st["track"]["uri"] == TRACKS[0], st
+assert post(base, "/player/pause")[0] == 200, "after the play, controls work again"
+p.terminate(); p.wait(5)
+print("W15. after a pass only a play lifts the snapshot; resume/skip refused OK")
+
 # ---- W6: a stalled link ------------------------------------------------------------
 fresh_fake("stall")
 install_pw_dump("follow", null=True)
