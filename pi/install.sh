@@ -1440,8 +1440,11 @@ done
 if [[ $SPOTIFY_ENGINE == soloist ]]; then
   echo "==> [8/8] Spotify (Soloist): the login happens in the PWA"
   echo
-  echo "    Fresh box: fetch the build first —  sudo systemctl start vibb-soloist-update.service"
-  echo "    Then in the PWA's Spotify card: paste the Soloist API key, tap Pair,"
+  # only when it is true: the line read as an owed step on every re-run
+  if [[ ! -x /usr/local/bin/soloist ]]; then
+    echo "    No Soloist build yet: fetch it first —  sudo systemctl start vibb-soloist-update.service"
+  fi
+  echo "    In the PWA's Spotify card: paste the Soloist API key, tap Pair,"
   echo "    and pick \"$DEVICE_NAME\" under Devices in the Spotify app."
   print_token
   exit 0
