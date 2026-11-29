@@ -261,6 +261,44 @@ def _kick_soloist_update(why):
 _WARM = {"at": 0.0, "val": None}
 
 
+SOLOIST_LOCK = os.environ.get("VIBB_SOLOIST_LOCK_CMD",
+                              "/usr/local/bin/vibb-soloist-lock")
+SOLOIST_PAIR_WATCH_S = float(os.environ.get("VIBB_SOLOIST_PAIR_WATCH_S", "240"))
+
+
+def _soloist_lock(state):
+    """vibb-soloist-lock on|off (AM-110). Never raises: a missing script or
+    nft only means the box stays as open as it was."""
+    try:
+        r = subprocess.run([SOLOIST_LOCK, state], capture_output=True,
+                           text=True, timeout=10)
+        out = ((r.stdout or r.stderr) or "").strip()
+        if out:
+            log(out)
+    except Exception as e:   # the Pair proxy must answer whatever this does
+        log(f"soloist lock {state}: {e.__class__.__name__}")
+
+
+def _soloist_relock_after_pair():
+    """Close the lock once the sidecar's pairing is over (it runs
+    `soloist --pair` for up to 180 s), or at the watch's end whatever it
+    says — the box is never left open by a pairing that hung."""
+    def watch():
+        end = time.monotonic() + SOLOIST_PAIR_WATCH_S
+        time.sleep(2)
+        while time.monotonic() < end:
+            try:
+                with urllib.request.urlopen(_spotify.API + "/soloist/health",
+                                            timeout=3) as r:
+                    if not json.loads(r.read() or b"{}").get("pairing"):
+                        break
+            except (OSError, ValueError):
+                pass
+            time.sleep(2)
+        _soloist_lock("on")
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def _warming():
     """The sidecar's running pass (4d), or None — read at most every 5 s so
     the screen's 1/s /status poll never queues behind the sidecar."""
@@ -4004,9 +4042,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(409, {"error": "engine-not-soloist"})
                 else:
                     try:
+                        # the Connect lock hides the box from every phone
+                        # on the LAN — the pairing phone too (AM-110).
+                        # Open it for this pairing only; a watcher closes
+                        # it again when the sidecar says pairing is over
+                        _soloist_lock("off")
                         code, r = _sidecar_post("/soloist/pair")
+                        if code == 202:
+                            _soloist_relock_after_pair()
+                        else:
+                            _soloist_lock("on")
                         self._send(code, r)
                     except OSError as e:
+                        _soloist_lock("on")
                         self._send(503, {"error": "engine-unreachable",
                                          "detail": e.__class__.__name__})
             elif self.path == "/backup/configure":

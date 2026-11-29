@@ -127,6 +127,11 @@ Environment=VIBB_RUN=/run
 Environment="VIBB_DEVICE_NAME=${DEVICE_NAME:-Vibb}"
 $(audio_stack_unit_env)
 ExecStart=/opt/vibb/venv/bin/python3 /usr/local/bin/vibb-soloistd
+# The Connect lock (AM-110): only the paired account sees the box. '+' runs
+# it as root (nft), '-' never fails the unit over it; loaded on EVERY start
+# because nft pins the cgroup's id, which a restart replaces
+ExecStartPost=-+/usr/local/bin/vibb-soloist-lock on
+ExecStopPost=-+/usr/local/bin/vibb-soloist-lock off
 Restart=on-failure
 RestartSec=5
 
@@ -218,6 +223,7 @@ spotify_engine_apply() {
     # a running unit alone, and the first Zero (2026-09-05 23:00) ran the
     # old sidecar for an hour after install — /cache/download answered 404
     install_if_changed 755 "$SCRIPT_DIR/soloistd.py" "$_SE_ROOT/usr/local/bin/vibb-soloistd" && _se_changed=1
+    install_if_changed 755 "$SCRIPT_DIR/soloist-lock.sh" "$_SE_ROOT/usr/local/bin/vibb-soloist-lock" && _se_changed=1
     _se_write_soloistd_unit && _se_changed=1      # a changed unit (AM-86's limits) needs a restart too
     _se_write_update_units
     systemctl daemon-reload
@@ -246,6 +252,10 @@ spotify_engine_apply() {
     if [[ -e $_SE_ETC/systemd/system/vibb-soloistd.service ]]; then
       systemctl disable --now vibb-soloist-update.timer >/dev/null 2>&1 || true
       systemctl disable --now vibb-soloistd.service >/dev/null 2>&1 || true
+      # the unit's ExecStopPost drops the lock; belt and braces for a unit
+      # file from before it (go-librespot has its own lock)
+      [[ -x $_SE_ROOT/usr/local/bin/vibb-soloist-lock ]] \
+        && "$_SE_ROOT/usr/local/bin/vibb-soloist-lock" off >/dev/null 2>&1 || true
       _se_say "soloistd disabled (rollback)"   # same /etc unit: no mask possible
     fi
     systemctl unmask go-librespot.service >/dev/null 2>&1 || true

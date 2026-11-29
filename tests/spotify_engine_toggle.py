@@ -40,6 +40,9 @@ def run(engine, stack, sidecar=True, apply=True, fail_enable=False, root=None):
         os.symlink(os.path.join(PI, f), os.path.join(sd, f)) if not os.path.exists(os.path.join(sd, f)) else None
     if sidecar:
         open(os.path.join(sd, "soloistd.py"), "w").write("#!/usr/bin/env python3\n")
+        # the Connect lock ships with the sidecar (AM-110)
+        if not os.path.exists(os.path.join(sd, "soloist-lock.sh")):
+            os.symlink(os.path.join(PI, "soloist-lock.sh"), os.path.join(sd, "soloist-lock.sh"))
     os.makedirs(os.path.join(root, "etc/vibb"), exist_ok=True)
     if stack:
         open(os.path.join(root, "etc/vibb/audio-stack"), "w").write(stack + "\n")
