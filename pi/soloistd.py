@@ -710,8 +710,14 @@ class Engine:
             r = subprocess.run([SOLOIST, "-n", DEVICE_NAME, "-k", key, "-D", DATA_DIR, "-p"],
                                capture_output=True, text=True, timeout=PAIR_MAX_S)
             log(f"pair exited rc={r.returncode}: {(r.stdout or r.stderr).strip()[-120:]}")
-        except (OSError, subprocess.TimeoutExpired) as e:
-            log(f"pair failed: {e!r}")
+        except subprocess.TimeoutExpired:
+            # never repr() this one: it carries the argv, and the argv
+            # carries the API key — it landed in the journal on the first
+            # cutover (2026-11-29)
+            log(f"pair timed out after {PAIR_MAX_S:.0f}s — nobody picked "
+                f"\"{DEVICE_NAME}\" in the Spotify app; tap Pair again")
+        except OSError as e:
+            log(f"pair failed: {e.__class__.__name__}: {e.strerror or e}")
         finally:
             self.pairing = False
             self.state = "starting"

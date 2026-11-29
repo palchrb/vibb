@@ -261,6 +261,14 @@ assert post(base, "/soloist/pair")[0] == 409
 p.terminate(); p.wait(5)
 print("9. pair: child stopped, --pair stored the session, child back; no key -> 409 OK")
 
+# 9b. the pair timeout must never be repr()'d into the journal: it carries
+#     the argv, and the argv carries the API key (field 2026-11-29)
+_src = open(os.path.join(REPO, "pi", "soloistd.py"), encoding="utf-8").read()
+_i = _src.index("def _pair_run")
+assert "{e!r}" not in _src[_i:_src.index("def _maybe_bind_check")], \
+    "a subprocess exception in _pair_run would log the key"
+print("9b. a pair timeout is logged without the argv OK")
+
 # 10. the restore grace: a fresh child answers logged_in=false while it
 #     restores the stored session (the Zero: ~1 s) — 'starting' inside the
 #     grace (the daemon fast-fails a tap on needs-pair, AM-48); a child that
