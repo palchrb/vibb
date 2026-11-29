@@ -108,6 +108,7 @@ WS_PROTOCOL = "v1.api.smartspeaker.audio"
 WS_WAKE_MIN_S = 1.0       # at most one event-driven poll a second
 WS_IDLE_S = 60.0          # silence this long -> ask for status (heartbeat)
 WS_BACKOFF_S = (1, 2, 5, 15, 60, 300)
+STATE_WAIT_MAX_S = 30.0   # longest a /state?wait= may hold (AM-115)
 
 
 def log(msg):
@@ -156,6 +157,15 @@ def _save_cache(cache):
     with open(tmp, "w") as f:
         json.dump(cache, f)
     os.replace(tmp, CACHE_FILE)
+    # AM-115: the event socket dials the CACHED ip. A speaker that got a
+    # new DHCP lease failed every dial and the socket backed off to 300 s
+    # — push events were gone for five minutes after the rescan had
+    # already found the new address. A changed ip reconnects at once.
+    sock = globals().get("EVENTS_SOCKET")
+    if sock is not None and sock.uid and sock.ip:
+        rec = (cache.get("players") or {}).get(sock.uid) or {}
+        if rec.get("ip") and rec["ip"] != sock.ip:
+            sock.kick()
 
 
 def _reachable(ip, timeout=1.0):
@@ -528,6 +538,7 @@ class Session:
         self.uri = None          # what WE set (ours-detection)
         self.snapshot = {"armed": False, "seq": 0, "stale_s": None}
         self._seq = 0
+        self._published = threading.Condition()  # /state?wait= (AM-115)
         self._frozen = 0         # consecutive PLAYING polls with same pos
         self._last_pos = None
         self._retried_at = None
@@ -558,7 +569,23 @@ class Session:
             # the DAEMON owns identity and acts on it (adopt); published
             # on every snapshot until cleared so no tick can drop it
             snap["stream_moved"] = self._moved
-        self.snapshot = snap
+        with self._published:
+            self.snapshot = snap
+            self._published.notify_all()
+
+    def wait_newer(self, seq, max_s):
+        """Hold a /state read until a snapshot other than `seq` exists, or
+        max_s passes (AM-115). The event socket made THIS process hear a
+        pause from the Sonos app within a second, but vibbd read us every
+        5 s, so the card still lagged up to 5 s. Now vibbd asks with the
+        seq it has and gets the next one the moment it is published.
+        `!=`, not `>`: a restarted sidecar counts from 0 again, and a
+        caller holding a higher seq must get an answer at once, not after
+        the whole wait."""
+        with self._published:
+            self._published.wait_for(lambda: self._seq != seq,
+                                     timeout=max(0.0, min(max_s,
+                                                          STATE_WAIT_MAX_S)))
 
     def state(self):
         snap = dict(self.snapshot)
@@ -1144,6 +1171,7 @@ class EventSocket:
         self.s = session
         self.ws = None
         self.uid = None
+        self.ip = None           # the address last dialled (AM-115)
         self.healthy = False
         self._last_wake = 0.0
         self._timer = None
@@ -1266,7 +1294,7 @@ class EventSocket:
                     rec = _load_cache()["players"].get(uid)
                 if rec is None:
                     raise LookupError("uid not cached")
-                self.uid = uid
+                self.uid, self.ip = uid, rec["ip"]
                 self._setup(rec["ip"], uid)
                 fails = 0
                 quiet = time.monotonic()
@@ -1366,6 +1394,12 @@ class Handler(BaseHTTPRequestHandler):
 
                 threading.Thread(target=probe, daemon=True).start()
                 done.wait(timeout=1.5)
+            elif q.get("wait"):
+                try:
+                    SESSION.wait_newer(int(q["wait"][0]),
+                                       float(q.get("max", ["5"])[0]))
+                except ValueError:
+                    pass  # a malformed wait is a plain read
             self._send(200, SESSION.state())
         elif u.path == "/players":
             q = urllib.parse.parse_qs(u.query)

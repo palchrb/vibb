@@ -186,4 +186,56 @@ assert "threading.Thread(target=EVENTS_SOCKET.run" in src
 assert src.count("_events_kick()") >= 2
 print("7. wired into main(), play and adopt OK")
 
+# 8. AM-115: /state?wait=<seq> holds until a NEWER snapshot exists — the
+#    socket heard a pause within a second, vibbd read us every 5 s.
+s8 = sonosd.Session()
+s8.publish(transport="PLAYING")
+have = s8.state()["seq"]
+t0 = time.monotonic()
+threading.Timer(0.3, lambda: s8.publish(transport="PAUSED_PLAYBACK")).start()
+s8.wait_newer(have, 5)
+took = time.monotonic() - t0
+assert 0.2 < took < 2 and s8.state()["transport"] == "PAUSED_PLAYBACK", took
+t0 = time.monotonic()
+s8.wait_newer(s8.state()["seq"], 0.4)       # nothing new: the max holds
+assert 0.3 < time.monotonic() - t0 < 2
+t0 = time.monotonic()
+s8.wait_newer(999, 5)                       # a restarted sidecar's seq is
+assert time.monotonic() - t0 < 0.2          # LOWER: answer at once
+src = open(os.path.join(REPO, "pi", "sonosd.py"), encoding="utf-8").read()
+assert "SESSION.wait_newer(" in src and "STATE_WAIT_MAX_S" in src
+print("8. /state?wait= answers on the next snapshot, at most max, "
+      "at once after a restart OK")
+
+# 9. AM-115: a speaker's new DHCP address reconnects the socket at once —
+#    it dials the CACHED ip and had backed off to 300 s
+ev9 = sonosd.EventSocket(sess)
+ev9.uid, ev9.ip = UID, "10.0.0.5"
+old_sock = sonosd.EVENTS_SOCKET
+sonosd.EVENTS_SOCKET = ev9
+try:
+    sonosd._save_cache({"players": {UID: {"ip": "10.0.0.5"}}})
+    assert not ev9._kick.is_set(), "same address: nothing to do"
+    sonosd._save_cache({"players": {UID: {"ip": "10.0.0.9"}}})
+    assert ev9._kick.is_set(), "a moved speaker must redial now"
+finally:
+    sonosd.EVENTS_SOCKET = old_sock
+    with open(sonosd.CACHE_FILE, "w") as f:
+        json.dump({"players": {UID: {"ip": "127.0.0.1", "name": "Stua"}}}, f)
+print("9. a changed speaker ip redials the event socket at once OK")
+
+# 10. vibbd long-polls the sidecar: a wake of its own reads at once, a
+#     dead sidecar never spins the loop, an old sidecar that ignores
+#     ?wait= falls back to the fixed cadence
+dsrc = open(os.path.join(REPO, "pi", "daemon.py"), encoding="utf-8").read()
+body = dsrc[dsrc.index("    ends_near = 0\n    seq = None"):]
+body = body[:body.index("raw_dur = snap.get")]
+assert '"/state?wait={seq}&max=' in body
+assert "_sonos_wake.is_set() or seq is None" in body, "own wakes read at once"
+dead = body[body.index("except _renderer.SidecarDown"):]
+assert dead.index("_sonos_wake.wait(") < dead.index("continue"), \
+    "a refused connection must wait, not spin"
+assert "time.monotonic() - t0 < 0.5" in body, "old sidecar: no spin"
+print("10. vibbd asks for the next snapshot, never spins OK")
+
 print("\nall sonos_events checks passed")

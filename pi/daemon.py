@@ -4771,17 +4771,35 @@ def _sonos_poller():
         except _renderer.SidecarDown:
             log("sonos: sidecar not up yet — reconcile on next tick")
     ends_near = 0
+    seq = None
     while True:
-        _sonos_wake.wait(timeout=SONOS_POLL_S
-                         if ORCH.source == "sonos" else 30)
-        _sonos_wake.clear()
         if ORCH.source != "sonos":
+            _sonos_wake.wait(timeout=30)
+            _sonos_wake.clear()
             continue
+        # AM-115: ask the sidecar for the NEXT snapshot instead of sleeping
+        # SONOS_POLL_S. Its event socket hears a pause in the Sonos app
+        # within a second; a fixed 5 s sleep here threw most of that away.
+        # A wake of our own (a verb, a switch) reads at once, as before.
+        if _sonos_wake.is_set() or seq is None:
+            _sonos_wake.clear()
+            path = "/state"
+        else:
+            path = f"/state?wait={seq}&max={SONOS_POLL_S:g}"
+        t0 = time.monotonic()
         try:
-            snap = _renderer.get("/state")
+            snap = _renderer.get(path, timeout=SONOS_POLL_S + 3)
         except _renderer.SidecarDown:
+            seq = None
+            _sonos_wake.wait(timeout=SONOS_POLL_S)  # never a hot loop
             continue  # keep the LAST snapshot — it goes stale honestly,
             #           and stale reads as not-playing; never zeroed
+        if "?wait=" in path and snap.get("seq") == seq \
+                and time.monotonic() - t0 < 0.5:
+            # a sidecar that ignores ?wait= (old build mid-install) answers
+            # at once: fall back to the fixed cadence, never spin
+            _sonos_wake.wait(timeout=SONOS_POLL_S)
+        seq = snap.get("seq")
         raw_dur = snap.get("dur_s")
         try:
 
