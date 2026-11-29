@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""The speaker's event socket wakes the poll (AM-108).
+
+The poll cruises at 15 s mid-track; the speaker pushes playbackStatus on
+every change. An event only WAKES the UPnP poll — never trusted as state.
+Driven against a fake speaker socket (plain TCP; the real one is TLS on
+1443, the protocol is the same):
+
+1. handshake -> household -> getGroups -> our group -> subscribe
+2. a playbackStatus for our group wakes the poll and opens the settle window
+3. a burst inside 1 s is one poll now and ONE more at the window's end
+4. another group's event wakes nothing
+5. a group we do not coordinate: no subscribe, polling unchanged
+6. disarmed: the socket closes
+"""
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.mkdtemp()
+for k in ("VIBB_RUN", "VIBB_STATE", "VIBB_CACHE"):
+    os.environ[k] = TMP
+os.environ["VIBB_SONOS_WS_TLS"] = "0"
+srv = socket.socket()
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(4)
+os.environ["VIBB_SONOS_WS_PORT"] = str(srv.getsockname()[1])
+sys.path.insert(0, os.path.join(REPO, "pi"))
+
+import sonosd  # noqa: E402
+
+sonosd.log = lambda m: LOG.append(m)
+LOG = []
+UID = "RINCON_KID000000001400"
+GID = UID + ":100"
+with open(sonosd.CACHE_FILE, "w") as f:
+    json.dump({"players": {UID: {"ip": "127.0.0.1", "name": "Stua"}}}, f)
+
+FAKE = {"coordinator": UID, "got": [], "conns": 0}
+CONN = {}
+
+
+def frame(obj):
+    data = json.dumps(obj).encode()
+    n = len(data)
+    hdr = struct.pack("!BB", 0x81, n) if n < 126 else struct.pack("!BBH", 0x81, 126, n)
+    return hdr + data
+
+
+def read_frame(c):
+    b1, b2 = c.recv(2, socket.MSG_WAITALL)
+    ln = b2 & 0x7F
+    if ln == 126:
+        (ln,) = struct.unpack("!H", c.recv(2, socket.MSG_WAITALL))
+    mask = c.recv(4, socket.MSG_WAITALL)
+    data = c.recv(ln, socket.MSG_WAITALL) if ln else b""
+    return b1 & 0x0F, bytes(x ^ mask[i % 4] for i, x in enumerate(data))
+
+
+def serve():
+    while True:
+        c, _ = srv.accept()
+        FAKE["conns"] += 1
+        req = b""
+        while b"\r\n\r\n" not in req:
+            req += c.recv(4096)
+        head = req.decode()
+        assert "X-Sonos-Api-Key: 123e4567" in head and "v1.api.smartspeaker.audio" in head, head
+        key = [ln.split(": ", 1)[1] for ln in head.split("\r\n")
+               if ln.lower().startswith("sec-websocket-key")][0]
+        acc = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        c.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                   f"Connection: Upgrade\r\nSec-WebSocket-Accept: {acc}\r\n\r\n").encode())
+        CONN["c"] = c
+        try:
+            while True:
+                op, data = read_frame(c)
+                if op == 0x8:
+                    break
+                m = json.loads(data)
+                h = m[0]
+                FAKE["got"].append(h.get("command"))
+                if not h:
+                    c.sendall(frame([{"namespace": "global", "householdId": "Sonos_HH",
+                                      "type": "globalError", "success": False}, {}]))
+                elif h.get("command") == "getGroups":
+                    c.sendall(frame([{"namespace": "groups:1", "response": "getGroups",
+                                      "success": True, "cmdId": h["cmdId"]},
+                                     {"groups": [{"id": GID, "coordinatorId": FAKE["coordinator"],
+                                                  "playerIds": [UID]}]}]))
+                elif h.get("command") == "subscribe":
+                    c.sendall(frame([{"namespace": "playback:1", "response": "subscribe",
+                                      "success": True, "cmdId": h["cmdId"]}, {}]))
+        except (OSError, ValueError):
+            pass
+        c.close()
+
+
+threading.Thread(target=serve, daemon=True).start()
+
+sess = sonosd.Session()
+sess.uid, sess.armed = UID, True
+ev = sonosd.EventSocket(sess)
+threading.Thread(target=ev.run, daemon=True).start()
+ev.kick()
+
+
+def wait(pred, t=5.0):
+    end = time.monotonic() + t
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def push(gid=GID, state="PLAYBACK_STATE_PAUSED"):
+    CONN["c"].sendall(frame([{"namespace": "playback:1", "groupId": gid,
+                              "type": "playbackStatus"},
+                             {"playbackState": state, "positionMillis": 1000}]))
+
+
+# 1. the handshake ladder ends in a subscribe to OUR group
+assert wait(lambda: ev.healthy), (LOG, FAKE)
+assert FAKE["got"][:3] == [None, "getGroups", "subscribe"], FAKE["got"]
+print("1. handshake -> household -> our group -> subscribe OK")
+
+# 2. an event wakes the poll and opens the settle window
+time.sleep(1.1)
+sess._wake.clear(); sess._fast_at = 0.0
+push()
+assert wait(lambda: sess._wake.is_set(), 2), "an event must wake the poll"
+assert time.monotonic() - sess._fast_at < 2, "and open the settle window"
+print("2. a playbackStatus wakes the poll at once OK")
+
+# 3. a burst: one poll now, and ONE more at the end of the 1 s window
+time.sleep(1.1)
+sess._wake.clear()
+push("" and GID); push(state="PLAYBACK_STATE_BUFFERING")
+assert wait(lambda: sess._wake.is_set(), 1)
+sess._wake.clear()
+push(state="PLAYBACK_STATE_PLAYING")       # inside the window
+time.sleep(0.3)
+assert not sess._wake.is_set(), "no flood inside the 1 s window"
+assert wait(lambda: sess._wake.is_set(), 1.5), "the last change is read at the window's end"
+print("3. a burst coalesces, the last change is never dropped OK")
+
+# 4. another group's event wakes nothing
+time.sleep(1.1)
+sess._wake.clear()
+push(gid="RINCON_OTHER:7")
+time.sleep(0.4)
+assert not sess._wake.is_set(), "another room's playback is not ours"
+print("4. another group's event is ignored OK")
+
+# 5. we coordinate nothing (grouped into another room): no subscribe
+FAKE["coordinator"] = "RINCON_SOMEONE_ELSE"
+FAKE["got"].clear()
+CONN["c"].sendall(bytes([0x88, 0]))         # the speaker closes; we reconnect
+assert wait(lambda: "getGroups" in FAKE["got"], 5), FAKE
+time.sleep(0.3)
+assert "subscribe" not in FAKE["got"] and not ev.healthy, FAKE["got"]
+print("5. a group we do not coordinate is not followed OK")
+
+# 6. disarmed: the socket closes
+FAKE["coordinator"] = UID
+ev.kick()
+assert wait(lambda: ev.healthy, 8), LOG
+sess.armed = False
+assert wait(lambda: ev.ws is None and not ev.healthy, 8)
+print("6. a disarmed session closes the socket OK")
+
+# 7. the sidecar starts the thread, and play/adopt kick it
+src = open(os.path.join(REPO, "pi", "sonosd.py"), encoding="utf-8").read()
+assert "threading.Thread(target=EVENTS_SOCKET.run" in src
+assert src.count("_events_kick()") >= 2
+print("7. wired into main(), play and adopt OK")
+
+print("\nall sonos_events checks passed")

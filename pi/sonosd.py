@@ -47,6 +47,7 @@ CIDR auth bypasses. This binds 127.0.0.1 only.
 
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -94,6 +95,19 @@ MIGRATE_WINDOW_S = float(os.environ.get("VIBB_SONOS_MIGRATE_WINDOW", "90"))
 NRK_SID = 277
 NRK_SVCTYPE = NRK_SID * 256 + 7
 STALL_POLLS = 3   # PLAYING + frozen RelTime this many polls -> one retry
+# The speaker's local event socket (AM-108; measured on the owner's
+# speakers 2026-10-21, the music app's design 53). EVENTS ONLY: an event
+# wakes the ordinary UPnP poll at once — UPnP stays the only source of
+# truth, the only ours-check and the only bookmark. The key is the RFC
+# 4122 example UUID the speaker accepts locally — public, not a secret.
+EVENTS = os.environ.get("VIBB_SONOS_EVENTS", "1") != "0"
+WS_PORT = int(os.environ.get("VIBB_SONOS_WS_PORT", "1443"))
+WS_TLS = os.environ.get("VIBB_SONOS_WS_TLS", "1") != "0"   # tests: plain
+WS_KEY = "123e4567-e89b-12d3-a456-426655440000"
+WS_PROTOCOL = "v1.api.smartspeaker.audio"
+WS_WAKE_MIN_S = 1.0       # at most one event-driven poll a second
+WS_IDLE_S = 60.0          # silence this long -> ask for status (heartbeat)
+WS_BACKOFF_S = (1, 2, 5, 15, 60, 300)
 
 
 def log(msg):
@@ -637,6 +651,7 @@ class Session:
                          "coordinator": None}
             self._aux_n = 0
             self._fast_at = time.monotonic()
+            _events_kick()
             sought = self._seek_settled(spk, start) \
                 if start >= 5 else True
         finally:
@@ -715,6 +730,7 @@ class Session:
         self._aux_n = 0                    # fresh volume/topology now
         self._fast_at = time.monotonic()
         self._wake.set()
+        _events_kick()
         return {"ok": True, "uid": self.uid}
 
     def verb(self, name, body):
@@ -1107,7 +1123,193 @@ class Session:
             return
 
 
+class EventSocket:
+    """Push events from the speaker's local WebSocket (AM-108).
+
+    The poll cruises at 15 s mid-track, so a pause, a skip or a takeover
+    from the Sonos app reached the card up to 15 s late. The speaker
+    pushes `playbackStatus` on every change, 0.0-0.4 s after it happens
+    (measured 2026-10-21). An event here only WAKES the poll loop and
+    opens the verb settle window; what the poll reads is the truth.
+
+    So the event's content is never trusted, and the socket's TLS is not
+    verified: the worst a forged event can do is cause one extra poll a
+    second. Anything wrong — no port 1443 (an S1 speaker, an old
+    firmware), a refused subscribe, a group we do not coordinate, a
+    dropped connection — closes the socket and polling carries on as it
+    always did; reconnects back off 1, 2, 5, 15, 60 s, then 300 s.
+    Open only while the session is armed; a new uid reconnects."""
+
+    def __init__(self, session):
+        self.s = session
+        self.ws = None
+        self.uid = None
+        self.healthy = False
+        self._last_wake = 0.0
+        self._timer = None
+        self._kick = threading.Event()
+        self._n = 0
+
+    # -- wake, rate-limited ------------------------------------------------
+
+    def _wake_poll(self):
+        """One poll now, or one at the end of the 1 s window: never a
+        flood, never a dropped last change (BUFFERING then PLAYING lands
+        inside 0.3 s and the second must still be read)."""
+        now = time.monotonic()
+        wait = WS_WAKE_MIN_S - (now - self._last_wake)
+        if wait <= 0:
+            self._last_wake = now
+            self.s._fast_at = now   # an outside change settles fast too
+            self.s._wake.set()
+        elif self._timer is None:
+            def later():
+                self._timer = None
+                self._wake_poll()
+            self._timer = threading.Timer(wait, later)
+            self._timer.daemon = True
+            self._timer.start()
+
+    # -- protocol ----------------------------------------------------------
+
+    def _cmd(self, namespace, command, **target):
+        self._n += 1
+        self.ws.send_json([dict(namespace=namespace, command=command,
+                                cmdId=f"vibb{self._n}", **target), {}])
+
+    def _await(self, pred, timeout=5.0):
+        """Next message matching pred; events on the way wake the poll."""
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("no answer")
+            m = self.ws.recv_json(timeout=left)
+            if pred(m):
+                return m
+            self._on_message(m)
+
+    @staticmethod
+    def _hdr(m):
+        return (m[0] if isinstance(m, list) and m and isinstance(m[0], dict)
+                else {})
+
+    def _setup(self, ip, uid):
+        """Handshake -> household -> our group -> subscribe. Raises on any
+        shape we do not expect; the caller backs off."""
+        from vibb.wsock import WS
+        self.ws = WS(ip, WS_PORT, path="/websocket/api",
+                     headers={"X-Sonos-Api-Key": WS_KEY,
+                              "Sec-WebSocket-Protocol": WS_PROTOCOL},
+                     tls=WS_TLS, verify=False, timeout=5.0)
+        # an empty command answers with an error whose header names the
+        # household (the measured handshake)
+        self.ws.send_json([{}, {}])
+        hh = self._hdr(self._await(
+            lambda m: self._hdr(m).get("householdId"))).get("householdId")
+        self._cmd("groups:1", "getGroups", householdId=hh)
+        m = self._await(lambda m: self._hdr(m).get("response") == "getGroups")
+        groups = (m[1] if len(m) > 1 and isinstance(m[1], dict)
+                  else {}).get("groups") or []
+        mine = next((g for g in groups if g.get("coordinatorId") == uid),
+                    None)
+        if mine is None:
+            # we are a member of someone else's group (the poller shows
+            # grouped-away) or the speaker does not know us: nothing to
+            # follow from here
+            raise LookupError("not a coordinator")
+        self.gid = mine.get("id")
+        self._cmd("playback:1", "subscribe", groupId=self.gid)
+        m = self._await(lambda m: self._hdr(m).get("response") == "subscribe")
+        if not self._hdr(m).get("success"):
+            raise LookupError("subscribe refused")
+        self.healthy = True
+        log(f"events: subscribed to {uid}'s playback")
+
+    def _on_message(self, m):
+        h = self._hdr(m)
+        typ = h.get("type")
+        if typ == "playbackStatus" and h.get("groupId") in (None, getattr(self, "gid", None)):
+            self._wake_poll()
+        elif typ == "groupCoordinatorChanged":
+            # our group moved or changed members: the poll reads the new
+            # topology; the socket starts over against the new shape
+            self._wake_poll()
+            raise ConnectionError("group changed")
+
+    def _want(self):
+        s = self.s
+        return EVENTS and s.armed and s.uid
+
+    def _close(self):
+        self.healthy = False
+        if self.ws is not None:
+            self.ws.close()
+            self.ws = None
+
+    def kick(self):
+        """A new session or a new uid: (re)connect now."""
+        self._kick.set()
+
+    def run(self):
+        fails = 0
+        while True:
+            if not self._want():
+                self._close()
+                self._kick.wait(timeout=30)
+                self._kick.clear()
+                fails = 0
+                continue
+            uid = self.s.uid
+            try:
+                with _cache_lock:
+                    rec = _load_cache()["players"].get(uid)
+                if rec is None:
+                    raise LookupError("uid not cached")
+                self.uid = uid
+                self._setup(rec["ip"], uid)
+                fails = 0
+                quiet = time.monotonic()
+                asked = False
+                while self._want() and self.s.uid == uid:
+                    try:
+                        m = self.ws.recv_json(timeout=5.0)
+                    except socket.timeout:
+                        idle = time.monotonic() - quiet
+                        if idle > 2 * WS_IDLE_S and asked:
+                            raise ConnectionError("silent — presumed dead")
+                        if idle > WS_IDLE_S and not asked:
+                            self._cmd("playback:1", "getPlaybackStatus",
+                                      groupId=self.gid)
+                            asked = True
+                        continue
+                    quiet, asked = time.monotonic(), False
+                    self._on_message(m)
+            except Exception as e:
+                if self.healthy or fails == 0:
+                    log(f"events: off ({e.__class__.__name__}: "
+                        f"{str(e)[:60]}) — polling carries on")
+                fails += 1
+            self._close()
+            if self._want():
+                wait = WS_BACKOFF_S[min(max(fails - 1, 0),
+                                        len(WS_BACKOFF_S) - 1)]
+                if self._kick.wait(timeout=wait if fails else 0):
+                    self._kick.clear()
+                    fails = 0
+
+
 SESSION = Session()
+EVENTS_SOCKET = EventSocket(SESSION)
+
+
+def _events_kick():
+    """A session armed (play/adopt): the event socket connects now
+    instead of on its 30 s idle tick. Looked up at call time — the
+    Session class is defined above the socket."""
+    sock = globals().get("EVENTS_SOCKET")
+    if sock is not None:
+        sock.kick()
 
 
 def _didl_field(meta_xml, tag, ns="dc"):
@@ -1234,6 +1436,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     threading.Thread(target=SESSION.poll_loop, daemon=True).start()
+    threading.Thread(target=EVENTS_SOCKET.run, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     assert srv.server_address[0] == "127.0.0.1"  # never a LAN bind
     log(f"up on 127.0.0.1:{PORT} (soco loads on first use)")
