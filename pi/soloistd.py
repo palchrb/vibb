@@ -83,6 +83,16 @@ CMD_TIMEOUT_S = 4.0
 # logged_in=false meanwhile; inside this grace that is "starting", not
 # needs-pair — the daemon fast-fails a tap on needs-pair (AM-48)
 RESTORE_GRACE_S = float(os.environ.get("VIBB_SOLOIST_RESTORE_GRACE_S", "8"))
+# AM-111: a box that HAS been logged in and then lands on needs-pair did not
+# lose its pairing — the child failed to restore the stored session (the
+# Zero 2026-11-29: started 9 s before the Wi-Fi was up, logged_in=false,
+# needs-pair for 7 min until an output switch happened to restart it; the
+# restart logged in in 3 s). Soloist never retries by itself, so the sidecar
+# restarts the child on this ladder, holding at its last step, until the
+# session is back. A box never logged in keeps its honest needs-pair.
+RELOGIN_BACKOFF_S = tuple(float(x) for x in os.environ.get(
+    "VIBB_SOLOIST_RELOGIN_S", "15,30,60,120,300").split(","))
+SESSION_SEEN_FILE = os.path.join(DATA_DIR, "vibb", "session-seen")
 LISTING_WAIT_S = 2.0   # for queue_changed after get_queue (Zero: 40 ms); below the daemon's 5 s
 QUERY_COMMANDS = {"get_auth_state", "get_state", "get_queue"}   # answered by an event, never acked
 RESTART_BACKOFF_S = tuple(float(x) for x in os.environ.get(
@@ -369,6 +379,8 @@ class Engine:
         self.pending_restart = None            # why a restart waits for idle (AM-52)
         self.paused_since = None
         self.pairing = False
+        self.relogin_tries = 0                 # AM-111: restarts since the session was last seen
+        self._relogin_gen = None               # the child a retry is already scheduled for
         self.bound = None                      # AM-16: None unknown, True/False
         self._binding = False                  # one authoritative check in flight
         self.stop = threading.Event()
@@ -745,9 +757,51 @@ class Engine:
                 self._derive_state()
         threading.Thread(target=run, daemon=True).start()
 
+    def _session_seen(self):
+        """AM-111: remember, across restarts, that this data dir once held a
+        working session. (Under mirror_lock.)"""
+        self.relogin_tries = 0
+        if os.path.exists(SESSION_SEEN_FILE):
+            return
+        try:
+            os.makedirs(os.path.dirname(SESSION_SEEN_FILE), exist_ok=True)
+            with open(SESSION_SEEN_FILE, "w") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+        except OSError:
+            pass
+
+    def _maybe_relogin(self):
+        """AM-111: needs-pair on a box that has been logged in = a session
+        that did not restore (no network yet, a DNS or Spotify blip).
+        Restart the child on RELOGIN_BACKOFF_S until it logs in. Never while
+        pairing (the pair owns the data dir) and once per child. (Under
+        mirror_lock.)"""
+        gen = self.gen
+        if self.pairing or self._relogin_gen == gen \
+                or not os.path.exists(SESSION_SEEN_FILE):
+            return
+        self._relogin_gen = gen
+        delay = RELOGIN_BACKOFF_S[min(self.relogin_tries, len(RELOGIN_BACKOFF_S) - 1)]
+        self.relogin_tries += 1
+        n = self.relogin_tries
+        log(f"session not restored (this box has been logged in) — "
+            f"retry {n} in {delay:g}s")
+
+        def run():
+            if self.stop.wait(delay):
+                return
+            with self.mirror_lock:
+                still = (self.gen == gen and self.state == "needs-pair"
+                         and not self.pairing and not self.auth["logged_in"])
+            if still:
+                self._restart_for(f"session not restored, retry {n}")
+        threading.Thread(target=run, daemon=True).start()
+
     def _derive_state(self):
         if self.state in ("expired", "needs-key", "bad-key"):
             return
+        if self.auth["logged_in"]:
+            self._session_seen()
         if not self.auth["logged_in"]:
             if (self.child is not None and self.child.poll() is None
                     and time.monotonic() - self.child_at < RESTORE_GRACE_S):
@@ -755,6 +809,7 @@ class Engine:
                 self._derive_after_grace(self.gen)
             else:
                 self.set_state("needs-pair")
+                self._maybe_relogin()
         elif self.node is None or self.bound is False:
             self.set_state("audio-unbound")
         else:

@@ -23,6 +23,7 @@ ws.addr/ws.port, prints the expiry line, sleeps — or exits 10).
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -349,5 +350,49 @@ assert cmds.count("skip_next") == 1 and "skip_prev" not in cmds, cmds
 assert get(base, "/status")[1]["track"]["uri"] == TRACKS[1]
 p.terminate(); p.wait(5)
 print("11. same-context play: walk from here (no restart, no 15 s wait), prev for a short way back, retry no-op, the card names the target OK")
+
+# 12. AM-111: a box that HAS been logged in and lands on needs-pair (the
+#     child started before the Wi-Fi, 2026-11-29) restarts the child until the
+#     session is back; a box never logged in keeps its honest needs-pair
+assert os.path.exists(os.path.join(data, "vibb", "session-seen")), \
+    "a logged-in child marks the data dir"
+os.environ["VIBB_SOLOIST_RELOGIN_S"] = "0.5,1"
+FAKE.logged_in = False
+try:
+    # 12a. never logged in: needs-pair, and no restarts
+    p, base, data = start_sidecar()
+    wait_state(base, "needs-pair")
+    gen0 = get(base, "/soloist/health")[1]["gen"]
+    time.sleep(2.5)
+    h = get(base, "/soloist/health")[1]
+    assert h["state"] == "needs-pair" and h["gen"] == gen0, h
+    assert "session not restored" not in open(p.logpath).read()
+    p.terminate(); p.wait(5)
+    # 12b. been logged in: retries on the ladder, back to ok once it can log in
+    seen = tempfile.mkdtemp()
+    os.makedirs(os.path.join(seen, "vibb"))
+    open(os.path.join(seen, "vibb", "session-seen"), "w").write("x\n")
+    p, base, data = start_sidecar(data=seen)
+    wait_state(base, "needs-pair")
+    t0 = time.monotonic()
+    while "retry 2" not in open(p.logpath).read() and time.monotonic() - t0 < 8:
+        time.sleep(0.1)
+    log = open(p.logpath).read()
+    assert "restarting soloist (session not restored, retry 1)" in log, log[-1500:]
+    assert "retry 2 in 1s" in log, log[-1500:]                    # the ladder climbs
+    FAKE.logged_in = True
+    wait_state(base, "ok", timeout=10)
+    log = open(p.logpath).read()
+    assert "restarting soloist (session not restored, retry 2)" in log, log[-1500:]
+    # back on a session: the ladder resets and nothing restarts any more
+    gen1 = get(base, "/soloist/health")[1]["gen"]
+    time.sleep(1.5)
+    h = get(base, "/soloist/health")[1]
+    assert h["state"] == "ok" and h["gen"] == gen1, h
+    p.terminate(); p.wait(5)
+finally:
+    FAKE.logged_in = True
+    os.environ.pop("VIBB_SOLOIST_RELOGIN_S", None)
+print("12. AM-111: needs-pair after a login restarts the child until the session is back; never-logged-in stays put OK")
 
 print("\nall soloist_sidecar checks passed")
