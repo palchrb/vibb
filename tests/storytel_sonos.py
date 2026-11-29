@@ -136,7 +136,9 @@ print("6. storytel rows survive the http-only playable filter OK")
 # 7. the restart reconcile matches on the BOOK ID, not url equality: the
 #    speaker holds a signed url minted by the previous daemon process, and
 #    a None index silently disables bookmarks and queue advance
-k = src.index("ORCH.sonos_idx = next(")
+# anchored on the storytel branch itself: the NRK series branch (AM-106)
+# now has its own next() above it
+k = src.index('.get("consumableId")', src.index("def _sonos_poller"))
 window = src[k - 800:k + 400]
 assert 'e["id"] == want' in window and "consumableId" in window, \
     "match the signed url's consumableId QUERY PARAM, not a substring"

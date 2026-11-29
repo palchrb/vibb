@@ -1360,8 +1360,13 @@ class Orchestrator:
                 "name": ep.get("title"), "artists": [],
                 "artwork": ep.get("image")})
             return
-        if self.sonos_kind != "url":
+        if self.sonos_kind not in ("url", "nrk_program"):
             return
+        # An NRK series rides the same rules as a plain url: long-form,
+        # resumed by episode id. It was simply never let in — a series
+        # played on Sonos came back to the box at the top of the episode
+        # (the music app's port found the gap, 2026-11-30; never a
+        # decision on the Pi).
         # The SAME refused-seek guard the sharelink branch above has. It
         # was never wired to this branch, so a resume whose seek the
         # speaker refused played from the top and the next poll wrote
@@ -4560,13 +4565,29 @@ def _sonos_poller():
                 if ORCH.target and not is_spotify(ORCH.target):
                     try:
                         _story = _storytel.is_storytel(ORCH.target)
+                        _nrk = re.match(r"https?://radio\.nrk\.no/serie/",
+                                        ORCH.target or "")
+                        # the SAME filter _sonos_play_url used, or the
+                        # index points into a different list
                         ORCH.sonos_queue = [
                             e for e in content.expand_entries(ORCH.target)
-                            if _story or str(e["url"]).startswith(
+                            if _story or _nrk or str(e["url"]).startswith(
                                 ("http://", "https://"))]
-                        ORCH.sonos_kind = "url"
+                        ORCH.sonos_kind = "nrk_program" if _nrk else "url"
                         uri = snap.get("uri")
-                        if _story:
+                        if _nrk:
+                            # the speaker holds the NRK SERVICE uri
+                            # (x-sonos-http:series:<s>:1:<program>.unknown),
+                            # never the episode url: url equality could not
+                            # match it, and a None index silently disabled
+                            # bookmarks for the rest of the session
+                            mm = re.search(r":1:([^.?:]+)\.unknown",
+                                           urllib.parse.unquote(str(uri or "")))
+                            want = mm.group(1) if mm else None
+                            ORCH.sonos_idx = next(
+                                (i for i, e in enumerate(ORCH.sonos_queue)
+                                 if want and e.get("id") == want), None)
+                        elif _story:
                             # The speaker holds a SIGNED url minted by the
                             # previous daemon process — string equality can
                             # never match it, and a None index silently
@@ -4779,14 +4800,16 @@ def _sonos_poller():
                         f"{len(ORCH.sonos_queue)} listed) — positional "
                         "jumps disabled")
             rel, dur = snap.get("rel_s"), snap.get("dur_s")
-            if (ORCH.sonos_kind in ("url", "spotify_sharelink")
+            if (ORCH.sonos_kind in ("url", "nrk_program",
+                                    "spotify_sharelink")
                     and rel is not None
                     and snap.get("transport") in ("PLAYING",
                                                   "PAUSED_PLAYBACK")):
                 ORCH._sonos_bookmark_now(force=False)
                 ends_near = (ends_near + 1
                              if dur and rel > dur - 20 else 0)
-            if (ORCH.sonos_kind == "url" and ORCH.sonos_idx is not None
+            if (ORCH.sonos_kind in ("url", "nrk_program")
+                    and ORCH.sonos_idx is not None
                     and snap.get("transport") == "STOPPED" and ends_near):
                 # the episode ran off its end (STOPPED right after we saw the
                 # tail) — OUR queue advances; a stop far from the end is a
