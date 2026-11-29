@@ -186,5 +186,44 @@ r = daemon.ORCH.set_output("bt", fallback=True)
 assert r.get("skipped") == "renderer is sonos", r
 print("5. A2DP fallback announce cannot yank the output off sonos OK")
 
+# 6. AM-112: the way home's resume is REFUSED (the engine without a session,
+#    field 2026-11-29) — self.target stays None, so the next switch back to
+#    a speaker used to hand over nothing (Sonos picked, silent, the album
+#    started again by hand). It is remembered for that hand-off instead.
+URL = "https://podkast.example/feed.xml"
+renderer.write("sonos", uid="RINCON_T", name="Stua")
+with orch.lock:
+    orch.source, orch.target, orch.sonos_kind = "sonos", URL, "url"
+TRIED = []
+orch.play = lambda t, *a, **k: (TRIED.append(t),
+                                {"source": "spotify", "target": t,
+                                 "error": "spotify-needs-pair"})[1]
+orch._renderer_to_box()
+for _ in range(50):
+    if orch.home_resume_failed:
+        break
+    time.sleep(0.02)
+assert TRIED == [URL], TRIED
+assert orch.target is None, "the resume's wrong-context guard stays"
+assert orch.home_resume_failed == URL, orch.home_resume_failed
+HANDED = []
+orch.sonos_start_target = lambda t: (HANDED.append(t), {"ok": True})[1]
+r = orch.set_output("sonos", uid="RINCON_T", name="Stua")
+assert HANDED == [URL], (HANDED, r)
+assert orch.home_resume_failed is None, "handed over once, then forgotten"
+# a resume that WORKS leaves nothing behind
+renderer.write("sonos", uid="RINCON_T", name="Stua")
+with orch.lock:
+    orch.source, orch.target, orch.sonos_kind = "sonos", URL, "url"
+orch.play = lambda t, *a, **k: {"source": "mpv", "target": t}
+orch._renderer_to_box()
+time.sleep(0.2)
+assert orch.home_resume_failed is None
+# a real play supersedes it (set where play() takes its target)
+_src = open(os.path.join(REPO, "pi", "daemon.py"), encoding="utf-8").read()
+_i = _src.index("            self.target = target\n")
+assert "self.home_resume_failed = None" in _src[_i:_i + 200]
+print("6. AM-112: a refused resume on the way home is handed to the next speaker OK")
+
 print("\nSONOS RENDERER OK — the axis is orthogonal, staleness is honest, "
       "and the bookmark lands before the stop.")

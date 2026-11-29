@@ -529,6 +529,10 @@ class Orchestrator:
         self.lock = threading.Lock()
         self.child = None
         self.target = None
+        # AM-112: what the way home from sonos tried to resume when that
+        # play FAILED (self.target stays None then) — the next hand-off to a
+        # speaker sends it instead of nothing. Any later play supersedes it.
+        self.home_resume_failed = None
         self.source = None
         self.reverse = False
         self.resume = True  # library 'from start' entries set this False
@@ -1138,6 +1142,7 @@ class Orchestrator:
             self._spawn(target, fresh, episode, reverse, cache, resume)
             self.mpv_shuffle = False  # fresh queue plays in order
             self.target = target
+            self.home_resume_failed = None  # AM-112: a real play supersedes it
             self.reverse = reverse
             self.resume = resume
             self.source = "spotify" if is_spotify(target) else "mpv"
@@ -1853,7 +1858,9 @@ class Orchestrator:
         was_spotify = self.source == "spotify" and self.target \
             and is_spotify(self.target)
         with self.lock:
-            target = self.target
+            # AM-112: a refused resume on the way home left target None
+            target = self.target or self.home_resume_failed
+            self.home_resume_failed = None
             self._stop_child()  # flushes the mpv bookmark on its way out
         if was_spotify:
             _flush_spotify_bookmark()
@@ -1912,8 +1919,27 @@ class Orchestrator:
             # second.
             with self.lock:
                 self.target = None
-            threading.Thread(target=self.play, args=(resume_target,),
+                self.home_resume_failed = None
+            threading.Thread(target=self._resume_home, args=(resume_target,),
                              daemon=True).start()
+
+    def _resume_home(self, target):
+        """The way home's resume. A refused play (the engine without a
+        session, no internet) leaves self.target None — and the next switch
+        back to a speaker then had nothing to hand over: Sonos was picked,
+        stayed silent, and the album had to be started again (field
+        2026-11-29, AM-112). Remember it for that hand-off; never restore
+        self.target itself — that is the shortcut's wrong-context trap above."""
+        try:
+            r = self.play(target)
+        except Exception as e:
+            r = {"error": e.__class__.__name__}
+        if isinstance(r, dict) and r.get("error"):
+            with self.lock:
+                if self.target is None:
+                    self.home_resume_failed = target
+            log(f"renderer -> box: resume refused ({r['error']}) — "
+                "kept for the next hand-off to a speaker")
 
     def set_output(self, device, fallback=False, uid=None, name=None):
         if device == "sonos":
