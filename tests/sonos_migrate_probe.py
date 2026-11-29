@@ -189,5 +189,26 @@ assert sess._cadence("STOPPED", {"uri": URI}, 0) == sonosd.POLL_STOPPED_S, \
     "an episode-end STOPPED (uri retained) keeps its cadence"
 print("5. cadence fast only while the transition pends OK")
 
+# 6. the settle window holds in EVERY state (AM-107): right after a verb
+#    a PAUSED or STOPPED read polls fast, as does a TRANSITIONING speaker;
+#    an unreachable one still backs off
+sess = fresh_session()
+sess._migrate_tries = 0
+assert sess._cadence("PAUSED_PLAYBACK", {"uri": URI}, 0) == sonosd.POLL_PAUSED_S
+assert sess._cadence("STOPPED", {"uri": URI}, 0) == sonosd.POLL_STOPPED_S
+assert sess._cadence("PLAYING", {"uri": URI, "rel_s": 10, "dur_s": 900}, 0) \
+    == sonosd.POLL_CRUISE_S
+sess._fast_at = time.monotonic()
+for tr in ("PAUSED_PLAYBACK", "STOPPED", "PLAYING"):
+    assert sess._cadence(tr, {"uri": URI, "rel_s": 10, "dur_s": 900}, 0) \
+        == sonosd.POLL_S, f"{tr} right after a verb must poll fast"
+assert sess._cadence("UNREACHABLE", {}, 3) > sonosd.POLL_S, \
+    "a dead speaker keeps its backoff even after a verb"
+sess._fast_at = 0.0
+sess._transitioning = True
+assert sess._cadence("PAUSED_PLAYBACK", {"uri": URI}, 0) == sonosd.POLL_S, \
+    "a buffering speaker polls fast whatever its last real state"
+print("6. fast after a verb in every state, and while transitioning OK")
+
 print("\nSONOS MIGRATE PROBE OK — the stream is found by proof, never "
       "by prefix, and a quiet house stays quiet.")

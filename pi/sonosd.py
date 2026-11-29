@@ -524,6 +524,7 @@ class Session:
                      "coordinator": None}
         self._aux_n = 0          # <=0 -> refresh aux on the next poll
         self._fast_at = 0.0      # last verb/arm -> fast-cadence window
+        self._transitioning = False  # the last poll saw TRANSITIONING
         # migration-follow bookkeeping (stage B2)
         self._ours_at = None       # monotonic of last ours+live classify
         self._last_ours_track = None  # sharelink: last decoded track uri
@@ -775,6 +776,9 @@ class Session:
         pos = spk.avTransport.GetPositionInfo([("InstanceID", 0)])
         tr = spk.avTransport.GetTransportInfo([("InstanceID", 0)])
         transport = tr.get("CurrentTransportState") or "STOPPED"
+        # the RAW state, for the cadence: a buffering speaker is about to
+        # change, whatever last real state we report for it below
+        self._transitioning = transport == "TRANSITIONING"
         if transport == "TRANSITIONING":
             # buffering/track-change limbo: report the last REAL state —
             # downstream treats TRANSITIONING as not-playing, which
@@ -944,10 +948,20 @@ class Session:
 
     def _cadence(self, tr, snap, fails):
         """Seconds until the next poll, from what the last one saw."""
-        if tr == "PAUSED_PLAYBACK":
-            return POLL_PAUSED_S
         if tr == "UNREACHABLE":
             return min(POLL_S * (2 ** min(fails, 6)), 300)
+        # Fast whatever the state while the speaker is TRANSITIONING or
+        # within VERB_FAST_S of a verb/arm (AM-107). The settle window
+        # only applied to PLAYING: a resume first read as PAUSED slept
+        # POLL_PAUSED_S, and a buffering start after an episode end read
+        # as STOPPED slept POLL_STOPPED_S — both far past the daemon's
+        # 8 s optimistic hold, so the card flipped back and sat wrong.
+        # The music app's port found and fixed it (qa-26a-step1-code M1).
+        if self._transitioning \
+                or time.monotonic() - self._fast_at < VERB_FAST_S:
+            return POLL_S
+        if tr == "PAUSED_PLAYBACK":
+            return POLL_PAUSED_S
         if tr == "STOPPED":
             # migration window: attempts should land at ~0/5/10s after
             # the removal, not on the 60s stopped cadence. Only for the
@@ -966,7 +980,7 @@ class Session:
         # optimistic holds expect quick confirmation).
         rel, dur = snap.get("rel_s"), snap.get("dur_s")
         tail = rel is not None and dur and dur - rel <= TAIL_FAST_S
-        if tail or time.monotonic() - self._fast_at < VERB_FAST_S:
+        if tail:
             return POLL_S
         return POLL_CRUISE_S
 
