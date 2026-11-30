@@ -1577,13 +1577,21 @@ class Orchestrator:
                 self.sonos_map_trusted = False
                 log(f"sonos: queue_play refused ({code}) — map distrusted")
                 return {"error": resp.get("error") or f"http-{code}"}
-            if self._sonos_step_want is None:
+            newer = self._sonos_step_want is not None
+            if not newer:
                 self.sonos_idx = idx  # no newer press — confirm
             # else: a newer optimistic index is already on the card;
             # writing the completed (older) jump over it blinked the
             # title backwards mid-mash
             self.sonos_bm_hold = None
-            self.sonos_pending = (ep["id"], time.monotonic())
+            if not newer:
+                # AM-120: NOT when a newer press is queued. Stamping the
+                # completed (older) jump as "pending" let the poller read
+                # the speaker's report of that older track as "landed" and
+                # adopt it as the index — the card fell back a song and
+                # the next press counted from there: 4, 4, 6, 5, 6 in the
+                # field log (2026-11-30)
+                self.sonos_pending = (ep["id"], time.monotonic())
             self.sonos_opt_tr = ("PLAYING", time.monotonic())
             self.sonos_snap = {
                 "armed": True, "uid": rd.get("uid"),
@@ -4985,6 +4993,10 @@ def _sonos_poller():
                     #              backwards under a mash (field 2026-08-09)
                 elif pend:
                     ORCH.sonos_pending = None  # settle expired — trust reality
+                if turi and (ORCH._sonos_stepping
+                             or ORCH._sonos_step_want is not None):
+                    turi = None  # AM-120: jumps still queued — the speaker
+                    #              reports where it WAS, never adopt that
                 if turi:
                     hit = next((i for i, r in enumerate(ORCH.sonos_queue)
                                 if r["id"] == turi), None)

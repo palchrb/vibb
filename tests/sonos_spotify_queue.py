@@ -485,3 +485,26 @@ orch.sonos_start_target(PL)
 assert [b for p, b in FAKE["log"] if p == "/play"][-1]["listed_uris"] is None
 print("16. rows Spotify does not list are dropped before playback, only "
       "from a complete list, only when every listed track is there OK")
+
+# 17. AM-120: MASH ORDER. A jump completing while a newer press is queued
+#     must not stamp itself "pending": the poller then read the speaker's
+#     report of that OLDER track as "landed", adopted it as the index, and
+#     the next press counted from there — 4, 4, 6, 5, 6 (field 2026-11-30)
+LISTING["complete"], LISTING["stale"] = True, False
+orch.sonos_start_target(PL)
+assert orch.sonos_map_trusted
+orch.sonos_idx = 2                           # the card: the newest press
+orch.sonos_pending = ("spotify:track:c", time.monotonic())
+orch._sonos_step_want = 2                    # ...still queued
+orch._sonos_play_entry(1, 0.0)               # the OLDER jump completes
+assert orch.sonos_pending[0] == "spotify:track:c", orch.sonos_pending
+assert orch.sonos_idx == 2, orch.sonos_idx
+orch._sonos_step_want = None
+orch._sonos_play_entry(1, 0.0)               # no newer press: confirms
+assert orch.sonos_pending[0] == "spotify:track:b" and orch.sonos_idx == 1
+body = src[src.index("def _sonos_poller"):]
+k = body.index("if turi:\n")
+assert "ORCH._sonos_stepping" in body[k - 400:k] \
+    and "ORCH._sonos_step_want is not None" in body[k - 400:k], \
+    "the poller never adopts the speaker's track while jumps are queued"
+print("17. a completed older jump never pulls the card back mid-mash OK")
