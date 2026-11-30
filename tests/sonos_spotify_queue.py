@@ -56,6 +56,10 @@ class FakeSidecar(BaseHTTPRequestHandler):
                 resp["queue_uris"] = q
                 resp["index"] = (q.index(body["track_uri"])
                                  if body.get("track_uri") in q else 0)
+                resp["queue_meta"] = [
+                    {"title": "Unstoppable", "artist": "Sia",
+                     "art": "http://10.0.0.7:1400/getaa?x", "dur_s": 217.0}
+                    if u == "spotify:track:x" else {} for u in q]
             self._send(200, resp)
         elif self.path == "/queue_play":
             if not sonos_contract.QUEUE_PLAY_REQUIRED <= set(body):
@@ -317,8 +321,12 @@ assert [e["id"] for e in orch.sonos_queue] == FAKE["queue_uris"], \
     [e["id"] for e in orch.sonos_queue]
 assert orch.sonos_idx == 3, orch.sonos_idx
 assert orch.sonos_map_trusted is True, "the speaker's own order is trusted"
-assert orch.sonos_queue[1]["title"] is None and \
-    orch.sonos_queue[3]["title"] == "Shout — Tears for Fears"
+assert orch.sonos_queue[3]["title"] == "Shout — Tears for Fears"
+# AM-117: the speaker-only row carries the speaker's own title/cover/length
+assert orch.sonos_queue[1] == {
+    "url": "spotify:track:x", "id": "spotify:track:x",
+    "title": "Unstoppable — Sia", "image": "http://10.0.0.7:1400/getaa?x",
+    "dur_s": 217.0}, orch.sonos_queue[1]
 assert abs(orch.sonos_snap["rel_s"] - 61.0) < 0.1, "bookmark second kept"
 FAKE["log"].clear()
 orch.sonos_pending = None
@@ -350,7 +358,9 @@ import sonosd  # noqa: E402
 
 
 def _item(u):
-    return types.SimpleNamespace(resources=[types.SimpleNamespace(uri=u)])
+    return types.SimpleNamespace(
+        resources=[types.SimpleNamespace(uri=u, duration="0:03:37")],
+        title="Unstoppable", creator="Sia", album_art_uri="/getaa?s=1")
 
 
 class _Spk:
@@ -368,12 +378,17 @@ spk = _Spk(230)
 got = sonosd._queue_uris(spk, 230)
 assert got[0] == "spotify:track:t0" and got[229] == "spotify:track:t229"
 assert spk.calls == [(0, 100), (100, 100), (200, 30)], spk.calls
+spk.ip_address = "10.0.0.7"
+meta = sonosd._queue_rows(spk, 3)
+assert meta[0] == {"uri": "spotify:track:t0", "title": "Unstoppable",
+                   "artist": "Sia", "art": "http://10.0.0.7:1400/getaa?s=1",
+                   "dur_s": 217.0}, meta[0]
 spk.rows[5] = _item("x-file-cifs://nas/song.mp3")
 assert sonosd._queue_uris(spk, 230) is None, "an undecodable row: positional"
 assert sonosd._queue_uris(_Spk(3), 5) is None, "a short read: positional"
 ssrc = open(os.path.join(REPO, "pi", "sonosd.py")).read()
 share = ssrc[ssrc.index('elif kind == "spotify_sharelink":'):]
 share = share[:share.index("uri = body[\"uri\"]")]
-assert "_queue_uris(spk, self.q_len)" in share \
+assert "_queue_rows(spk, self.q_len)" in share \
     and 'body.get("track_uri")' in share and "start = 0.0" in share
 print("14. sidecar reads the queue back (paged), decodes, starts by uri OK")

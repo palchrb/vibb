@@ -393,10 +393,13 @@ def _spotify_of(track_uri):
 QUEUE_READ_MAX = 1000   # rows read back after a sharelink (AM-116)
 
 
-def _queue_uris(spk, total):
-    """The speaker's queue as spotify uris, in play order — or None when
-    any row cannot be read or decoded (the caller then keeps the
-    positional behaviour). One Browse per 100 rows."""
+def _queue_rows(spk, total):
+    """The speaker's queue in play order: [{uri, title, artist, art,
+    dur_s}] — or None when any row cannot be read or decoded (the caller
+    then keeps the positional behaviour). One Browse per 100 rows. The
+    display fields come from the same Browse, free: a track only the
+    speaker has (AM-117) gets its own title and cover on the card at
+    once, not the previous track's for the 8 s settle."""
     out = []
     want = min(int(total or 0), QUEUE_READ_MAX)
     try:
@@ -407,14 +410,28 @@ def _queue_uris(spk, total):
                 break
             for item in page:
                 res = getattr(item, "resources", None) or []
-                out.append(_spotify_of(res[0].uri) if res else None)
+                art = getattr(item, "album_art_uri", None) or None
+                if art and art.startswith("/"):
+                    art = f"http://{getattr(spk, 'ip_address', '')}:1400{art}"
+                dur = getattr(res[0], "duration", None) if res else None
+                out.append({
+                    "uri": _spotify_of(res[0].uri) if res else None,
+                    "title": getattr(item, "title", None) or None,
+                    "artist": getattr(item, "creator", None) or None,
+                    "art": art,
+                    "dur_s": _hms_to_s(dur) if dur else None})
     except Exception as e:
         log(f"sharelink: queue read-back failed ({e.__class__.__name__}) "
             "— positional start")
         return None
-    if len(out) != want or not all(out):
+    if len(out) != want or not all(r["uri"] for r in out):
         return None
     return out
+
+
+def _queue_uris(spk, total):
+    rows = _queue_rows(spk, total)
+    return None if rows is None else [r["uri"] for r in rows]
 
 
 def _speaker(uid):
@@ -709,9 +726,11 @@ class Session:
                 # card snapped to the real one — every press. Read the
                 # queue back and start the wanted track BY URI; vibbd
                 # re-maps its list onto this order.
-                quris = _queue_uris(spk, self.q_len)
-                if quris is not None:
-                    quris = quris[self.q_base - 1:]
+                qrows = _queue_rows(spk, self.q_len)
+                quris = None
+                if qrows is not None:
+                    qrows = qrows[self.q_base - 1:]
+                    quris = [r["uri"] for r in qrows]
                     want = body.get("track_uri")
                     if want in quris:
                         idx = quris.index(want)
@@ -722,6 +741,9 @@ class Session:
                             start = 0.0  # a bookmark second belongs to
                             #              the track we could not find
                 self.q_uris = quris
+                self.q_meta = ([{k: r[k] for k in ("title", "artist", "art",
+                                                   "dur_s")} for r in qrows]
+                               if quris is not None else None)
                 spk.play_from_queue(self.q_base - 1 + idx)
                 uri = body["uri"]
             else:
@@ -747,6 +769,8 @@ class Session:
                 "base": getattr(self, "q_base", None),
                 "queue_len": getattr(self, "q_len", None),
                 "queue_uris": (getattr(self, "q_uris", None)
+                               if kind == "spotify_sharelink" else None),
+                "queue_meta": (getattr(self, "q_meta", None)
                                if kind == "spotify_sharelink" else None),
                 "index": idx if kind == "spotify_sharelink" else None,
                 "play_mode": "NORMAL" if kind == "spotify_sharelink"

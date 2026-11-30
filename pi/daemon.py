@@ -1728,9 +1728,21 @@ class Orchestrator:
                 log(f"sonos: list re-mapped onto the speaker's queue "
                     f"({len(quris)} there, {len(rows)} listed, "
                     f"{sum(1 for u in quris if u not in by_id)} unknown)")
-            rows = [by_id.get(u) or {"url": u, "id": u, "title": None,
-                                     "image": None, "dur_s": None}
-                    for u in quris]
+            qmeta = resp.get("queue_meta")
+            if not (isinstance(qmeta, list) and len(qmeta) == len(quris)):
+                qmeta = [{}] * len(quris)
+
+            def _bare(u, m):
+                # a track only the speaker has: its own Browse metadata
+                # (AM-117), or the card would paint the previous track's
+                # title/cover through the whole 8 s settle
+                m = m if isinstance(m, dict) else {}
+                t, a = m.get("title"), m.get("artist")
+                return {"url": u, "id": u,
+                        "title": f"{t} — {a}" if t and a else t,
+                        "image": m.get("art"), "dur_s": m.get("dur_s")}
+            rows = [by_id.get(u) or _bare(u, m)
+                    for u, m in zip(quris, qmeta)]
             ridx = resp.get("index")
             idx = (ridx if isinstance(ridx, int) and 0 <= ridx < len(rows)
                    else next((i for i, r in enumerate(rows)
