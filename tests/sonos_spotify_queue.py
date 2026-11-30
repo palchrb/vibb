@@ -460,9 +460,16 @@ assert [r["uri"] for r in out] == ["spotify:track:g", "spotify:track:u",
                                    "spotify:track:t"], out
 assert rm.removed == [1], "0-based index of the speaker's row 2"
 rm = _RmSpk()
-many = rows + [_row(f"spotify:track:z{i}", "z") for i in range(4)]
-assert len(sonosd._drop_unlisted(rm, many, 1, listed)) == 8 \
-    and not rm.removed, "more than a handful: the ids differ, keep all"
+many = rows + [_row(f"spotify:track:z{i}", "z") for i in range(12)]
+assert len(sonosd._drop_unlisted(rm, many, 1, listed)) == 3 \
+    and len(rm.removed) == 13, "an old list: every dead row goes"
+rm = _RmSpk()
+relinked = [_row("spotify:track:g", "Golden"),
+            _row("spotify:track:u-relinked", "Unstoppable"),
+            _row("spotify:track:t", "Tralalero")]
+assert len(sonosd._drop_unlisted(rm, relinked, 1, listed)) == 3 \
+    and not rm.removed, "a listed track missing on the speaker: ids " \
+    "differ, nothing is touched"
 rm = _RmSpk()
 assert len(sonosd._drop_unlisted(rm, rows, 1, set())) == 4 \
     and not rm.removed, "no complete list sent: nothing is touched"
@@ -476,5 +483,5 @@ LISTING["complete"] = False
 FAKE["log"].clear()
 orch.sonos_start_target(PL)
 assert [b for p, b in FAKE["log"] if p == "/play"][-1]["listed_uris"] is None
-print("16. a row Spotify does not list is dropped before playback, only "
-      "from a complete list, a handful at most OK")
+print("16. rows Spotify does not list are dropped before playback, only "
+      "from a complete list, only when every listed track is there OK")

@@ -429,9 +429,6 @@ def _queue_rows(spk, total):
     return out
 
 
-UNLISTED_DROP_MAX = 3   # more than this = ids differ, not dead rows
-
-
 def _drop_unlisted(spk, qrows, base, listed):
     """AM-119: a track Spotify can no longer play stays in the playlist.
     The Spotify app hides it (29 songs); Sonos expands the link with it
@@ -440,17 +437,20 @@ def _drop_unlisted(spk, qrows, base, listed):
     still showed the dead row, and the next press restarted that song —
     "Sia twice" (field 2026-11-30, "TRALALERO TRALALA — Gazzarino").
     vibbd sends the COMPLETE list it got from Spotify; a speaker row not
-    on it is dropped from the speaker's queue before playback starts. A
-    handful at most: many unknown rows means the two sides name tracks
-    differently, and then nothing is touched."""
+    on it is dropped from the speaker's queue before playback starts, as
+    many as there are (an old list can hold dozens). The one guard: EVERY
+    listed track must be on the speaker. If any is missing, the two sides
+    name tracks differently (relinked ids), the unknown rows may be the
+    very songs we listed, and nothing is touched."""
     if not listed:
         return qrows
     dead = [i for i, r in enumerate(qrows) if r["uri"] not in listed]
     if not dead:
         return qrows
-    if len(dead) > UNLISTED_DROP_MAX:
-        log(f"sharelink: {len(dead)} rows not on the list — kept "
-            "(the ids differ, not dead tracks)")
+    missing = len(listed - {r["uri"] for r in qrows})
+    if missing:
+        log(f"sharelink: {len(dead)} rows not on the list, {missing} listed "
+            "not on the speaker — kept (the ids differ)")
         return qrows
     for i in reversed(dead):
         try:
