@@ -508,3 +508,31 @@ assert "ORCH._sonos_stepping" in body[k - 400:k] \
     and "ORCH._sonos_step_want is not None" in body[k - 400:k], \
     "the poller never adopts the speaker's track while jumps are queued"
 print("17. a completed older jump never pulls the card back mid-mash OK")
+
+# 18. AM-121: a mash reaches the speaker ONCE, where the presses stopped —
+#     every intermediate jump made the Sonos fetch (and drop) a track from
+#     Spotify, and the one the child landed on started seconds late. The
+#     card still follows every press at once.
+FAKE.pop("queue_uris", None)
+LISTING["complete"], LISTING["stale"] = True, False
+orch.sonos_start_target(PL)
+orch.sonos_idx = 0
+orch.sonos_pending = None
+orch._sonos_step_want = None
+orch.sonos_snap = dict(orch.sonos_snap, rel_s=1.0)
+FAKE["log"].clear()
+cards = []
+for _ in range(5):                 # 0 -> 1 -> 2 -> 0 -> 1 -> 2
+    orch.sonos_step(1)
+    cards.append(orch.sonos_idx)
+    time.sleep(0.1)
+assert cards == [1, 2, 0, 1, 2], cards
+assert FAKE["log"] == [], "nothing reaches the speaker mid-mash"
+for _ in range(60):
+    if FAKE["log"] and not orch._sonos_stepping:
+        break
+    time.sleep(0.05)
+jumps = [b["index"] for p, b in FAKE["log"] if p == "/queue_play"]
+assert jumps == [2], f"one jump, to where the presses stopped: {jumps}"
+assert orch.sonos_idx == 2
+print("18. a mash sends the speaker one jump, after the presses stop OK")

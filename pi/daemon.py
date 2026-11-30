@@ -431,6 +431,12 @@ SONOS_SEEK_HOLD_S = float(os.environ.get("VIBB_SONOS_SEEK_HOLD", "12"))
 # poster). Latest-target-wins already guarantees the final seek lands.
 SONOS_SEEK_SPACING_S = float(os.environ.get("VIBB_SONOS_SEEK_SPACING",
                                             "0.7"))
+# AM-121: a mash sends the speaker only where the presses STOPPED. Each
+# jump makes a Sonos fetch that track from Spotify; jumping on every
+# press asked it for 2, 3, 4, 7, 9 ... and dropped each fetch, so the
+# track the child landed on started seconds late. The card still flips
+# at press speed; only the speaker waits for this much quiet.
+SONOS_STEP_QUIET_S = float(os.environ.get("VIBB_SONOS_STEP_QUIET", "0.45"))
 BM_RESTART_FLOOR_S = float(os.environ.get("VIBB_BM_RESTART_FLOOR", "90"))
 # ...and only when there was something substantial to lose.
 BM_REGRESS_MIN_S = float(os.environ.get("VIBB_BM_REGRESS_MIN", "300"))
@@ -1568,9 +1574,11 @@ class Orchestrator:
                 # on this explicit press (never on a timer — arch R3a)
                 return self._sonos_start_spotify(self.target, rd,
                                                  episode=ep["id"])
+            t0 = time.monotonic()
             code, resp = _renderer.post(
                 "/queue_play", {"index": idx, "start_s": start_s,
                                 "if_uid": rd.get("uid")})
+            took = time.monotonic() - t0
             if code != 200:
                 # do NOT advance sonos_idx onto a track that is not
                 # playing; distrust the map and let the next press heal
@@ -1603,7 +1611,7 @@ class Orchestrator:
                 "volume": (self.sonos_snap or {}).get("volume")}
             self.sonos_snap_at = time.monotonic()
             log(f"sonos: playing [{idx + 1}/{len(self.sonos_queue)}] "
-                f"{ep.get('title') or ep['id']}")
+                f"{ep.get('title') or ep['id']} ({took:.1f}s)")
             return {"source": "sonos", "target": self.target, "index": idx}
         # ONE body, built once: the second call existed only to read back
         # `kind`, and it re-ran load_library() and the regex for nothing.
@@ -1890,6 +1898,7 @@ class Orchestrator:
         self.sonos_pending = (self.sonos_queue[idx]["id"],
                               time.monotonic())
         with self._sonos_step_lock:
+            self._sonos_step_at = time.monotonic()
             self._sonos_step_want = idx
             if not self._sonos_stepping:
                 self._sonos_stepping = True
@@ -1900,6 +1909,13 @@ class Orchestrator:
 
     def _sonos_step_worker(self):
         while True:
+            while True:   # AM-121: only after the presses go quiet
+                with self._sonos_step_lock:
+                    last = getattr(self, "_sonos_step_at", 0.0)
+                wait = SONOS_STEP_QUIET_S - (time.monotonic() - last)
+                if wait <= 0:
+                    break
+                time.sleep(wait)
             with self._sonos_step_lock:
                 want, self._sonos_step_want = self._sonos_step_want, None
                 if want is None:
@@ -5003,6 +5019,13 @@ def _sonos_poller():
                     if hit is not None:
                         ORCH.sonos_idx = hit
                     elif snap.get("ours"):
+                        if ORCH.sonos_map_trusted:
+                            # AM-121: this used to be silent, and the next
+                            # press then became a full re-transfer with no
+                            # trace of why (field 2026-11-30 20:01:49)
+                            log(f"sonos: speaker plays {turi}, not on our "
+                                f"list of {len(ORCH.sonos_queue)} — "
+                                "positional jumps disabled")
                         ORCH.sonos_map_trusted = False
                 # the speaker's queue length is in every snapshot: a
                 # session adopted at boot never had the hand-off's drift
