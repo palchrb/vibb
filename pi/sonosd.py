@@ -337,6 +337,35 @@ def refresh_topology():
         return cache
 
 
+def _mark_reachable():
+    """AM-122: Sonos keeps an unplugged speaker in the household's
+    topology for a while, so a discovery round stamped it present and the
+    picker offered it — selecting Kjøkken with its plug pulled failed as
+    "no sound card?" (field 2026-11-30). One 1 s TCP knock per present
+    speaker, in parallel, closes the round with `reachable`; the picker
+    greys the ones that did not answer, like the Sonos app does."""
+    with _cache_lock:
+        cache = _load_cache()
+        ips = {uid: rec.get("ip") for uid, rec in _present(cache).items()}
+    alive = {}
+
+    def knock(uid, ip):
+        alive[uid] = bool(ip) and _reachable(ip)
+    threads = [threading.Thread(target=knock, args=kv, daemon=True)
+               for kv in ips.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(2.0)
+    with _cache_lock:
+        cache = _load_cache()
+        for uid, rec in cache["players"].items():
+            if uid in alive:
+                rec["reachable"] = alive[uid]
+        _save_cache(cache)
+        return cache
+
+
 def players():
     with _cache_lock:
         return _load_cache()
@@ -369,7 +398,8 @@ def players_payload(cache, stale=False, scanning=False):
             groups.append({"coordinator": g["coordinator"],
                            "members": members})
     out = {"players": [
-        {"uid": uid, "name": rec.get("name")}
+        dict({"uid": uid, "name": rec.get("name")},
+             **({"offline": True} if rec.get("reachable") is False else {}))
         for uid, rec in sorted(present.items(),
                                key=lambda kv: kv[1].get("name") or "")
     ], "groups": groups, "known": bool(cache["players"])}
@@ -1528,7 +1558,8 @@ class Handler(BaseHTTPRequestHandler):
             stale = False
             try:
                 if q.get("rescan", ["0"])[0] == "1":
-                    cache = rescan()
+                    rescan()
+                    cache = _mark_reachable()   # AM-122
                 elif q.get("fresh", ["0"])[0] == "1":
                     # one topology call (~200ms) instead of a 3s SSDP
                     # scan; a household nobody answers for serves the
@@ -1536,7 +1567,8 @@ class Handler(BaseHTTPRequestHandler):
                     # honest (cabin case: home speakers cached, none
                     # on this LAN)
                     try:
-                        cache = refresh_topology()
+                        refresh_topology()
+                        cache = _mark_reachable()   # AM-122
                     except Exception:
                         cache = players()
                         stale = True

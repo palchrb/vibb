@@ -2630,9 +2630,17 @@ class App:
         self.output_shown = ("Built-in speaker" if dev == "local"
                              else "Bluetooth speaker")
         self.output_warning = bool(r.get("warning"))
+        self.output_warn_text = None  # the sound-card line is theirs
         self.output_flash = time.monotonic() + 1.5
         self.stack, self.view = [], "now"
         self.dirty = True
+
+    def _sonos_offline(self):
+        """uids the sidecar's knock found unplugged/asleep (AM-122): the
+        row greys like the Sonos app's own, and selecting it says so
+        instead of switching and failing as "no sound card?"."""
+        return {p["uid"] for p in (self.sonos or {}).get("players") or []
+                if p.get("offline")}
 
     def _sonos_choices(self):
         """The speaker rows — ONE source for display (current_items)
@@ -2679,6 +2687,11 @@ class App:
         if not (0 <= idx < len(choices)):
             return
         label, uid, _names = choices[idx]
+        if uid in self._sonos_offline():
+            self.draw_message(f"{label} is not answering\n(off or unplugged?)")
+            time.sleep(1.5)
+            self.dirty = True
+            return
         self.draw_message(f"Sending sound to {label} ...")
         try:
             r = api_post("/output", {"device": "sonos", "uid": uid,
@@ -2690,6 +2703,7 @@ class App:
         # land on now-playing: the confirmation popup only paints there
         self.output_shown = f"Sonos: {label}"
         self.output_warning = bool(r.get("warning"))
+        self.output_warn_text = "could not play there"  # not a sound card
         self.output_flash = time.monotonic() + 1.5
         self.stack, self.view = [], "now"
         self._force_poll()
@@ -2711,6 +2725,7 @@ class App:
         self.output_shown = ("Built-in speaker" if dev == "local"
                              else "Bluetooth speaker")
         self.output_warning = bool(r.get("warning"))
+        self.output_warn_text = None  # the sound-card line is theirs
         self.output_flash = time.monotonic() + 1.5
         self.dirty = True
 
@@ -2761,9 +2776,10 @@ class App:
             cur = (self.status or {}).get("renderer_name")
             stale = bool((self.sonos or {}).get("stale"))
             rows = [("Look again", "")]   # never ghosted — it IS the fix
-            for label, _uid, names in self._sonos_choices():
+            off = self._sonos_offline()
+            for label, uid, names in self._sonos_choices():
                 rows.append((label, "●" if cur == label or cur in names
-                             else "", stale))
+                             else "", stale or uid in off))
             return rows
         if self.view == "home":
             return [s["name"] for s in (self.library or {}).get("sections", [])] \
@@ -3523,8 +3539,9 @@ class App:
                    anchor="ma")
             d.text((W // 2, 108), "output switched", font=F_SMALL, fill=FG,
                    anchor="ma")
-            d.text((W // 2, 130), "no sound card?", font=F_SMALL, fill=DIM,
-                   anchor="ma")
+            d.text((W // 2, 130),
+                   getattr(self, "output_warn_text", None) or "no sound card?",
+                   font=F_SMALL, fill=DIM, anchor="ma")
         else:
             d.rounded_rectangle([22, 82, W - 22, 144], radius=10,
                                 fill=(28, 45, 30))
