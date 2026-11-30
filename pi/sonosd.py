@@ -429,6 +429,41 @@ def _queue_rows(spk, total):
     return out
 
 
+UNLISTED_DROP_MAX = 3   # more than this = ids differ, not dead rows
+
+
+def _drop_unlisted(spk, qrows, base, listed):
+    """AM-119: a track Spotify can no longer play stays in the playlist.
+    The Spotify app hides it (29 songs); Sonos expands the link with it
+    (30 rows, greyed out in the Sonos app). Jumping onto it played
+    nothing, Sonos then skipped to the next song on its own while the box
+    still showed the dead row, and the next press restarted that song —
+    "Sia twice" (field 2026-11-30, "TRALALERO TRALALA — Gazzarino").
+    vibbd sends the COMPLETE list it got from Spotify; a speaker row not
+    on it is dropped from the speaker's queue before playback starts. A
+    handful at most: many unknown rows means the two sides name tracks
+    differently, and then nothing is touched."""
+    if not listed:
+        return qrows
+    dead = [i for i, r in enumerate(qrows) if r["uri"] not in listed]
+    if not dead:
+        return qrows
+    if len(dead) > UNLISTED_DROP_MAX:
+        log(f"sharelink: {len(dead)} rows not on the list — kept "
+            "(the ids differ, not dead tracks)")
+        return qrows
+    for i in reversed(dead):
+        try:
+            spk.remove_from_queue(base - 1 + i)
+        except Exception as e:
+            log(f"sharelink: unplayable row kept ({e.__class__.__name__})")
+            return qrows
+        log(f"sharelink: dropped a row Spotify does not list "
+            f"({qrows[i].get('title')!r}, row {i + 1})")
+        qrows = qrows[:i] + qrows[i + 1:]
+    return qrows
+
+
 def _queue_uris(spk, total):
     rows = _queue_rows(spk, total)
     return None if rows is None else [r["uri"] for r in rows]
@@ -729,7 +764,10 @@ class Session:
                 qrows = _queue_rows(spk, self.q_len)
                 quris = None
                 if qrows is not None:
-                    qrows = qrows[self.q_base - 1:]
+                    qrows = _drop_unlisted(
+                        spk, qrows[self.q_base - 1:], self.q_base,
+                        set(body.get("listed_uris") or []))
+                    self.q_len = self.q_base - 1 + len(qrows)
                     quris = [r["uri"] for r in qrows]
                     want = body.get("track_uri")
                     if want in quris:

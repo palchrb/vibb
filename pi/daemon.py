@@ -1708,6 +1708,11 @@ class Orchestrator:
         code, resp = _renderer.post("/play", {
             "uid": rd["uid"], "kind": "spotify_sharelink", "uri": target,
             "track_index": idx, "track_uri": rows[idx]["id"],
+            # AM-119: only a COMPLETE, verified list may prune the
+            # speaker's queue; a prefix window would drop real music
+            "listed_uris": ([r["id"] for r in rows]
+                            if listing.get("complete")
+                            and not listing.get("stale") else None),
             "start_s": start_s})
         if code != 200:
             return {"error": resp.get("error") or f"http-{code}"}
@@ -2398,6 +2403,25 @@ class Orchestrator:
                 # bookmark was never damaged; the resume simply never read
                 # it. Anything that is not a live paused session of ours
                 # goes through the start path, which does read it.
+                # AM-118: a jump still settling is OUR live session. Mid-
+                # mash the speaker reports STOPPED with an empty track uri
+                # for a beat between queue jumps (so ours=False), and a
+                # play press in that beat took the restart branch below —
+                # from a bookmark up to 25 s behind the card (throttled):
+                # the mash at track 29 landed back on 23 (field
+                # 2026-11-30). Inside the settle window the press means
+                # pause, judged by the optimistic state the card shows.
+                now = time.monotonic()
+                opt = getattr(self, "sonos_opt_tr", None)
+                pend = getattr(self, "sonos_pending", None)
+                settling = (getattr(self, "_sonos_stepping", False)
+                            or (pend is not None and now - pend[1] < 8)
+                            or (opt is not None and now - opt[1] < 8))
+                if settling and snap.get("armed", True):
+                    snap = dict(snap, ours=True,
+                                transport=(opt[0] if opt is not None
+                                           and now - opt[1] < 8
+                                           else "PLAYING"))
                 if (not snap.get("ours")
                         or snap.get("transport") not in ("PLAYING",
                                                          "PAUSED_PLAYBACK")):
@@ -2405,6 +2429,19 @@ class Orchestrator:
                         return {"error": "nothing to play"}
                     log("sonos: not a live paused session — starting from "
                         "the bookmark instead of a blind resume")
+                    # the CARD is what the kid chose: when the bookmark
+                    # lags it (throttled while mashing), restart on the
+                    # card's track rather than jump back several songs
+                    q = getattr(self, "sonos_queue", None) or []
+                    i = getattr(self, "sonos_idx", None)
+                    row = (q[i] if getattr(self, "sonos_kind", None)
+                           == "spotify_sharelink" and i is not None
+                           and 0 <= i < len(q) else None)
+                    if row is not None and getattr(self, "sonos_ctx", None):
+                        bm = _spotify.read_bookmark(self.sonos_ctx) or {}
+                        if bm.get("uri") != row.get("id"):
+                            return self.sonos_start_target(
+                                self.target, episode=row["id"])
                     return self.sonos_start_target(self.target)
                 if snap.get("transport") == "PLAYING":
                     self._sonos_bookmark_now()

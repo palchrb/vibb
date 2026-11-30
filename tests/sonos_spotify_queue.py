@@ -392,3 +392,89 @@ share = share[:share.index("uri = body[\"uri\"]")]
 assert "_queue_rows(spk, self.q_len)" in share \
     and 'body.get("track_uri")' in share and "start = 0.0" in share
 print("14. sidecar reads the queue back (paged), decodes, starts by uri OK")
+
+# 15. AM-118: a play press MID-MASH. Between queue jumps the speaker reports
+#     STOPPED with an empty uri (ours=False) for a beat; that press used to
+#     restart from a bookmark up to 25 s behind the card — the mash at 29
+#     landed back on 23 (field 2026-11-30). (a) inside the settle window it
+#     is a pause of OUR session; (b) outside it, a restart takes the CARD's
+#     track when the bookmark lags it.
+FAKE.pop("queue_uris", None)
+orch.sonos_start_target(PL)                    # list a, b, c; bookmark c
+orch.sonos_kind = "spotify_sharelink"
+orch.sonos_idx = 0                             # card moved on to a ...
+orch.sonos_pending = ("spotify:track:a", time.monotonic())
+orch.sonos_opt_tr = ("PLAYING", time.monotonic())
+orch.sonos_snap = dict(sonos_contract.STATE_SHARE, uid="RINCON_T",
+                       transport="STOPPED", ours=False, uri="")
+orch.sonos_snap_at = time.monotonic()
+FAKE["log"].clear()
+orch._sonos_command("playpause")
+assert [p for p, _ in FAKE["log"]] == ["/pause"], FAKE["log"]
+print("15a. play press while a jump settles = pause, never a restart OK")
+
+orch.sonos_pending = None
+orch.sonos_opt_tr = None
+orch._sonos_stepping = False
+orch.sonos_snap = dict(sonos_contract.STATE_SHARE, uid="RINCON_T",
+                       transport="STOPPED", ours=False, uri="")
+orch.sonos_snap_at = time.monotonic()
+orch.sonos_idx = 0
+bm = daemon._spotify.read_bookmark(CTX)
+assert bm["uri"] != "spotify:track:a", bm     # the bookmark lags the card
+FAKE["log"].clear()
+orch._sonos_command("playpause")
+plays = [b for p, b in FAKE["log"] if p == "/play"]
+assert plays and plays[-1]["track_uri"] == "spotify:track:a", FAKE["log"]
+print("15b. a real restart starts the card's track, not a lagging "
+      "bookmark OK")
+
+# 16. AM-119: a track Spotify can no longer play stays in the playlist.
+#     The app hides it (29 songs); Sonos expands it into the queue (30,
+#     greyed: "TRALALERO TRALALA — Gazzarino"). Landing on it played
+#     nothing, Sonos skipped on by itself, and the next press replayed
+#     Sia (field 2026-11-30). The sidecar drops rows the COMPLETE list
+#     does not have, before playback; many unknown rows = ids differ,
+#     and then nothing is touched.
+def _row(u, t):
+    return {"uri": u, "title": t, "artist": None, "art": None,
+            "dur_s": None}
+
+
+class _RmSpk:
+    def __init__(self):
+        self.removed = []
+
+    def remove_from_queue(self, i):
+        self.removed.append(i)
+
+
+rows = [_row("spotify:track:g", "Golden"),
+        _row("spotify:track:dead", "TRALALERO TRALALA"),
+        _row("spotify:track:u", "Unstoppable"),
+        _row("spotify:track:t", "Tralalero")]
+listed = {"spotify:track:g", "spotify:track:u", "spotify:track:t"}
+rm = _RmSpk()
+out = sonosd._drop_unlisted(rm, rows, 1, listed)
+assert [r["uri"] for r in out] == ["spotify:track:g", "spotify:track:u",
+                                   "spotify:track:t"], out
+assert rm.removed == [1], "0-based index of the speaker's row 2"
+rm = _RmSpk()
+many = rows + [_row(f"spotify:track:z{i}", "z") for i in range(4)]
+assert len(sonosd._drop_unlisted(rm, many, 1, listed)) == 8 \
+    and not rm.removed, "more than a handful: the ids differ, keep all"
+rm = _RmSpk()
+assert len(sonosd._drop_unlisted(rm, rows, 1, set())) == 4 \
+    and not rm.removed, "no complete list sent: nothing is touched"
+# vibbd sends the list only when it is complete and verified
+FAKE["log"].clear()
+LISTING["complete"], LISTING["stale"] = True, False
+orch.sonos_start_target(PL)
+assert [b for p, b in FAKE["log"] if p == "/play"][-1]["listed_uris"] == [
+    "spotify:track:a", "spotify:track:b", "spotify:track:c"]
+LISTING["complete"] = False
+FAKE["log"].clear()
+orch.sonos_start_target(PL)
+assert [b for p, b in FAKE["log"] if p == "/play"][-1]["listed_uris"] is None
+print("16. a row Spotify does not list is dropped before playback, only "
+      "from a complete list, a handful at most OK")
