@@ -363,6 +363,12 @@ class Engine:
         self._warm_thread = None
         self._warm_abort = threading.Event()
         self._frozen = None                    # /status snapshot while the pass owns the child
+        # AM-125: a fresh process holds nothing the box started. Soloist keeps
+        # its own last item across restarts — whatever IT played last, not the
+        # kid's list (a session on Sonos never touches it) — and a bare resume
+        # played that after every reboot. Blank until the box plays or a phone
+        # session really plays, exactly like the AM-88/109 snapshot.
+        self._boot_blank = True
         self._warm_owned = False               # the pass holds the child (restore in finally)
         self.cache_id = None
         self.pb = {"status": "idle", "item": None, "context": None,
@@ -624,6 +630,7 @@ class Engine:
                         self.pb[k] = msg[k]
                 if msg.get("status") == "playing" and not self._warm_owned:
                     self._frozen = None        # something real plays: live again (AM-88)
+                    self._boot_blank = False   # ... and so is a phone's session (AM-125)
                 if msg.get("item") and self.pending_uri == (msg["item"] or {}).get("uri"):
                     self.pending_uri = None
                 self._derive_state()
@@ -636,6 +643,8 @@ class Engine:
                     self.pending_uri = None
             elif t == "playback_changed":
                 self.pb["status"] = msg.get("status") or self.pb["status"]
+                if self.pb["status"] == "playing" and not self._warm_owned:
+                    self._boot_blank = False   # a phone resumed it: real now (AM-125)
                 self.paused_since = time.monotonic() if self.pb["status"] == "paused" \
                     else (None if self.pb["status"] == "playing" else self.paused_since)
                 self._maybe_bind_check()
@@ -1445,6 +1454,10 @@ class Engine:
               "spotify_state": self.state}
         if not auth["logged_in"]:
             st["username"] = None
+        if self._boot_blank:
+            # AM-125: the item is Soloist's own leftover, not the box's
+            st.update(track=None, stopped=True, paused=False,
+                      pending_track_uri=None, play_origin=BOX_ORIGIN)
         return st
 
     def play(self, body):
@@ -1736,7 +1749,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif warming and path in ("/player/pause", "/player/volume", "/player/shuffle_context"):
                     self._send(200, {"ok": True, "result": {"type": "command_result", "warming": True}})
                     return
-                if ENGINE._frozen is not None and path in (
+                if (ENGINE._frozen is not None or ENGINE._boot_blank) and path in (
                         "/player/resume", "/player/playpause", "/player/next",
                         "/player/prev", "/player/seek"):
                     # AM-109: after a pass the restored child holds the PASS's
@@ -1754,6 +1767,7 @@ class Handler(BaseHTTPRequestHandler):
                     # sets the volume first — lifted it too, and the live
                     # status then showed the pass's track as loaded
                     ENGINE._frozen = None
+                    ENGINE._boot_blank = False     # AM-125: the box's own play
                 if path == "/player/play":
                     ok, r = ENGINE.play(body)
                 elif path == "/player/pause":

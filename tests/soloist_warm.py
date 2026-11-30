@@ -340,6 +340,42 @@ assert post(base, "/player/pause")[0] == 200, "after the play, controls work aga
 p.terminate(); p.wait(5)
 print("W15. after a pass only a play lifts the snapshot; resume/skip refused OK")
 
+# ---- W16: a fresh process holds nothing the box started (AM-125)
+# Soloist restores its own last item across restarts; after a reboot that was
+# the last track IT played (a Sonos session never touches it) and the play
+# button resumed it instead of the remembered list (field 2026-11-30).
+fresh_fake("fast")
+FAKE.status, FAKE.context, FAKE.idx = "paused", CTX, 2      # left over from before the reboot
+install_pw_dump("follow", null=True)
+p, base, data = start_sidecar()
+wait_state(base, "ok")
+time.sleep(0.3)
+st = get(base, "/status")[1]
+assert st["track"] is None and st["stopped"] is True, f"the leftover must not show: {st}"
+assert st["username"], "still logged in"
+for path in ("/player/resume", "/player/playpause", "/player/next"):
+    code, r = post(base, path)
+    assert code == 409 and r.get("error") == "no-session", (path, code, r)
+assert FAKE.status != "playing", "the leftover must never start from a bare resume"
+assert post(base, "/player/play", {"uri": CTX})[1]["ok"]
+time.sleep(0.5)
+st = get(base, "/status")[1]
+assert st["stopped"] is False and st["track"]["uri"] == TRACKS[0], st
+p.terminate(); p.wait(5)
+# a phone that resumes the leftover itself makes it real
+fresh_fake("fast")
+FAKE.status, FAKE.context, FAKE.idx = "paused", CTX, 2
+install_pw_dump("follow", null=True)
+p, base, data = start_sidecar()
+wait_state(base, "ok")
+time.sleep(0.3)
+FAKE.status = "playing"; FAKE.send({"type": "playback_changed", "status": "playing"})
+time.sleep(0.3)
+st = get(base, "/status")[1]
+assert st["stopped"] is False and st["track"]["uri"] == TRACKS[2], st
+p.terminate(); p.wait(5)
+print("W16. a fresh process hides Soloist's leftover until the box plays or a phone does OK")
+
 # ---- W6: a stalled link ------------------------------------------------------------
 fresh_fake("stall")
 install_pw_dump("follow", null=True)
