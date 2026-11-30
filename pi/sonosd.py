@@ -380,6 +380,43 @@ def players_payload(cache, stale=False, scanning=False):
     return out
 
 
+def _spotify_of(track_uri):
+    """spotify:track:... out of a Sonos queue/transport uri
+    (x-sonos-spotify:spotify%3atrack%3a...?sid=..), or None."""
+    if not str(track_uri or "").startswith(("x-sonos-spotify:",
+                                            "x-sonosprog-spotify:")):
+        return None
+    raw = track_uri.split(":", 1)[1].split("?")[0]
+    return urllib.parse.unquote(raw) or None
+
+
+QUEUE_READ_MAX = 1000   # rows read back after a sharelink (AM-116)
+
+
+def _queue_uris(spk, total):
+    """The speaker's queue as spotify uris, in play order — or None when
+    any row cannot be read or decoded (the caller then keeps the
+    positional behaviour). One Browse per 100 rows."""
+    out = []
+    want = min(int(total or 0), QUEUE_READ_MAX)
+    try:
+        while len(out) < want:
+            page = spk.get_queue(start=len(out),
+                                 max_items=min(100, want - len(out)))
+            if not page:
+                break
+            for item in page:
+                res = getattr(item, "resources", None) or []
+                out.append(_spotify_of(res[0].uri) if res else None)
+    except Exception as e:
+        log(f"sharelink: queue read-back failed ({e.__class__.__name__}) "
+            "— positional start")
+        return None
+    if len(out) != want or not all(out):
+        return None
+    return out
+
+
 def _speaker(uid):
     """SoCo instance for a cached uid — direct IP, no discovery. Verifies
     the uid still matches (DHCP moves IPs); one mismatch triggers rescan."""
@@ -664,6 +701,27 @@ class Session:
                 except Exception:
                     self.q_len = None
                 idx = int(body.get("track_index") or 0)
+                # AM-116: the queue Sonos built from the link need not be
+                # the list vibb fetched (a track unplayable here, a list
+                # the engine only half-read: 30 on the speaker vs 29
+                # listed, field 2026-11-30). Playing BY POSITION then
+                # started a different song than the card showed, and the
+                # card snapped to the real one — every press. Read the
+                # queue back and start the wanted track BY URI; vibbd
+                # re-maps its list onto this order.
+                quris = _queue_uris(spk, self.q_len)
+                if quris is not None:
+                    quris = quris[self.q_base - 1:]
+                    want = body.get("track_uri")
+                    if want in quris:
+                        idx = quris.index(want)
+                    else:
+                        if idx >= len(quris):
+                            idx = 0
+                        if want:
+                            start = 0.0  # a bookmark second belongs to
+                            #              the track we could not find
+                self.q_uris = quris
                 spk.play_from_queue(self.q_base - 1 + idx)
                 uri = body["uri"]
             else:
@@ -688,6 +746,9 @@ class Session:
                 "sought": bool(sought), "didl": built,
                 "base": getattr(self, "q_base", None),
                 "queue_len": getattr(self, "q_len", None),
+                "queue_uris": (getattr(self, "q_uris", None)
+                               if kind == "spotify_sharelink" else None),
+                "index": idx if kind == "spotify_sharelink" else None,
                 "play_mode": "NORMAL" if kind == "spotify_sharelink"
                 else None}
 
@@ -899,10 +960,9 @@ class Session:
             fields["queue_len"] = getattr(self, "q_len", None)
             # the playing track's OWN uri, percent-decoded — exact under
             # every queue divergence, zero extra SOAP (architect Q1)
-            if track_uri.startswith(("x-sonos-spotify:",
-                                     "x-sonosprog-spotify:")):
-                raw = track_uri.split(":", 1)[1].split("?")[0]
-                fields["track_spotify_uri"] = urllib.parse.unquote(raw)
+            spot = _spotify_of(track_uri)
+            if spot:
+                fields["track_spotify_uri"] = spot
         if ours and self.kind in ("url", "nrk_program") \
                 and not getattr(self, "_didl_checked", False):
             self._didl_checked = True

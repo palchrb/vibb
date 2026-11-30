@@ -47,10 +47,16 @@ class FakeSidecar(BaseHTTPRequestHandler):
             if err:
                 self._send(400, {"error": err})
                 return
-            self._send(200, {"ok": True, "uid": body["uid"],
-                             "uri": body["uri"], "sought": True,
-                             "base": 1, "queue_len": 3,
-                             "play_mode": "NORMAL"})
+            resp = {"ok": True, "uid": body["uid"],
+                    "uri": body["uri"], "sought": True,
+                    "base": 1, "queue_len": 3, "play_mode": "NORMAL"}
+            q = FAKE.get("queue_uris")
+            if q is not None:
+                resp["queue_len"] = len(q)
+                resp["queue_uris"] = q
+                resp["index"] = (q.index(body["track_uri"])
+                                 if body.get("track_uri") in q else 0)
+            self._send(200, resp)
         elif self.path == "/queue_play":
             if not sonos_contract.QUEUE_PLAY_REQUIRED <= set(body):
                 self._send(400, {"error": "missing index"})
@@ -290,3 +296,84 @@ assert 'qlen = snap.get("queue_len")' in body and "queue drift" in body, \
     "the poller must apply the queue_len drift check (adopt-at-boot parity)"
 print("12. poller applies the queue_len drift check for adopted sessions (source pin) OK")
 
+
+# 13. AM-116: the speaker's queue differs from our list (field 2026-11-30:
+#     30 there, 29 listed). The sidecar starts the wanted track BY URI and
+#     returns its queue; vibbd re-maps onto that order and TRUSTS it, so
+#     next/prev are /queue_play jumps again — not a re-transfer per press,
+#     played by position into a shifted queue (the wrong song, every time)
+daemon._spotify.save_bookmark({
+    "context_uri": CTX, "uri": "spotify:track:c", "position": 61000,
+    "duration": 200000, "name": "Shout", "artists": ["Tears for Fears"],
+    "artwork": "https://i.scdn.co/c"})
+LISTING["stale"] = True               # even a stale listing heals
+FAKE["queue_uris"] = ["spotify:track:a", "spotify:track:x",
+                      "spotify:track:b", "spotify:track:c"]
+FAKE["log"].clear()
+r = orch.sonos_start_target(PL)
+plays = [b for p, b in FAKE["log"] if p == "/play"]
+assert plays[-1]["track_uri"] == "spotify:track:c", plays[-1]
+assert [e["id"] for e in orch.sonos_queue] == FAKE["queue_uris"], \
+    [e["id"] for e in orch.sonos_queue]
+assert orch.sonos_idx == 3, orch.sonos_idx
+assert orch.sonos_map_trusted is True, "the speaker's own order is trusted"
+assert orch.sonos_queue[1]["title"] is None and \
+    orch.sonos_queue[3]["title"] == "Shout — Tears for Fears"
+assert abs(orch.sonos_snap["rel_s"] - 61.0) < 0.1, "bookmark second kept"
+FAKE["log"].clear()
+orch.sonos_pending = None
+orch.sonos_snap = dict(orch.sonos_snap, rel_s=2.0)
+orch.sonos_step(-1)
+for _ in range(40):
+    if FAKE["log"]:
+        break
+    time.sleep(0.05)
+qp = [b for p, b in FAKE["log"]]
+assert [p for p, _ in FAKE["log"]] == ["/queue_play"] \
+    and qp[0]["index"] == 2, FAKE["log"]
+time.sleep(0.2)
+assert orch.sonos_queue[orch.sonos_idx]["id"] == "spotify:track:b"
+# the wanted track is not on the speaker at all: no bookmark second on
+# whatever plays instead
+FAKE["queue_uris"] = ["spotify:track:a", "spotify:track:b"]
+orch.sonos_start_target(PL)
+assert orch.sonos_idx == 0 and orch.sonos_snap["rel_s"] == 0.0, \
+    (orch.sonos_idx, orch.sonos_snap["rel_s"])
+FAKE.pop("queue_uris")
+LISTING["stale"] = False
+print("13. a differing speaker queue: start by uri, list re-mapped, "
+      "jumps trusted OK")
+
+# 14. the sidecar half: read the queue back, decode, start by uri
+import types  # noqa: E402
+import sonosd  # noqa: E402
+
+
+def _item(u):
+    return types.SimpleNamespace(resources=[types.SimpleNamespace(uri=u)])
+
+
+class _Spk:
+    def __init__(self, n):
+        self.rows = [_item(f"x-sonos-spotify:spotify%3atrack%3at{i}"
+                           f"?sid=12&flags=8224&sn=1") for i in range(n)]
+        self.calls = []
+
+    def get_queue(self, start=0, max_items=100):
+        self.calls.append((start, max_items))
+        return self.rows[start:start + max_items]
+
+
+spk = _Spk(230)
+got = sonosd._queue_uris(spk, 230)
+assert got[0] == "spotify:track:t0" and got[229] == "spotify:track:t229"
+assert spk.calls == [(0, 100), (100, 100), (200, 30)], spk.calls
+spk.rows[5] = _item("x-file-cifs://nas/song.mp3")
+assert sonosd._queue_uris(spk, 230) is None, "an undecodable row: positional"
+assert sonosd._queue_uris(_Spk(3), 5) is None, "a short read: positional"
+ssrc = open(os.path.join(REPO, "pi", "sonosd.py")).read()
+share = ssrc[ssrc.index('elif kind == "spotify_sharelink":'):]
+share = share[:share.index("uri = body[\"uri\"]")]
+assert "_queue_uris(spk, self.q_len)" in share \
+    and 'body.get("track_uri")' in share and "start = 0.0" in share
+print("14. sidecar reads the queue back (paged), decodes, starts by uri OK")

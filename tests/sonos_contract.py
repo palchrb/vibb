@@ -28,7 +28,8 @@ PLAY_BY_KIND = {
     "spotify_sharelink": set(),
 }
 PLAY_OPTIONAL = {"title", "artist", "album", "art", "duration_s",
-                 "start_s", "track_index", "program_id", "series"}
+                 "start_s", "track_index", "track_uri", "program_id",
+                 "series"}
 
 
 def check_play(body):

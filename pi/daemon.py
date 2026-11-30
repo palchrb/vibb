@@ -1707,9 +1707,37 @@ class Orchestrator:
                     # ms -> s happens HERE and nowhere else (unit seam)
         code, resp = _renderer.post("/play", {
             "uid": rd["uid"], "kind": "spotify_sharelink", "uri": target,
-            "track_index": idx, "start_s": start_s})
+            "track_index": idx, "track_uri": rows[idx]["id"],
+            "start_s": start_s})
         if code != 200:
             return {"error": resp.get("error") or f"http-{code}"}
+        # AM-116: the sidecar read the speaker's queue back and started
+        # the wanted track BY URI. Its order is the truth for every later
+        # positional jump, so the list is re-mapped onto it: our rows
+        # where we know the track, a bare row (the card shows the
+        # speaker's title) where we do not. A list that only differed in
+        # length used to make every press a full re-transfer, played by
+        # position into the shifted queue — the wrong song, and the card
+        # snapping to it a few seconds later (field 2026-11-30).
+        quris = resp.get("queue_uris")
+        remapped = False
+        if quris and isinstance(quris, list):
+            want_id = rows[idx]["id"]
+            by_id = {r["id"]: r for r in rows}
+            if [r["id"] for r in rows] != quris:
+                log(f"sonos: list re-mapped onto the speaker's queue "
+                    f"({len(quris)} there, {len(rows)} listed, "
+                    f"{sum(1 for u in quris if u not in by_id)} unknown)")
+            rows = [by_id.get(u) or {"url": u, "id": u, "title": None,
+                                     "image": None, "dur_s": None}
+                    for u in quris]
+            ridx = resp.get("index")
+            idx = (ridx if isinstance(ridx, int) and 0 <= ridx < len(rows)
+                   else next((i for i, r in enumerate(rows)
+                              if r["id"] == want_id), 0))
+            if rows[idx]["id"] != want_id:
+                start_s = 0.0  # the sidecar did not find it either
+            remapped = True
         log(f"play [sonos] {target} (track {idx + 1}/{len(rows)})")
         with self.lock:
             self.target, self.source = target, "sonos"
@@ -1719,8 +1747,9 @@ class Orchestrator:
             qlen = resp.get("queue_len")
             # a listing remembered from a past start (AM-74) may be reordered
             # since: never trust positional jumps on it — the drift resync heals
-            self.sonos_map_trusted = (qlen is None
-                                      or qlen == len(rows)) and not listing.get("stale")
+            self.sonos_map_trusted = remapped or ((
+                qlen is None or qlen == len(rows))
+                and not listing.get("stale"))
             if not self.sonos_map_trusted:
                 log(f"sonos: queue drift ({qlen} on speaker vs "
                     f"{len(rows)} listed"
