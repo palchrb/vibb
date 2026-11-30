@@ -238,4 +238,30 @@ assert dead.index("_sonos_wake.wait(") < dead.index("continue"), \
 assert "time.monotonic() - t0 < 0.5" in body, "old sidecar: no spin"
 print("10. vibbd asks for the next snapshot, never spins OK")
 
+# 11. AM-124: the speaker's own playbackError is logged with its code —
+#     named fields only (the body may carry a signed url) — and wakes the
+#     poll; another group's error is not ours
+LOG.clear()
+time.sleep(1.1)
+sess._wake.clear()
+ev11 = sonosd.EventSocket(sess)
+ev11.gid = GID
+ev11._on_message([{"namespace": "playback:1", "groupId": GID,
+                   "type": "playbackError"},
+                  {"errorCode": "ERROR_PLAYBACK_FAILED", "reason": "x",
+                   "httpStatus": 403,
+                   "url": "https://cdn.example/a?token=SECRET"}])
+assert any("could not play" in m and "ERROR_PLAYBACK_FAILED" in m
+           and "httpStatus=403" in m for m in LOG), LOG
+assert not any("SECRET" in m for m in LOG), "no url in the journal"
+assert sess._wake.is_set() or ev11._timer is not None
+LOG.clear()
+ev11._on_message([{"namespace": "playback:1", "groupId": "OTHER:1",
+                   "type": "playbackError"}, {"errorCode": "E"}])
+assert LOG == [], "another room's error is not ours"
+ev11._on_message([{"namespace": "playback:1", "groupId": GID,
+                   "type": "playbackError"}, {}])
+assert LOG == ["events: speaker could not play — no detail"], LOG
+print("11. the speaker's playbackError is logged with its code, url-free OK")
+
 print("\nall sonos_events checks passed")

@@ -1451,6 +1451,23 @@ class EventSocket:
         typ = h.get("type")
         if typ == "playbackStatus" and h.get("groupId") in (None, getattr(self, "gid", None)):
             self._wake_poll()
+        elif typ == "playbackError":
+            # AM-124: the speaker says WHY a track would not play (field
+            # 2026-11-30: the Sonos app itself failed "Bad" and "Smooth
+            # Criminal" after mashing; we only saw the queue wrap to 1).
+            # Logged, then the poll reads the consequence. Named fields
+            # only: the body may carry a signed url, which never lands
+            # in the journal.
+            body = m[1] if isinstance(m, list) and len(m) > 1 \
+                and isinstance(m[1], dict) else {}
+            if h.get("groupId") in (None, getattr(self, "gid", None)):
+                detail = ", ".join(f"{k}={str(body.get(k))[:60]}"
+                                   for k in ("errorCode", "reason",
+                                             "httpStatus", "itemId")
+                                   if body.get(k) is not None)
+                log(f"events: speaker could not play — "
+                    f"{detail or 'no detail'}")
+                self._wake_poll()
         elif typ == "groupCoordinatorChanged":
             # our group moved or changed members: the poll reads the new
             # topology; the socket starts over against the new shape
