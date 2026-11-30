@@ -99,8 +99,11 @@ def serve():
                                      {"groups": [{"id": GID, "coordinatorId": FAKE["coordinator"],
                                                   "playerIds": [UID]}]}]))
                 elif h.get("command") == "subscribe":
-                    c.sendall(frame([{"namespace": "playback:1", "response": "subscribe",
-                                      "success": True, "cmdId": h["cmdId"]}, {}]))
+                    ns = h.get("namespace")
+                    ok = not (ns == "playerVolume:1" and FAKE.get("refuse_volume"))
+                    FAKE.setdefault("subs", []).append((ns, h.get("playerId") or h.get("groupId")))
+                    c.sendall(frame([{"namespace": ns, "response": "subscribe",
+                                      "success": ok, "cmdId": h["cmdId"]}, {}]))
         except (OSError, ValueError):
             pass
         c.close()
@@ -263,5 +266,34 @@ ev11._on_message([{"namespace": "playback:1", "groupId": GID,
                    "type": "playbackError"}, {}])
 assert LOG == ["events: speaker could not play — no detail"], LOG
 print("11. the speaker's playbackError is logged with its code, url-free OK")
+
+# 12. AM-126: the socket also follows OUR player's volume — a turn of the
+#     speaker's own buttons lands in the aux and wakes the poll; another
+#     player's volume is not ours; a refused volume subscribe keeps the
+#     playback events running
+assert ("playerVolume:1", UID) in FAKE["subs"], FAKE["subs"]
+sess.armed = True                            # test 6 disarmed it
+ev.kick()
+assert wait(lambda: ev.healthy and ev.ws is not None, 8), LOG
+assert ev.vol_events is True
+time.sleep(1.1)
+sess._wake.clear()
+CONN["c"].sendall(frame([{"namespace": "playerVolume:1", "playerId": UID,
+                          "type": "playerVolume"},
+                         {"volume": 17, "muted": False, "fixed": False}]))
+assert wait(lambda: sess._aux.get("volume") == 17), sess._aux
+assert wait(lambda: sess._wake.is_set()), "the poll publishes it now"
+CONN["c"].sendall(frame([{"namespace": "playerVolume:1", "playerId": "RINCON_OTHER",
+                          "type": "playerVolume"}, {"volume": 90}]))
+time.sleep(0.3)
+assert sess._aux.get("volume") == 17, "another room's volume is not ours"
+LOG.clear()
+FAKE["refuse_volume"] = True
+n0 = FAKE["conns"]
+CONN["c"].sendall(bytes([0x88, 0]))         # the speaker closes; we reconnect
+assert wait(lambda: FAKE["conns"] > n0 and ev.healthy, 15), (LOG, FAKE["conns"])
+assert wait(lambda: any("volume subscribe refused" in m for m in LOG)), LOG
+assert ev.healthy and ev.vol_events is False
+print("12. the speaker's own volume reaches the snapshot at once; a refusal is harmless OK")
 
 print("\nall sonos_events checks passed")

@@ -625,6 +625,9 @@ class Engine:
                 # up as a playing playback_state anyway)
                 self._derive_state()
             elif t == "playback_state":
+                if "volume" in msg and msg.get("volume") != self.pb.get("volume") \
+                        and not self._warm_owned:
+                    log(f"volume: engine {self.pb.get('volume')} -> {msg.get('volume')} (state)")
                 for k in ("status", "item", "context", "position", "volume", "options"):
                     if k in msg:
                         self.pb[k] = msg[k]
@@ -651,6 +654,11 @@ class Engine:
             elif t == "position_sync":
                 self.pb["position"] = msg.get("position") or self.pb["position"]
             elif t == "volume_changed":
+                if msg.get("volume") != self.pb.get("volume") and not self._warm_owned:
+                    # AM-126 capture: "back from Sonos the box played at 100"
+                    # (owner 2026-11-30) — every change the engine reports,
+                    # with the shroud's own 0 and restore in between
+                    log(f"volume: engine {self.pb.get('volume')} -> {msg.get('volume')}")
                 self.pb["volume"] = msg.get("volume")
             elif t == "context_changed":
                 self.pb["context"] = msg.get("context")
@@ -1505,6 +1513,7 @@ class Engine:
             return ok, r
         finally:
             if shroud is not None:
+                log(f"play: volume shroud lifted — back to {int(shroud)}")
                 self.cmd("set_volume", volume=int(shroud))
 
     def _walk_to(self, uri, target):

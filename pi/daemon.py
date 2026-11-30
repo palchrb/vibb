@@ -436,6 +436,8 @@ SONOS_SEEK_SPACING_S = float(os.environ.get("VIBB_SONOS_SEEK_SPACING",
 # press asked it for 2, 3, 4, 7, 9 ... and dropped each fetch, so the
 # track the child landed on started seconds late. The card still flips
 # at press speed; only the speaker waits for this much quiet.
+# AM-126: how long our own volume SET outranks a speaker report that differs
+SONOS_VOL_HOLD_S = float(os.environ.get("VIBB_SONOS_VOL_HOLD", "3"))
 SONOS_STEP_QUIET_S = float(os.environ.get("VIBB_SONOS_STEP_QUIET", "0.45"))
 BM_RESTART_FLOOR_S = float(os.environ.get("VIBB_BM_RESTART_FLOOR", "90"))
 # ...and only when there was something substantial to lose.
@@ -1287,6 +1289,31 @@ class Orchestrator:
                 log("volume: no active player")
                 return {"routed": None, "volume": None}
 
+    def _sonos_vol_follow(self, snap):
+        """AM-126: the speaker's own volume wins once our set has had its
+        chance. `_sonos_vol_opt` (our last SET) used to hold for the whole
+        session, so after someone turned the speaker down a box press stepped
+        from the box's OLD level — the room jumped back up. Now our set holds
+        until the speaker reports it (confirmed) or SONOS_VOL_HOLD_S passes;
+        after that the speaker's number is the base for the next press."""
+        v = (snap or {}).get("volume")
+        if v is None:
+            return
+        opt = getattr(self, "_sonos_vol_opt", None)
+        seen = getattr(self, "_sonos_vol_seen", None)
+        if opt:
+            if v == opt[0]:
+                self._sonos_vol_opt = None          # confirmed
+            elif time.monotonic() - opt[1] > SONOS_VOL_HOLD_S:
+                self._sonos_vol_opt = None
+                log(f"sonos: speaker volume {v} — set outside the box "
+                    f"(ours was {opt[0]})")
+            else:
+                return                              # ours, still landing
+        elif seen is not None and v != seen:
+            log(f"sonos: speaker volume {seen} -> {v} (outside the box)")
+        self._sonos_vol_seen = v
+
     def get_volume(self):
         if self.source == "sonos":
             opt = getattr(self, "_sonos_vol_opt", None)
@@ -1363,6 +1390,7 @@ class Orchestrator:
             return False
         _renderer.write("sonos", uid=mv["uid"], name=mv.get("name"))
         self._sonos_vol_opt = None   # new speaker, new volume world
+        self._sonos_vol_seen = None
         log(f"sonos: stream moved to {mv.get('name')} ({mv['uid']}) — "
             "following")
         return True
@@ -1969,6 +1997,7 @@ class Orchestrator:
             _flush_spotify_bookmark()
         _renderer.write("sonos", uid=uid, name=name)
         self._sonos_vol_opt = None  # new speaker, new volume world
+        self._sonos_vol_seen = None
         content.PREFER_REMOTE = True
         _library._EXPAND_CACHE.clear()  # entries differ by renderer: sonos
         #   lists every book, the box only the downloaded ones. A stale
@@ -4960,6 +4989,7 @@ def _sonos_poller():
                 ORCH.sonos_snap = snap
                 ORCH.sonos_snap_at = time.monotonic()
             _sonos_dur_note("poll", raw_dur, ORCH.sonos_snap)
+            ORCH._sonos_vol_follow(snap)
             opt = ORCH.sonos_opt_tr
             if opt:
                 if (snap.get("transport") == opt[0]

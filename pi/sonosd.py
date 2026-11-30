@@ -944,6 +944,8 @@ class Session:
             self._aux["volume"] = v  # the snapshot must not lag OUR set
             #                          now that GetVolume rides the slow
             #                          sub-cadence
+            self._wake.set()         # AM-126: and vibbd sees it confirmed
+            #                          now, not on the 15 s cruise
         elif name == "queue_play":
             # vibb owns the logic for EVERY kind now (v2) — this jumps
             # the speaker's queue to an absolute 0-based position and
@@ -1445,6 +1447,20 @@ class EventSocket:
             raise LookupError("subscribe refused")
         self.healthy = True
         log(f"events: subscribed to {uid}'s playback")
+        # AM-126: the speaker's own volume — its buttons, the Sonos app —
+        # reaches the box the moment it changes instead of on the slow aux
+        # cadence. Our /volume verb sets this same player volume. Optional:
+        # a refusal leaves the playback events running, volume on the poll.
+        self.vol_events = False
+        self._cmd("playerVolume:1", "subscribe", playerId=uid)
+        try:
+            m = self._await(lambda m: self._hdr(m).get("response") == "subscribe"
+                            and str(self._hdr(m).get("namespace", "")).startswith("playerVolume"))
+            self.vol_events = bool(self._hdr(m).get("success"))
+        except TimeoutError:
+            pass
+        if not self.vol_events:
+            log("events: volume subscribe refused — volume follows the poll")
 
     def _on_message(self, m):
         h = self._hdr(m)
@@ -1467,6 +1483,17 @@ class EventSocket:
                                    if body.get(k) is not None)
                 log(f"events: speaker could not play — "
                     f"{detail or 'no detail'}")
+                self._wake_poll()
+        elif typ == "playerVolume":
+            # AM-126: someone turned the speaker itself. The aux takes the
+            # number now and the poll publishes it; the slow GetVolume
+            # confirms it later. Only OUR player's volume.
+            body = m[1] if isinstance(m, list) and len(m) > 1 \
+                and isinstance(m[1], dict) else {}
+            v = body.get("volume")
+            if h.get("playerId") in (None, self.uid) and isinstance(v, (int, float)) \
+                    and not isinstance(v, bool):
+                self.s._aux["volume"] = max(0, min(100, int(v)))
                 self._wake_poll()
         elif typ == "groupCoordinatorChanged":
             # our group moved or changed members: the poll reads the new
