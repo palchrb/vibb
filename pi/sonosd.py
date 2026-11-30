@@ -95,6 +95,9 @@ MIGRATE_WINDOW_S = float(os.environ.get("VIBB_SONOS_MIGRATE_WINDOW", "90"))
 NRK_SID = 277
 NRK_SVCTYPE = NRK_SID * 256 + 7
 STALL_POLLS = 3   # PLAYING + frozen RelTime this many polls -> one retry
+# AM-123: a Spotify track on a Sonos queue that never starts (stuck
+# buffering, position frozen) gets ONE re-jump to itself after this long
+SHARE_STALL_S = float(os.environ.get("VIBB_SONOS_SHARE_STALL", "8"))
 # The speaker's local event socket (AM-108; measured on the owner's
 # speakers 2026-10-21, the music app's design 53). EVENTS ONLY: an event
 # wakes the ordinary UPnP poll at once — UPnP stays the only source of
@@ -1039,6 +1042,11 @@ class Session:
             "grouped_away": self._aux["grouped_away"],
             "coordinator": self._aux["coordinator"],
             "lost_session": lost, "volume": self._aux["volume"],
+            # AM-123: the RAW buffering state. `transport` above reports
+            # the last real one (so the icon does not flash pause on
+            # every start) — and vibbd then counted the clock up over a
+            # track that never started. This lets it hold the clock.
+            "buffering": self._transitioning,
         }
         # track metadata for the sharelink path: the box's screen shows
         # what the SONOS queue is on, since sonos owns that queue
@@ -1184,8 +1192,10 @@ class Session:
         retry (Stop/SetURI/Seek/Play equivalent), then hands off. N whole
         polls, not one: a wifi rebuffer false-positives (the same lesson
         as the mpv watchdog's FREEZE_ESCALATE)."""
-        if fields["transport"] != "PLAYING" or not fields["ours"] \
-                or self.kind == "spotify_sharelink":
+        if self.kind == "spotify_sharelink":
+            self._share_stall(fields)
+            return
+        if fields["transport"] != "PLAYING" or not fields["ours"]:
             self._frozen, self._last_pos = 0, None
             return
         rel = fields["rel_s"]
@@ -1205,6 +1215,36 @@ class Session:
                     self._seek_settled(spk, rel)
             except Exception as e:
                 log(f"stall retry failed ({e.__class__.__name__})")
+
+    def _share_stall(self, fields):
+        """AM-123: a queue jump the speaker accepted (0.2 s) but never
+        started — "The Pikachu Song" sat silent for 19 s while the card
+        counted up, until next+prev unstuck it (field 2026-11-30). The
+        same track, position frozen while PLAYING or buffering, for
+        SHARE_STALL_S: re-jump to it, ONCE per track. A track change or
+        a moving position resets everything."""
+        track, rel = fields.get("track_no"), fields.get("rel_s")
+        live = fields["ours"] and fields["transport"] == "PLAYING"
+        st = getattr(self, "_sstall", None)
+        if not live or track is None or not st or st["track"] != track \
+                or rel != st["rel"]:
+            self._sstall = ({"track": track, "rel": rel,
+                             "since": time.monotonic(),
+                             "retried": bool(st and st["track"] == track
+                                             and st["retried"])}
+                            if live and track is not None else None)
+            return
+        if st["retried"] or time.monotonic() - st["since"] < SHARE_STALL_S:
+            return
+        st["retried"] = True
+        log(f"sharelink: track {track} stuck at {rel}s "
+            f"({'buffering' if fields.get('buffering') else 'playing'}, "
+            f"{time.monotonic() - st['since']:.0f}s) — one re-jump")
+        try:
+            self._spk().play_from_queue(track - 1)
+            self._fast_at = time.monotonic()
+        except Exception as e:
+            log(f"sharelink: re-jump failed ({e.__class__.__name__})")
 
     # -- migration-follow (stage B2) ---------------------------------------
 

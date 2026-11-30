@@ -1385,7 +1385,8 @@ class Orchestrator:
                                                         "PAUSED_PLAYBACK"):
             return None
         age = time.monotonic() - self.sonos_snap_at
-        if snap.get("transport") == "PLAYING" and age < 60:
+        if snap.get("transport") == "PLAYING" and age < 60 \
+                and not snap.get("buffering"):   # AM-123: hold the clock
             # add the sidecar-side measurement age too: rel_s was read up
             # to POLL_S before we fetched it, and dropping that lag left
             # the bar 2-5s behind the Sonos app, constantly (field
@@ -2463,6 +2464,9 @@ class Orchestrator:
                            and 0 <= i < len(q) else None)
                     if row is not None and getattr(self, "sonos_ctx", None):
                         bm = _spotify.read_bookmark(self.sonos_ctx) or {}
+                        log(f"sonos: restart picks — card "
+                            f"{i + 1}/{len(q)} {row.get('id')}, bookmark "
+                            f"{bm.get('uri')}")   # field 20:26:16 landed on 1
                         if bm.get("uri") != row.get("id"):
                             return self.sonos_start_target(
                                 self.target, episode=row["id"])
