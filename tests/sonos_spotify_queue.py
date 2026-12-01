@@ -490,6 +490,11 @@ spk = _QSpk([("g", 8232), ("odd", 8248), ("u", 8232)])
 out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 3), 1)
 assert _uris(out) == ["g", "odd", "u"] and not spk.removed
 assert any("unknown queue flags [8248]" in m for m in LOGS), LOGS
+# a show's episodes (4104, measured 2026-12-01): kept, and not "unknown"
+LOGS.clear()
+spk = _QSpk([("e1", 4104), ("e2", 4104)])
+out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 2), 1)
+assert _uris(out) == ["e1", "e2"] and not spk.removed and not LOGS, LOGS
 # the queue edited from the Sonos app mid-prune: the read-back is the truth
 spk = _QSpk([("g", 8232), ("dead", 8240), ("u", 8232)])
 spk.edit = lambda q: q.rows.insert(0, _item(

@@ -430,7 +430,9 @@ QUEUE_READ_MAX = 1000   # rows read back after a sharelink (AM-116)
 # 8232, every row greyed out in the Sonos app 8240 — 1 and 15 of them,
 # and an explicit track ("The Next Episode") 8232, so it is no explicit
 # marker. Only this exact value is dead; any other value is kept.
-SONOS_FLAG_PLAYABLE = 8232
+# Podcast episodes (a show's link, 9 of 9) carry 4104: playable, known,
+# so they are not journalled as odd on every show hand-off.
+SONOS_FLAGS_PLAYABLE = (8232, 4104)
 SONOS_FLAG_DEAD = 8240
 
 
@@ -503,7 +505,7 @@ def _drop_dead(spk, qrows, base):
     caller then starts positionally and vibbd distrusts the map."""
     dead = [i for i, r in enumerate(qrows) if r.get("flags") == SONOS_FLAG_DEAD]
     odd = sorted({r.get("flags") for r in qrows}
-                 - {SONOS_FLAG_PLAYABLE, SONOS_FLAG_DEAD, None})
+                 - {*SONOS_FLAGS_PLAYABLE, SONOS_FLAG_DEAD, None})
     if odd:
         log(f"sharelink: unknown queue flags {odd} — those rows are kept")
     if not dead:
