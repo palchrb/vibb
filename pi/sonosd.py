@@ -423,6 +423,34 @@ def _spotify_of(track_uri):
     return urllib.parse.unquote(raw) or None
 
 
+def _vol_get(spk):
+    """AM-128: the box shows and steps the GROUP's volume. A child can
+    group rooms by long-pressing play on a speaker; the box then still
+    drives the coordinator, and a player volume turned only that one
+    room while the others stayed loud. Group volume (what the Sonos app's
+    group slider does: every member scaled in proportion) is the same
+    number as the player volume for a room on its own. A member or an
+    old speaker that refuses it falls back to the player volume."""
+    try:
+        grc = spk.groupRenderingControl
+        grc.SnapshotGroupVolume([("InstanceID", 0)])
+        return int(grc.GetGroupVolume([("InstanceID", 0)])["CurrentVolume"])
+    except Exception:
+        return spk.volume
+
+
+def _vol_set(spk, v):
+    """See _vol_get. Snapshot first: SetGroupVolume scales the members by
+    the ratios of the last snapshot (SoCo's ZoneGroup.volume does the
+    same)."""
+    try:
+        grc = spk.groupRenderingControl
+        grc.SnapshotGroupVolume([("InstanceID", 0)])
+        grc.SetGroupVolume([("InstanceID", 0), ("DesiredVolume", int(v))])
+    except Exception:
+        spk.volume = v
+
+
 QUEUE_READ_MAX = 1000   # rows read back after a sharelink (AM-116)
 
 # AM-127: Sonos marks a row it cannot play with its own flag. Measured
@@ -974,7 +1002,7 @@ class Session:
             # still says the OLD position, and the cruise cadence is 15s
         elif name == "volume":
             v = max(0, min(100, int(body["v"])))
-            spk.volume = v
+            _vol_set(spk, v)  # AM-128: the whole group, not one room
             self._aux["volume"] = v  # the snapshot must not lag OUR set
             #                          now that GetVolume rides the slow
             #                          sub-cadence
@@ -1065,7 +1093,7 @@ class Session:
             except Exception:
                 pass  # keep the last known topology
             try:
-                self._aux["volume"] = spk.volume
+                self._aux["volume"] = _vol_get(spk)  # AM-128: the group's
             except Exception:
                 pass  # keep the last known volume
         self._aux_n -= 1
@@ -1483,16 +1511,24 @@ class EventSocket:
         log(f"events: subscribed to {uid}'s playback")
         # AM-126: the speaker's own volume — its buttons, the Sonos app —
         # reaches the box the moment it changes instead of on the slow aux
-        # cadence. Our /volume verb sets this same player volume. Optional:
-        # a refusal leaves the playback events running, volume on the poll.
+        # cadence. AM-128: the GROUP's volume, which our /volume verb sets;
+        # it also moves when one member alone is turned (measured
+        # 2026-12-01: Edith 5 + Sverre 3 -> groupVolume 4), and a player
+        # subscription for another member is refused on our socket. The
+        # player volume is the fallback. Optional: a refusal of both leaves
+        # the playback events running, volume on the poll.
         self.vol_events = False
-        self._cmd("playerVolume:1", "subscribe", playerId=uid)
-        try:
-            m = self._await(lambda m: self._hdr(m).get("response") == "subscribe"
-                            and str(self._hdr(m).get("namespace", "")).startswith("playerVolume"))
-            self.vol_events = bool(self._hdr(m).get("success"))
-        except TimeoutError:
-            pass
+        for ns, target in (("groupVolume:1", {"groupId": self.gid}),
+                           ("playerVolume:1", {"playerId": uid})):
+            self._cmd(ns, "subscribe", **target)
+            try:
+                m = self._await(lambda m, ns=ns: self._hdr(m).get("response") == "subscribe"
+                                and self._hdr(m).get("namespace") == ns)
+                self.vol_events = bool(self._hdr(m).get("success"))
+            except TimeoutError:
+                pass
+            if self.vol_events:
+                break
         if not self.vol_events:
             log("events: volume subscribe refused — volume follows the poll")
 
@@ -1529,10 +1565,28 @@ class EventSocket:
                     and not isinstance(v, bool):
                 self.s._aux["volume"] = max(0, min(100, int(v)))
                 self._wake_poll()
+        elif typ == "groupVolume":
+            # AM-128: the group's volume — any member turned, or ours
+            body = m[1] if isinstance(m, list) and len(m) > 1 \
+                and isinstance(m[1], dict) else {}
+            v = body.get("volume")
+            if h.get("groupId") in (None, getattr(self, "gid", None)) \
+                    and isinstance(v, (int, float)) and not isinstance(v, bool):
+                self.s._aux["volume"] = max(0, min(100, int(v)))
+                self._wake_poll()
         elif typ == "groupCoordinatorChanged":
-            # our group moved or changed members: the poll reads the new
-            # topology; the socket starts over against the new shape
+            body = m[1] if isinstance(m, list) and len(m) > 1 \
+                and isinstance(m[1], dict) else {}
             self._wake_poll()
+            if (body.get("groupStatus") == "GROUP_STATUS_UPDATED"
+                    and h.get("groupId") == getattr(self, "gid", None)):
+                # AM-128: a room joined or left OUR group (a child's long
+                # press on a speaker); we still coordinate it and the id
+                # stays (measured 2026-12-01). The poll reads the new
+                # shape, the group volume event follows; no reconnect.
+                return
+            # our group moved or dissolved: the socket starts over
+            # against the new shape
             raise ConnectionError("group changed")
 
     def _want(self):

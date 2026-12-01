@@ -100,7 +100,9 @@ def serve():
                                                   "playerIds": [UID]}]}]))
                 elif h.get("command") == "subscribe":
                     ns = h.get("namespace")
-                    ok = not (ns == "playerVolume:1" and FAKE.get("refuse_volume"))
+                    ok = not ((ns in ("playerVolume:1", "groupVolume:1")
+                               and FAKE.get("refuse_volume"))
+                              or ns in FAKE.get("refuse", ()))
                     FAKE.setdefault("subs", []).append((ns, h.get("playerId") or h.get("groupId")))
                     c.sendall(frame([{"namespace": ns, "response": "subscribe",
                                       "success": ok, "cmdId": h["cmdId"]}, {}]))
@@ -267,33 +269,121 @@ ev11._on_message([{"namespace": "playback:1", "groupId": GID,
 assert LOG == ["events: speaker could not play — no detail"], LOG
 print("11. the speaker's playbackError is logged with its code, url-free OK")
 
-# 12. AM-126: the socket also follows OUR player's volume — a turn of the
-#     speaker's own buttons lands in the aux and wakes the poll; another
-#     player's volume is not ours; a refused volume subscribe keeps the
-#     playback events running
-assert ("playerVolume:1", UID) in FAKE["subs"], FAKE["subs"]
+# 12. AM-126/128: the socket also follows OUR GROUP's volume — a turn of
+#     any member, the Sonos app's slider, our own set — it lands in the
+#     aux and wakes the poll; another group's volume is not ours. A
+#     refused group subscription falls back to the player's volume; both
+#     refused keeps the playback events running.
+assert ("groupVolume:1", GID) in FAKE["subs"], FAKE["subs"]
+assert not any(ns == "playerVolume:1" for ns, _ in FAKE["subs"]), \
+    "the group volume answered: no player subscription on top"
 sess.armed = True                            # test 6 disarmed it
 ev.kick()
 assert wait(lambda: ev.healthy and ev.ws is not None, 8), LOG
 assert ev.vol_events is True
 time.sleep(1.1)
 sess._wake.clear()
-CONN["c"].sendall(frame([{"namespace": "playerVolume:1", "playerId": UID,
-                          "type": "playerVolume"},
+CONN["c"].sendall(frame([{"namespace": "groupVolume:1", "groupId": GID,
+                          "type": "groupVolume"},
                          {"volume": 17, "muted": False, "fixed": False}]))
 assert wait(lambda: sess._aux.get("volume") == 17), sess._aux
 assert wait(lambda: sess._wake.is_set()), "the poll publishes it now"
+CONN["c"].sendall(frame([{"namespace": "groupVolume:1", "groupId": "OTHER:9",
+                          "type": "groupVolume"}, {"volume": 90}]))
+time.sleep(0.3)
+assert sess._aux.get("volume") == 17, "another group's volume is not ours"
+# the group subscription refused: the player's own volume instead
+FAKE["refuse"] = ("groupVolume:1",)
+FAKE["subs"].clear()
+n0 = FAKE["conns"]
+CONN["c"].sendall(bytes([0x88, 0]))         # the speaker closes; we reconnect
+assert wait(lambda: FAKE["conns"] > n0 and ev.healthy and ev.vol_events, 15), \
+    (LOG, FAKE["subs"])
+assert ("playerVolume:1", UID) in FAKE["subs"], FAKE["subs"]
+time.sleep(1.1)
+CONN["c"].sendall(frame([{"namespace": "playerVolume:1", "playerId": UID,
+                          "type": "playerVolume"}, {"volume": 23}]))
+assert wait(lambda: sess._aux.get("volume") == 23), sess._aux
 CONN["c"].sendall(frame([{"namespace": "playerVolume:1", "playerId": "RINCON_OTHER",
                           "type": "playerVolume"}, {"volume": 90}]))
 time.sleep(0.3)
-assert sess._aux.get("volume") == 17, "another room's volume is not ours"
+assert sess._aux.get("volume") == 23, "another player's volume is not ours"
+FAKE["refuse"] = ()
 LOG.clear()
 FAKE["refuse_volume"] = True
 n0 = FAKE["conns"]
-CONN["c"].sendall(bytes([0x88, 0]))         # the speaker closes; we reconnect
+CONN["c"].sendall(bytes([0x88, 0]))
 assert wait(lambda: FAKE["conns"] > n0 and ev.healthy, 15), (LOG, FAKE["conns"])
 assert wait(lambda: any("volume subscribe refused" in m for m in LOG)), LOG
 assert ev.healthy and ev.vol_events is False
-print("12. the speaker's own volume reaches the snapshot at once; a refusal is harmless OK")
+FAKE["refuse_volume"] = False
+print("12. the group's volume reaches the snapshot at once; player volume "
+      "is the fallback; a refusal is harmless OK")
+
+# 13. AM-128: a child long-presses play on another speaker and it joins
+#     OUR group (measured: GROUP_STATUS_UPDATED, same group id). The poll
+#     wakes, the socket stays. A group that moved or dissolved still
+#     starts the socket over.
+n0 = FAKE["conns"]
+time.sleep(1.1)
+sess._wake.clear()
+CONN["c"].sendall(frame([{"namespace": "playback:1", "groupId": GID,
+                          "type": "groupCoordinatorChanged"},
+                         {"groupStatus": "GROUP_STATUS_UPDATED",
+                          "groupName": "Edith + 1"}]))
+assert wait(lambda: sess._wake.is_set()), "the poll reads the new shape"
+time.sleep(1.5)
+assert FAKE["conns"] == n0 and ev.healthy, "a member joining keeps the socket"
+CONN["c"].sendall(frame([{"namespace": "playback:1", "groupId": GID,
+                          "type": "groupCoordinatorChanged"},
+                         {"groupStatus": "GROUP_STATUS_GONE"}]))
+assert wait(lambda: FAKE["conns"] > n0 and ev.healthy, 15), \
+    "a dissolved group starts the socket over"
+print("13. a room joining our group wakes the poll, keeps the socket; a "
+      "dissolved group reconnects OK")
+
+# 14. AM-128: the /volume verb and the aux read use the GROUP volume; a
+#     member or a speaker without it falls back to the player volume
+class _GRC:
+    def __init__(self, fail=False):
+        self.calls, self.fail, self.v = [], fail, 40
+
+    def _go(self, name, args):
+        self.calls.append(name)
+        if self.fail:
+            raise RuntimeError("UPnP Error 701")
+
+    def SnapshotGroupVolume(self, a):
+        self._go("snap", a)
+
+    def GetGroupVolume(self, a):
+        self._go("get", a)
+        return {"CurrentVolume": str(self.v)}
+
+    def SetGroupVolume(self, a):
+        self._go("set", a)
+        self.v = dict(a)["DesiredVolume"]
+
+
+class _VSpk:
+    def __init__(self, fail=False):
+        self.groupRenderingControl = _GRC(fail)
+        self.volume = 11
+
+
+spk = _VSpk()
+sonosd._vol_set(spk, 25)
+assert spk.groupRenderingControl.calls == ["snap", "set"] and spk.volume == 11
+assert sonosd._vol_get(spk) == 25
+spk = _VSpk(fail=True)
+sonosd._vol_set(spk, 25)
+assert spk.volume == 25, "a refused group volume sets the player volume"
+assert sonosd._vol_get(spk) == 25
+src = open(os.path.join(REPO, "pi", "sonosd.py")).read()
+verb = src[src.index('elif name == "volume":'):src.index('elif name == "queue_play":')]
+assert "_vol_set(spk, v)" in verb and "spk.volume" not in verb
+assert "_vol_get(spk)" in src
+print("14. the volume verb and the aux read drive the group, player volume "
+      "as fallback OK")
 
 print("\nall sonos_events checks passed")
