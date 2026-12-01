@@ -382,7 +382,7 @@ spk.ip_address = "10.0.0.7"
 meta = sonosd._queue_rows(spk, 3)
 assert meta[0] == {"uri": "spotify:track:t0", "title": "Unstoppable",
                    "artist": "Sia", "art": "http://10.0.0.7:1400/getaa?s=1",
-                   "dur_s": 217.0}, meta[0]
+                   "dur_s": 217.0, "flags": 8224}, meta[0]
 spk.rows[5] = _item("x-file-cifs://nas/song.mp3")
 assert sonosd._queue_uris(spk, 230) is None, "an undecodable row: positional"
 assert sonosd._queue_uris(_Spk(3), 5) is None, "a short read: positional"
@@ -429,62 +429,91 @@ assert plays and plays[-1]["track_uri"] == "spotify:track:a", FAKE["log"]
 print("15b. a real restart starts the card's track, not a lagging "
       "bookmark OK")
 
-# 16. AM-119: a track Spotify can no longer play stays in the playlist.
-#     The app hides it (29 songs); Sonos expands it into the queue (30,
-#     greyed: "TRALALERO TRALALA — Gazzarino"). Landing on it played
-#     nothing, Sonos skipped on by itself, and the next press replayed
-#     Sia (field 2026-11-30). The sidecar drops rows the COMPLETE list
-#     does not have, before playback; many unknown rows = ids differ,
-#     and then nothing is touched.
-def _row(u, t):
-    return {"uri": u, "title": t, "artist": None, "art": None,
-            "dur_s": None}
+# 16. AM-119/127: a track Spotify can no longer play stays in the
+#     playlist; Sonos expands it into the queue greyed out. Landing on it
+#     played nothing, Sonos skipped on by itself, and the next press
+#     replayed Sia (field 2026-11-30). The sidecar drops the rows SONOS
+#     marks dead (flags=8240, measured 2026-12-01 on 30- and 289-row
+#     lists) — never a row merely missing from vibb's own list (a song
+#     added since the box last read the playlist is real music).
+class _QSpk:
+    """A speaker queue that really shrinks, read back like the real one."""
+    def __init__(self, spec, base=1):
+        self.rows = [_item(f"x-sonos-spotify:spotify%3atrack%3a{u}"
+                           f"?sid=9&flags={f}&sn=6") for u, f in spec]
+        for it, (u, _) in zip(self.rows, spec):
+            it.title = u
+        self.removed, self.edit = [], None
+        self.base = base
 
+    @property
+    def queue_size(self):
+        return len(self.rows)
 
-class _RmSpk:
-    def __init__(self):
-        self.removed = []
+    def get_queue(self, start=0, max_items=100):
+        return self.rows[start:start + max_items]
 
     def remove_from_queue(self, i):
         self.removed.append(i)
+        del self.rows[i]
+        if self.edit:
+            self.edit(self)
+            self.edit = None
 
 
-rows = [_row("spotify:track:g", "Golden"),
-        _row("spotify:track:dead", "TRALALERO TRALALA"),
-        _row("spotify:track:u", "Unstoppable"),
-        _row("spotify:track:t", "Tralalero")]
-listed = {"spotify:track:g", "spotify:track:u", "spotify:track:t"}
-rm = _RmSpk()
-out = sonosd._drop_unlisted(rm, rows, 1, listed)
-assert [r["uri"] for r in out] == ["spotify:track:g", "spotify:track:u",
-                                   "spotify:track:t"], out
-assert rm.removed == [1], "0-based index of the speaker's row 2"
-rm = _RmSpk()
-many = rows + [_row(f"spotify:track:z{i}", "z") for i in range(12)]
-assert len(sonosd._drop_unlisted(rm, many, 1, listed)) == 3 \
-    and len(rm.removed) == 13, "an old list: every dead row goes"
-rm = _RmSpk()
-relinked = [_row("spotify:track:g", "Golden"),
-            _row("spotify:track:u-relinked", "Unstoppable"),
-            _row("spotify:track:t", "Tralalero")]
-assert len(sonosd._drop_unlisted(rm, relinked, 1, listed)) == 3 \
-    and not rm.removed, "a listed track missing on the speaker: ids " \
-    "differ, nothing is touched"
-rm = _RmSpk()
-assert len(sonosd._drop_unlisted(rm, rows, 1, set())) == 4 \
-    and not rm.removed, "no complete list sent: nothing is touched"
-# vibbd sends the list only when it is complete and verified
+def _uris(rows):
+    return None if rows is None else [r["uri"].split(":")[-1] for r in rows]
+
+
+spec = [("g", 8232), ("dead", 8240), ("u", 8232), ("t", 8232)]
+spk = _QSpk(spec)
+out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 4), 1)
+assert _uris(out) == ["g", "u", "t"], out
+assert spk.removed == [1], "0-based index of the speaker's row 2"
+# many dead rows across a long list: every one goes, back to front
+spec = [(f"s{i}", 8240 if i in (31, 54, 58, 59, 288) else 8232)
+        for i in range(289)]
+spk = _QSpk(spec)
+out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 289), 1)
+assert len(out) == 284 and spk.removed == [288, 59, 58, 54, 31], \
+    spk.removed
+# a song NOT on vibb's list but playable (added since the box read the
+# playlist): never touched — the speaker's flag decides, not our list
+spk = _QSpk([("g", 8232), ("new-song", 8232), ("u", 8232)])
+out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 3), 1)
+assert _uris(out) == ["g", "new-song", "u"] and not spk.removed
+# an unknown flag is kept and journalled
+LOGS = []
+_log = sonosd.log
+sonosd.log = LOGS.append
+spk = _QSpk([("g", 8232), ("odd", 8248), ("u", 8232)])
+out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 3), 1)
+assert _uris(out) == ["g", "odd", "u"] and not spk.removed
+assert any("unknown queue flags [8248]" in m for m in LOGS), LOGS
+# the queue edited from the Sonos app mid-prune: the read-back is the truth
+spk = _QSpk([("g", 8232), ("dead", 8240), ("u", 8232)])
+spk.edit = lambda q: q.rows.insert(0, _item(
+    "x-sonos-spotify:spotify%3atrack%3aother?sid=9&flags=8232&sn=6"))
+out = sonosd._drop_dead(spk, sonosd._queue_rows(spk, 3), 1)
+assert _uris(out) == ["other", "g", "u"], out
+# the read-back fails: None (positional start, vibbd distrusts the map)
+spk = _QSpk([("g", 8232), ("dead", 8240), ("u", 8232)])
+spk.edit = lambda q: q.rows.append(_item("x-file-cifs://nas/x.mp3"))
+assert sonosd._drop_dead(spk, sonosd._queue_rows(spk, 3), 1) is None
+sonosd.log = _log
+# a queue not starting at row 1 (FirstTrackNumberEnqueued): indexes shift
+spk = _QSpk([("old", 8232), ("g", 8232), ("dead", 8240), ("u", 8232)])
+rows = sonosd._queue_rows(spk, 4)
+out = sonosd._drop_dead(spk, rows[1:], 2)
+assert spk.removed == [2] and _uris(out) == ["g", "u"], (spk.removed, out)
+# vibbd no longer sends its list for pruning
 FAKE["log"].clear()
 LISTING["complete"], LISTING["stale"] = True, False
 orch.sonos_start_target(PL)
-assert [b for p, b in FAKE["log"] if p == "/play"][-1]["listed_uris"] == [
-    "spotify:track:a", "spotify:track:b", "spotify:track:c"]
-LISTING["complete"] = False
-FAKE["log"].clear()
-orch.sonos_start_target(PL)
-assert [b for p, b in FAKE["log"] if p == "/play"][-1]["listed_uris"] is None
-print("16. rows Spotify does not list are dropped before playback, only "
-      "from a complete list, only when every listed track is there OK")
+assert "listed_uris" not in [b for p, b in FAKE["log"] if p == "/play"][-1]
+assert "_drop_dead(spk, qrows[self.q_base - 1:]" in share, "the play path prunes"
+print("16. rows Sonos marks dead (8240) are dropped before playback; a "
+      "playable row off our list stays; the queue is read back OK")
 
 # 17. AM-120: MASH ORDER. A jump completing while a newer press is queued
 #     must not stamp itself "pending": the poller then read the speaker's

@@ -1753,11 +1753,6 @@ class Orchestrator:
         code, resp = _renderer.post("/play", {
             "uid": rd["uid"], "kind": "spotify_sharelink", "uri": target,
             "track_index": idx, "track_uri": rows[idx]["id"],
-            # AM-119: only a COMPLETE, verified list may prune the
-            # speaker's queue; a prefix window would drop real music
-            "listed_uris": ([r["id"] for r in rows]
-                            if listing.get("complete")
-                            and not listing.get("stale") else None),
             "start_s": start_s})
         if code != 200:
             return {"error": resp.get("error") or f"http-{code}"}

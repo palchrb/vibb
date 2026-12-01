@@ -28,7 +28,7 @@ PLAY_BY_KIND = {
     "spotify_sharelink": set(),
 }
 PLAY_OPTIONAL = {"title", "artist", "album", "art", "duration_s",
-                 "start_s", "track_index", "track_uri", "listed_uris",
+                 "start_s", "track_index", "track_uri",
                  "program_id",
                  "series"}
 

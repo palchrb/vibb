@@ -425,6 +425,26 @@ def _spotify_of(track_uri):
 
 QUEUE_READ_MAX = 1000   # rows read back after a sharelink (AM-116)
 
+# AM-127: Sonos marks a row it cannot play with its own flag. Measured
+# 2026-12-01 on two playlists (30 and 289 rows): every playable row
+# 8232, every row greyed out in the Sonos app 8240 — 1 and 15 of them,
+# and an explicit track ("The Next Episode") 8232, so it is no explicit
+# marker. Only this exact value is dead; any other value is kept.
+SONOS_FLAG_PLAYABLE = 8232
+SONOS_FLAG_DEAD = 8240
+
+
+def _flags_of(track_uri):
+    """The flags= value of a Sonos queue uri, or None."""
+    q = str(track_uri or "").split("?", 1)
+    if len(q) < 2:
+        return None
+    v = urllib.parse.parse_qs(q[1]).get("flags")
+    try:
+        return int(v[0]) if v else None
+    except ValueError:
+        return None
+
 
 def _queue_rows(spk, total):
     """The speaker's queue in play order: [{uri, title, artist, art,
@@ -452,7 +472,8 @@ def _queue_rows(spk, total):
                     "title": getattr(item, "title", None) or None,
                     "artist": getattr(item, "creator", None) or None,
                     "art": art,
-                    "dur_s": _hms_to_s(dur) if dur else None})
+                    "dur_s": _hms_to_s(dur) if dur else None,
+                    "flags": _flags_of(res[0].uri) if res else None})
     except Exception as e:
         log(f"sharelink: queue read-back failed ({e.__class__.__name__}) "
             "— positional start")
@@ -462,39 +483,45 @@ def _queue_rows(spk, total):
     return out
 
 
-def _drop_unlisted(spk, qrows, base, listed):
-    """AM-119: a track Spotify can no longer play stays in the playlist.
-    The Spotify app hides it (29 songs); Sonos expands the link with it
-    (30 rows, greyed out in the Sonos app). Jumping onto it played
-    nothing, Sonos then skipped to the next song on its own while the box
-    still showed the dead row, and the next press restarted that song —
-    "Sia twice" (field 2026-11-30, "TRALALERO TRALALA — Gazzarino").
-    vibbd sends the COMPLETE list it got from Spotify; a speaker row not
-    on it is dropped from the speaker's queue before playback starts, as
-    many as there are (an old list can hold dozens). The one guard: EVERY
-    listed track must be on the speaker. If any is missing, the two sides
-    name tracks differently (relinked ids), the unknown rows may be the
-    very songs we listed, and nothing is touched."""
-    if not listed:
-        return qrows
-    dead = [i for i, r in enumerate(qrows) if r["uri"] not in listed]
+def _drop_dead(spk, qrows, base):
+    """AM-119/127: a track Spotify can no longer play stays in the
+    playlist; Sonos expands the link with it, greyed out in its app.
+    Landing on it played nothing, Sonos skipped on by itself while the box
+    still showed the dead row, and the next press replayed that song —
+    "Sia twice" (field 2026-11-30). Those rows leave the speaker's queue
+    before playback.
+
+    Which rows: the ones SONOS marks dead (SONOS_FLAG_DEAD). The first
+    version (AM-119) dropped every row missing from vibb's own list; that
+    also dropped a song added to the playlist since the box last read it,
+    and anything the box's account may not play but the house's account
+    may (design review 2026-12-01). The speaker's own mark needs no list.
+
+    Rows are removed by index, so the queue is read back afterwards: if
+    someone edited it meanwhile (the Sonos app), the read-back is the
+    truth and vibbd re-maps onto it. A failed read-back returns None — the
+    caller then starts positionally and vibbd distrusts the map."""
+    dead = [i for i, r in enumerate(qrows) if r.get("flags") == SONOS_FLAG_DEAD]
+    odd = sorted({r.get("flags") for r in qrows}
+                 - {SONOS_FLAG_PLAYABLE, SONOS_FLAG_DEAD, None})
+    if odd:
+        log(f"sharelink: unknown queue flags {odd} — those rows are kept")
     if not dead:
-        return qrows
-    missing = len(listed - {r["uri"] for r in qrows})
-    if missing:
-        log(f"sharelink: {len(dead)} rows not on the list, {missing} listed "
-            "not on the speaker — kept (the ids differ)")
         return qrows
     for i in reversed(dead):
         try:
             spk.remove_from_queue(base - 1 + i)
         except Exception as e:
-            log(f"sharelink: unplayable row kept ({e.__class__.__name__})")
-            return qrows
-        log(f"sharelink: dropped a row Spotify does not list "
+            log(f"sharelink: dead row kept ({e.__class__.__name__})")
+            break
+        log(f"sharelink: dropped a row Sonos marks unplayable "
             f"({qrows[i].get('title')!r}, row {i + 1})")
-        qrows = qrows[:i] + qrows[i + 1:]
-    return qrows
+    try:
+        total = int(spk.queue_size)
+    except Exception:
+        return None
+    back = _queue_rows(spk, total)
+    return None if back is None else back[base - 1:]
 
 
 def _queue_uris(spk, total):
@@ -797,9 +824,14 @@ class Session:
                 qrows = _queue_rows(spk, self.q_len)
                 quris = None
                 if qrows is not None:
-                    qrows = _drop_unlisted(
-                        spk, qrows[self.q_base - 1:], self.q_base,
-                        set(body.get("listed_uris") or []))
+                    qrows = _drop_dead(spk, qrows[self.q_base - 1:],
+                                       self.q_base)
+                    if qrows is None:  # rows went, the read-back failed
+                        try:
+                            self.q_len = int(spk.queue_size)
+                        except Exception:
+                            self.q_len = None
+                if qrows is not None:
                     self.q_len = self.q_base - 1 + len(qrows)
                     quris = [r["uri"] for r in qrows]
                     want = body.get("track_uri")
