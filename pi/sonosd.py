@@ -451,6 +451,26 @@ def _vol_set(spk, v):
         spk.volume = v
 
 
+def _mute_get(spk):
+    """AM-129: _hush silences the whole GROUP, not only the coordinator —
+    grouped, the other rooms played the second from 0:00 out loud. Group
+    mute is the player mute for a room on its own; a speaker that
+    refuses it falls back to the player mute (as _vol_get)."""
+    try:
+        r = spk.groupRenderingControl.GetGroupMute([("InstanceID", 0)])
+        return r["CurrentMute"] in ("1", 1, True)
+    except Exception:
+        return bool(spk.mute)
+
+
+def _mute_set(spk, on):
+    try:
+        spk.groupRenderingControl.SetGroupMute(
+            [("InstanceID", 0), ("DesiredMute", "1" if on else "0")])
+    except Exception:
+        spk.mute = on
+
+
 QUEUE_READ_MAX = 1000   # rows read back after a sharelink (AM-116)
 
 # AM-127: Sonos marks a row it cannot play with its own flag. Measured
@@ -920,14 +940,14 @@ class Session:
         if start_s < 5:
             return lambda: None
         try:
-            was = bool(spk.mute)
-            spk.mute = True
+            was = _mute_get(spk)
+            _mute_set(spk, True)
         except Exception:
             return lambda: None
 
         def restore():
             try:
-                spk.mute = was
+                _mute_set(spk, was)
             except Exception:
                 pass
         return restore

@@ -119,4 +119,29 @@ assert log == [("mute", True), ("jump", 2),
                ("seek", "0:00:45"), ("mute", False)], log
 print("5. queue jump with resume hushes the window too OK")
 
+# 6. AM-129: grouped, the WHOLE group is hushed (group mute on the
+#    coordinator), and the group's old mute state comes back
+class FakeGRC:
+    def __init__(self, log, muted=False):
+        self._log, self.muted = log, muted
+
+    def GetGroupMute(self, args):
+        return {"CurrentMute": "1" if self.muted else "0"}
+
+    def SetGroupMute(self, args):
+        self.muted = dict(args)["DesiredMute"] == "1"
+        self._log.append(("group_mute", self.muted))
+
+
+for was in (False, True):
+    log = []
+    spk = FakeSpk(log)
+    spk.groupRenderingControl = FakeGRC(log, muted=was)
+    session(spk).play(dict(BODY, start_s=120))
+    assert log[0] == ("group_mute", True), log
+    assert log[-1] == ("group_mute", was), log
+    assert not any(isinstance(e, tuple) and e[0] == "mute" for e in log), log
+    assert spk.groupRenderingControl.muted is was
+print("6. grouped: the whole group is hushed and its old state restored OK")
+
 print("\nSONOS HUSH OK — the second from 0:00 still happens, silently.")
