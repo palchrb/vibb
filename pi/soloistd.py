@@ -105,6 +105,17 @@ RELOGIN_STARTING_TRIES = int(os.environ.get("VIBB_SOLOIST_RELOGIN_STARTING", "3"
 # (boot: route at 19:52:31, the old ladder retried at 19:52:43 and then
 # only after another 30 s). A tap (POST /soloist/relogin) retries at once.
 NET_ROUTE_FILE = os.environ.get("VIBB_NET_ROUTE", "/proc/net/route")
+# AM-134: Soloist sets its OWN volume to 100 when a fresh process loads its
+# first context — one second into the shroud's silence. Captured three times
+# on the Zero (2026-12-03 19:53:26, 20:07:23, 22:59:52: "engine 0 -> 100",
+# always the first play after a child start, never the second): the walk to
+# the bookmark and the seek then played out loud at full level until the
+# shroud lifted — "rar hakking" for 15 s (owner) — and a play without a
+# shroud simply stayed at 100 (the "100 after coming back from Sonos" report,
+# AM-126). While a play is in flight, and for this long after it, a volume
+# the box did not ask for is put back at once.
+VOL_HOLD_TAIL_S = float(os.environ.get("VIBB_SOLOIST_VOL_HOLD_S", "4"))
+VOL_HOLD_MAX = 6      # re-asserts per hold: never a ping-pong with the engine
 
 
 def _has_default_route():
@@ -410,6 +421,7 @@ class Engine:
         self.relogin_tries = 0                 # AM-111: restarts since the session was last seen
         self._relogin_gen = None               # the child a retry is already scheduled for
         self._relogin_soft = False             # AM-131: that retry still reads "starting"
+        self._vol_hold = None                  # AM-134: [value, until, re-asserts left]
         self._relogin_kick = threading.Event() # AM-131: retry NOW (a tap)
         self.bound = None                      # AM-16: None unknown, True/False
         self._binding = False                  # one authoritative check in flight
@@ -655,6 +667,8 @@ class Engine:
                 for k in ("status", "item", "context", "position", "volume", "options"):
                     if k in msg:
                         self.pb[k] = msg[k]
+                if "volume" in msg:
+                    self._volume_seen(msg.get("volume"))
                 if msg.get("status") == "playing" and not self._warm_owned:
                     self._frozen = None        # something real plays: live again (AM-88)
                     self._boot_blank = False   # ... and so is a phone's session (AM-125)
@@ -684,6 +698,7 @@ class Engine:
                     # with the shroud's own 0 and restore in between
                     log(f"volume: engine {self.pb.get('volume')} -> {msg.get('volume')}")
                 self.pb["volume"] = msg.get("volume")
+                self._volume_seen(msg.get("volume"))
             elif t == "context_changed":
                 self.pb["context"] = msg.get("context")
             elif t == "options_changed":
@@ -853,6 +868,42 @@ class Engine:
                 self._restart_for(f"session not restored, retry {n}"
                                   + (f" — {why}" if why else ""))
         threading.Thread(target=run, daemon=True).start()
+
+    def _hold_volume(self, v, for_s=None):
+        """AM-134: from now (for for_s seconds, or until told otherwise) the
+        engine's volume is v; a change it makes by itself is put back."""
+        if v is None:
+            self._vol_hold = None
+            return
+        until = float("inf") if for_s is None else time.monotonic() + for_s
+        self._vol_hold = [int(v), until, VOL_HOLD_MAX]
+
+    def _volume_seen(self, v):
+        """An engine volume event. (Under mirror_lock, on the WebSocket
+        reader: send only, never wait for the answer here.)"""
+        h = self._vol_hold
+        if h is None or v is None or self._warm_owned:
+            return
+        if time.monotonic() > h[1]:
+            self._vol_hold = None
+            return
+        if int(v) == h[0] or h[2] <= 0:
+            return
+        h[2] -= 1
+        log(f"volume: the engine went to {v} by itself — put back to {h[0]}")
+        ws = self.ws
+        if ws is not None:
+            try:
+                ws.send_json({"type": "command", "command": "set_volume", "volume": h[0]})
+            except OSError:
+                pass
+
+    def set_volume(self, v):
+        """The box's own volume command: a running hold follows it."""
+        h = self._vol_hold
+        if h is not None:
+            h[0], h[2] = int(v), VOL_HOLD_MAX
+        return self.cmd("set_volume", volume=int(v))
 
     def relogin_kick(self):
         """AM-131: a Spotify tap while a session restore is pending retries
@@ -1538,10 +1589,14 @@ class Engine:
         # the list a second time on top of it.
         same = bool(target) and active == uri and cur is not None
         shroud = None
+        with self.mirror_lock:
+            level = self.pb.get("volume")            # what the box last set
         if target or position:
-            with self.mirror_lock:
-                shroud = self.pb.get("volume")
+            shroud = level
             self.cmd("set_volume", volume=0)
+            self._hold_volume(0)                     # AM-134: silent means silent
+        else:
+            self._hold_volume(level)                 # ... and the level stays the box's
         try:
             self.pending_uri = target or None
             if not same:
@@ -1564,6 +1619,10 @@ class Engine:
                 ok, r = self.cmd("play")
             return ok, r
         finally:
+            # the hold moves to the level BEFORE the restore is sent — its
+            # own volume event must not read as the engine acting up
+            self._hold_volume(shroud if shroud is not None else level,
+                              VOL_HOLD_TAIL_S)
             if shroud is not None:
                 log(f"play: volume shroud lifted — back to {int(shroud)}")
                 self.cmd("set_volume", volume=int(shroud))
@@ -1849,8 +1908,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/player/seek":
                     ok, r = ENGINE.cmd("seek", position_ms=int(body.get("position") or 0))
                 elif path == "/player/volume":
-                    ok, r = ENGINE.cmd("set_volume",
-                                       volume=max(0, min(100, int(body.get("volume") or 0))))
+                    ok, r = ENGINE.set_volume(max(0, min(100, int(body.get("volume") or 0))))
                 elif path == "/player/shuffle_context":
                     ok, r = ENGINE.cmd("set_shuffle", enabled=bool(body.get("shuffle_context")))
                 elif path == "/player/output":

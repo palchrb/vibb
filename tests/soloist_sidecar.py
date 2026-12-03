@@ -441,4 +441,50 @@ finally:
     os.environ.pop("VIBB_NET_ROUTE", None)
 print("12. AM-111/131: needs-pair after a login restarts the child until the session is back; never-logged-in stays put OK")
 
+# 13. AM-134: a fresh Soloist goes to volume 100 by itself on its first
+#     context (the Zero, three captures 2026-12-03). Under the shroud that
+#     played the walk out loud; without one the level simply stayed at 100
+p, base, data = start_sidecar()
+wait_state(base, "ok")
+assert post(base, "/player/volume", {"volume": 65})[1]["ok"]
+FAKE.jump_volume = 100
+FAKE.received.clear()
+# (a context the fake does not already hold: a NEW one is what a fresh child loads)
+assert post(base, "/player/play", {"uri": CTX + "q", "skip_to_uri": TRACKS[2], "position": 30000})[1]["ok"]
+vols = [m["volume"] for m in FAKE.received if m["command"] == "set_volume"]
+assert vols[0] == 0 and vols[-1] == 65, vols
+assert vols.count(0) == 2, f"the jump under the shroud must be put back to 0 once: {vols}"
+names = [m["command"] for m in FAKE.received]
+assert names.index("set_volume", 1) < names.index("skip_next"), "silenced again before the walk is heard"
+time.sleep(0.3)
+assert FAKE.volume == 65 and get(base, "/status")[1]["volume"] == 65
+log = open(p.logpath).read()
+assert "volume: the engine went to 100 by itself — put back to 0" in log, log[-1200:]
+# no shroud (a plain play of a context): the level is the box's, not 100
+FAKE.jump_volume = 100
+FAKE.received.clear()
+assert post(base, "/player/play", {"uri": CTX + "x"})[1]["ok"]
+time.sleep(0.5)
+assert FAKE.volume == 65, f"a plain first play stayed at {FAKE.volume}"
+assert "put back to 65" in open(p.logpath).read()
+# the box's own volume press inside the hold's tail is obeyed, not reverted
+assert post(base, "/player/volume", {"volume": 50})[1]["ok"]
+time.sleep(0.3)
+assert FAKE.volume == 50
+n = open(p.logpath).read().count("by itself")
+# ... and after the tail the engine's volume is its own again (a phone)
+os.environ["VIBB_SOLOIST_VOL_HOLD_S"] = "0.3"
+p.terminate(); p.wait(5)
+p, base, data = start_sidecar()
+wait_state(base, "ok")
+assert post(base, "/player/play", {"uri": CTX + "z"})[1]["ok"]
+time.sleep(0.6)
+FAKE.volume = 80
+FAKE.send({"type": "volume_changed", "volume": 80})
+time.sleep(0.4)
+assert FAKE.volume == 80 and get(base, "/status")[1]["volume"] == 80, "a phone's volume is fought after the hold"
+p.terminate(); p.wait(5)
+os.environ.pop("VIBB_SOLOIST_VOL_HOLD_S", None)
+print("13. AM-134: Soloist's own jump to 100 is put back, shrouded or not; the box's press and a phone are obeyed OK")
+
 print("\nall soloist_sidecar checks passed")

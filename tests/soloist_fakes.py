@@ -49,6 +49,7 @@ class FakeSoloist:
         self.status = "idle"
         self.context = None
         self.volume = 40
+        self.jump_volume = None          # AM-134: a fresh Soloist goes to 100 on its first context
         self.logged_in = True
         self.is_active = True
         self.login_delay_s = 0.6         # the Zero: 'restoring session' -> 'logged in' ~1 s
@@ -220,6 +221,10 @@ class FakeSoloist:
                 self.send({"type": "context_changed", "context": {"uri": self.context, "entity_type": "playlist",
                                                                    "decorations": {"identity": {"name": "P"}}}})
                 self.send({"type": "track_changed", "item": self.item(0)})
+                if self.jump_volume is not None:
+                    self.volume, j = self.jump_volume, self.jump_volume
+                    self.jump_volume = None          # once: the first context only
+                    self.send({"type": "volume_changed", "volume": j})
             self.status = "playing"; self.send({"type": "playback_changed", "status": "playing"})
             self._start_fetch(TRACKS[self.idx], 180000)
         elif cmd == "pause":
