@@ -81,6 +81,7 @@ from vibb import paths as _paths  # noqa: E402 — idle activity marker
 from vibb import radio as _radio  # noqa: E402 — artwork yields to audio
 from vibb import netmgmt as _netmgmt  # noqa: E402 — the box's .local name
 from vibb import strings as _strings  # noqa: E402 — the screen's words, no/en
+from vibb import icons as _icons  # noqa: E402 — the one icon set (AM-133)
 
 # --- screen-safe text ------------------------------------------------------
 # DejaVuSans (the only font install.sh ships) draws .notdef tofu for the
@@ -577,6 +578,14 @@ PP_RECONCILE_S = 2.0  # after an optimistic play/pause flip, hold the local
 CARDS = ("vol", "seek", "shuf")
 # AM-132: after someone asked for music, "Spotify is starting" may show for
 # this long (the player waits 30 s for the session); a refusal shows this long
+# AM-133: the volume/seek/shuffle card. Over the cover (y 24-152) and clear
+# of the title (y 156): on the seek card the progress bar below is the
+# readout, and the title says what you are seeking in.
+CARD_BOX = (14, 56, 240 - 14, 150)        # now-playing: with the tab strip
+CARD_BOX_PLAIN = (14, 84, 240 - 14, 150)  # browsing: volume only, no tabs
+CARD_TAB_X = (60, 120, 180)
+CARD_FILL = (30, 34, 52)
+CARD_PILL = (58, 62, 92)
 SPOT_WAIT_S = 35.0
 SPOT_REFUSED_S = 6.0
 CARD_TTL_S = 5.0   # the card lives this long past the last press. Three
@@ -1292,41 +1301,9 @@ def fit_text(d, text, fnt, max_w):
     return text.rstrip() + "…"
 
 
-def _notice_icon(d, kind, cx, cy, col):
-    """The pictures are polygons — DejaVu has no such glyphs. All of them
-    are drawn inside the same 24px square around (cx, cy)."""
-    if kind == "wait":      # an hourglass
-        d.polygon([(cx - 8, cy - 10), (cx + 8, cy - 10), (cx, cy)],
-                  outline=col)
-        d.polygon([(cx - 8, cy + 10), (cx + 8, cy + 10), (cx, cy)], fill=col)
-        d.line([cx - 9, cy - 11, cx + 9, cy - 11], fill=col, width=2)
-        d.line([cx - 9, cy + 11, cx + 9, cy + 11], fill=col, width=2)
-    elif kind == "speaker":  # a speaker with a cross: no sound
-        d.polygon([(cx - 11, cy - 4), (cx - 6, cy - 4), (cx, cy - 10),
-                   (cx, cy + 10), (cx - 6, cy + 4), (cx - 11, cy + 4)],
-                  fill=col)
-        d.line([cx + 4, cy - 5, cx + 11, cy + 5], fill=col, width=2)
-        d.line([cx + 4, cy + 5, cx + 11, cy - 5], fill=col, width=2)
-    elif kind == "sound":    # a speaker with waves: sound is here
-        d.polygon([(cx - 11, cy - 4), (cx - 6, cy - 4), (cx, cy - 10),
-                   (cx, cy + 10), (cx - 6, cy + 4), (cx - 11, cy + 4)],
-                  fill=col)
-        d.arc([cx - 2, cy - 6, cx + 8, cy + 6], 300, 60, fill=col, width=2)
-        d.arc([cx - 2, cy - 10, cx + 12, cy + 10], 305, 55, fill=col, width=2)
-    elif kind == "wifi":     # the fan, struck through
-        for r in (5, 9, 13):
-            d.arc([cx - r, cy - r + 6, cx + r, cy + r + 6], 225, 315,
-                  fill=col, width=2)
-        d.ellipse([cx - 2, cy + 5, cx + 2, cy + 9], fill=col)
-        d.line([cx - 10, cy + 10, cx + 10, cy - 10], fill=col, width=2)
-    elif kind == "ok":       # a tick
-        d.line([(cx - 9, cy), (cx - 3, cy + 7), (cx + 9, cy - 8)],
-               fill=col, width=3)
-    else:                    # "oops": a warning triangle
-        d.polygon([(cx, cy - 11), (cx + 11, cy + 9), (cx - 11, cy + 9)],
-                  outline=col)
-        d.line([cx, cy - 4, cx, cy + 3], fill=col, width=2)
-        d.rectangle([cx - 1, cy + 5, cx, cy + 6], fill=col)
+# notice icon name -> the icon set's (AM-133)
+NOTICE_ICONS = {"wait": "wait", "speaker": "mute", "sound": "sound",
+                "wifi": "nowifi", "ok": "ok", "oops": "oops"}
 
 
 def notice_chip(d, x, y, key, label):
@@ -1348,7 +1325,7 @@ def notice(d, tone, icon, title, line=None, chips=(), dots=False, now=None):
     cx, cy = x0 + 26, y0 + 34
     d.ellipse([cx - 17, cy - 17, cx + 17, cy + 17],
               fill=tuple((a + f) // 2 for a, f in zip(accent, fill)))
-    _notice_icon(d, icon, cx, cy, FG)
+    _icons.put(d, NOTICE_ICONS[icon], cx, cy, 24, FG)
     d.text((NOTICE_TEXT_X, y0 + 23), fit_text(d, title, F_MED, NOTICE_TEXT_W),
            font=F_MED, fill=accent, anchor="lm")
     if line:
@@ -3596,63 +3573,70 @@ class App:
         if time.monotonic() >= self.volume_flash:
             return
         card = self._card() or "vol"
-        # Tabs only in now-playing, where the cycle actually exists. The
-        # browse views keep the exact card they always had, at the size
-        # they always had it: X is volume and nothing else there, and a
-        # strip advertising tabs X cannot reach would be a lie.
-        if self.view != "now":
-            d.rounded_rectangle([50, 84, 190, 136], radius=8, fill=(30, 30, 45))
-            shown = "–" if self.volume_shown is None else self.volume_shown
-            d.text((W // 2, 92), f"Volume {shown}", font=F_MED,
-                   fill=HILITE, anchor="ma")
-            d.text((60, 116), "B  -", font=F_SMALL, fill=DIM)
-            d.text((W - 60, 116), "+ Y", font=F_SMALL, fill=DIM, anchor="ra")
-            return
-        d.rounded_rectangle([40, 80, 200, 148], radius=8, fill=(30, 30, 45))
-        d.line([(45, 100), (195, 100)], fill=(60, 60, 75))
-        for i, cx in enumerate((70, 120, 170)):
-            on = CARDS[i] == card
-            self._card_icon(d, CARDS[i], cx, HILITE if on else DIM)
-            if on:
-                d.rectangle([cx - 22, 99, cx + 22, 100], fill=HILITE)
-        y1, y2, xl, xr = 107, 134, 54, 186
+        # AM-133: the card is the notice box's sibling — same width, same
+        # corners, the same button chips, icons from the one set. Tabs
+        # only in now-playing, where the cycle actually exists: while
+        # browsing X is volume and nothing else, and a strip advertising
+        # tabs X cannot reach would be a lie.
+        tabs = self.view == "now"
+        x0, y0, x1, y1 = CARD_BOX if tabs else CARD_BOX_PLAIN
+        d.rounded_rectangle([x0, y0, x1, y1], radius=12, fill=CARD_FILL)
+        if tabs:
+            for i, cx in enumerate(CARD_TAB_X):
+                on = CARDS[i] == card
+                if on:
+                    d.rounded_rectangle([cx - 24, y0 + 6, cx + 24, y0 + 32],
+                                        radius=13, fill=CARD_PILL)
+                self._card_icon(d, CARDS[i], cx, HILITE if on else DIM,
+                                cy=y0 + 19)
+        cy = y0 + 50 if tabs else y0 + 22
+        by = y1 - 26                       # the chip row
+        d.ellipse([x0 + 10, by, x0 + 28, by + 18], fill=(70, 70, 90))
+        d.text((x0 + 19, by + 9), "B", font=F_SMALL, fill=HILITE, anchor="mm")
+        d.ellipse([x1 - 28, by, x1 - 10, by + 18], fill=(70, 70, 90))
+        d.text((x1 - 19, by + 9), "Y", font=F_SMALL, fill=HILITE, anchor="mm")
         if card == "seek":
             if self.seek_shown is None:
-                d.text((W // 2, y1), "Seek", font=F_MED, fill=DIM, anchor="ma")
+                d.text((W // 2, cy), self.t("seek"), font=F_MED, fill=DIM,
+                       anchor="mm")
             else:
-                sign = "+" if self.seek_shown > 0 else "-"
-                d.text((W // 2, y1), f"{sign} {fmt_time(abs(self.seek_shown))}",
-                       font=F_MED, fill=HILITE, anchor="ma")
-            _seek_arrows(d, xl, y2 + 7, DIM, back=True)
-            d.text((xl + 20, y2), "B", font=F_SMALL, fill=DIM)
-            d.text((xr - 20, y2), "Y", font=F_SMALL, fill=DIM, anchor="ra")
-            _seek_arrows(d, xr - 14, y2 + 7, DIM, back=False)
+                sign = "+" if self.seek_shown > 0 else "−"
+                d.text((W // 2, cy), f"{sign} {fmt_time(abs(self.seek_shown))}",
+                       font=F_MED, fill=HILITE, anchor="mm")
+            _icons.put(d, "rewind", x0 + 42, by + 9, 18, FG)
+            _icons.put(d, "seek", x1 - 42, by + 9, 18, FG)
         elif card == "shuf":
             on = bool((self.status or {}).get("shuffle"))
-            d.text((W // 2, y1), f"Shuffle {'on' if on else 'off'}",
-                   font=F_MED, fill=HILITE if on else DIM, anchor="ma")
-            d.text((xl, y2), "B  off", font=F_SMALL, fill=DIM)
-            d.text((xr, y2), "on  Y", font=F_SMALL, fill=DIM, anchor="ra")
+            label = self.t("shuffle_on" if on else "shuffle_off")
+            tw = d.textlength(label, font=F_MED)
+            lx = (W - tw - 30) // 2
+            _icons.put(d, "shuf", lx + 11, cy, 22, HILITE if on else DIM)
+            d.text((lx + 30, cy), label, font=F_MED,
+                   fill=HILITE if on else FG, anchor="lm")
+            d.text((x0 + 34, by + 9), self.t("chip_off"), font=F_SMALL,
+                   fill=FG, anchor="lm")
+            d.text((x1 - 34, by + 9), self.t("chip_on"), font=F_SMALL,
+                   fill=FG, anchor="rm")
         else:
-            shown = "–" if self.volume_shown is None else self.volume_shown
-            d.text((W // 2, y1), f"Volume {shown}", font=F_MED,
-                   fill=HILITE, anchor="ma")
-            d.text((xl, y2), "B  -", font=F_SMALL, fill=DIM)
-            d.text((xr, y2), "+ Y", font=F_SMALL, fill=DIM, anchor="ra")
+            # a bar, not the word "Volume": the level reads without reading
+            shown = self.volume_shown
+            _icons.put(d, "vol", x0 + 22, cy, 22, FG)
+            bx0, bx1 = x0 + 42, x1 - 54
+            d.rounded_rectangle([bx0, cy - 5, bx1, cy + 5], radius=5,
+                                fill=CARD_PILL)
+            if shown:
+                fill_x = bx0 + max(10, (bx1 - bx0) * min(int(shown), 100) // 100)
+                d.rounded_rectangle([bx0, cy - 5, fill_x, cy + 5], radius=5,
+                                    fill=HILITE)
+            d.text((x1 - 10, cy), "–" if shown is None else str(shown),
+                   font=F_MED, fill=FG, anchor="rm")
+            _icons.put(d, "minus", x0 + 40, by + 9, 16, FG)
+            _icons.put(d, "plus", x1 - 40, by + 9, 16, FG)
 
     @staticmethod
-    def _card_icon(d, kind, cx, colour):
-        """One tab icon, centred on cx, occupying y 82-94. Shapes, not
-        glyphs: DejaVu has no media characters (same reason the button
-        markers are drawn by hand)."""
-        if kind == "vol":
-            d.polygon([(cx - 7, 86), (cx - 3, 86), (cx + 2, 82),
-                       (cx + 2, 94), (cx - 3, 90), (cx - 7, 90)], fill=colour)
-            d.arc([cx + 3, 82, cx + 9, 94], -60, 60, fill=colour)
-        elif kind == "seek":
-            _seek_arrows(d, cx - 6, 88, colour, back=False)
-        else:
-            _shuffle_glyph(d, cx, 83, 93, colour)
+    def _card_icon(d, kind, cx, colour, cy=88):
+        """One tab icon, centred on (cx, cy) — from the icon set."""
+        _icons.put(d, kind, cx, cy, 20, colour)
 
     def t(self, key):
         """The screen's text for key, in the box's language (ui_lang)."""

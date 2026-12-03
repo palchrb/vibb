@@ -135,4 +135,65 @@ for name in ("_bt_overlay", "_net_overlay", "_output_overlay"):
     assert "notice(d," in body and "rounded_rectangle" not in body, f"{name} draws its own box"
 print("6. speaker, internet and output popups all use the notice box OK")
 
+# 7. AM-133: one icon set — every kind paints, smooth (grey edge pixels),
+#    the same picture is drawn once; an unknown name is an error, not a blank
+from vibb import icons  # noqa: E402
+for kind in icons.KINDS:
+    m = icons.mask(kind, 24)
+    assert m.size == (24, 24) and m.getbbox(), f"icon {kind} is empty"
+    vals = set(m.getdata())
+    assert any(0 < v < 255 for v in vals), f"icon {kind} has hard edges"
+    assert icons.mask(kind, 24) is m, "icons are cached"
+assert icons.mask("rewind", 20) != icons.mask("seek", 20)
+try:
+    icons.mask("nope", 20)
+    raise AssertionError("an unknown icon must raise")
+except ValueError:
+    pass
+assert set(ui.NOTICE_ICONS.values()) <= set(icons.KINDS)
+assert "def _notice_icon" not in src, "the notice draws from the icon set"
+print("7. the icon set: every kind paints smooth, cached; unknown names raise OK")
+
+# 8. AM-133: the volume / seek / shuffle card is the notice box's sibling:
+#    same width, inside the cover — the title (y 156) and the bar stay clear
+assert ui.CARD_BOX[0] == ui.NOTICE_BOX[0] and ui.CARD_BOX[2] == ui.NOTICE_BOX[2]
+assert ui.CARD_BOX[3] <= 152 and ui.CARD_BOX_PLAIN[3] <= 152
+
+
+def card(kind, view="now", lang=0, **attrs):
+    app = object.__new__(ui.App)
+    app.view, app.settings, app.status = view, {"ui_lang": lang}, {"shuffle": True}
+    app.volume_flash = app.vol_mode_until = time.monotonic() + 9
+    app.card_idx = ui.CARDS.index(kind)
+    app.volume_shown, app.seek_shown = 45, None
+    for k, v in attrs.items():
+        setattr(app, k, v)
+    return paint(app._volume_overlay)
+
+
+seen = []
+for kind in ui.CARDS:
+    img = card(kind)
+    assert img != BLANK and img not in seen, f"card {kind} is blank or a twin"
+    seen.append(img)
+    below = img.crop((0, ui.CARD_BOX[3] + 1, ui.W, ui.H))
+    assert below == BLANK.crop((0, ui.CARD_BOX[3] + 1, ui.W, ui.H)), f"{kind} card paints over the title"
+assert card("vol", volume_shown=100) != card("vol", volume_shown=45)
+assert card("vol", volume_shown=None) != BLANK                 # unknown level: no crash
+assert card("seek", seek_shown=45) != card("seek", seek_shown=-45) != card("seek")
+assert card("shuf", lang=1) != card("shuf", lang=0), "the card ignores the language"
+plain = card("seek", view="carousel")                          # browsing: always volume
+assert plain == card("vol", view="carousel") and plain != card("vol")
+assert plain.crop((0, 0, ui.W, ui.CARD_BOX_PLAIN[1])) == BLANK.crop((0, 0, ui.W, ui.CARD_BOX_PLAIN[1])), "no tab strip while browsing"
+# the bar never runs into the number, even at 100
+img = card("vol", volume_shown=100)
+x1 = ui.CARD_BOX[2]
+cy = ui.CARD_BOX[1] + 50
+gap = [img.getpixel((x, cy)) for x in range(x1 - 53, x1 - 46)]
+assert all(p == ui.CARD_FILL for p in gap), "the volume bar touches its number"
+expired = object.__new__(ui.App)
+expired.volume_flash = 0.0
+assert paint(expired._volume_overlay) == BLANK
+print("8. the card: three faces, clear of the title, a bar for the volume, both languages OK")
+
 print("\nUI STRINGS OK — one box, two languages.")

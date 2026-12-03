@@ -29,6 +29,12 @@ STR = {
     "spotify_needs_net":     {"no": "Spotify trenger nett", "en": "Spotify needs Wi-Fi"},
     "output_switched":       {"no": "lyden spiller her", "en": "sound plays here"},
     "no_sound_card":         {"no": "finner ikke lydkort", "en": "no sound card?"},
+    # the volume / seek / shuffle card
+    "seek":                  {"no": "Spol",             "en": "Seek"},
+    "shuffle_on":            {"no": "Blanding på",      "en": "Shuffle on"},
+    "shuffle_off":           {"no": "Blanding av",      "en": "Shuffle off"},
+    "chip_off":              {"no": "av",               "en": "off"},
+    "chip_on":               {"no": "på",               "en": "on"},
     # chips: the word next to a button
     "chip_connect":          {"no": "koble til",        "en": "connect"},
     "chip_play_here":        {"no": "spill her",        "en": "play here"},
@@ -40,13 +46,13 @@ STR = {
 # which keys are notice TITLES / LINES / CHIPS — the fit test measures each
 # against the room its slot has
 TITLES = ("spotify_starting", "spotify_refused", "speaker_lost", "speaker_off",
-          "speaker_ready", "no_internet")
+          "speaker_ready", "no_internet", "seek", "shuffle_on", "shuffle_off")
 LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "connecting", "now_you_can_play", "spotify_needs_net",
          "output_switched", "no_sound_card")
 # the chip rows that are drawn together (their widths add up)
 CHIP_ROWS = (("chip_connect", "chip_play_here"), ("chip_retry",),
-             ("chip_play",), ("chip_ok",))
+             ("chip_play",), ("chip_ok",), ("chip_off", "chip_on"))
 
 
 def lang_of(settings):
