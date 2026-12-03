@@ -52,6 +52,11 @@ assert 'socket cgroupv2 level 2 "system.slice/vibb-soloistd.service" udp sport 5
 assert 'oifname "lo" accept' in nft and "hook output" in nft
 assert "ct state new socket cgroupv2" in nft and "hook input" in nft
 assert "dport 5353 drop" not in nft.split("hook input")[1], "the inbound chain matches the service, not avahi's port"
+# AM-130: the inbound drop is tcp only — a udp 5353 socket lookup can
+# return Soloist's socket and drop the query meant for avahi (vibb.local)
+inbound = nft.split("hook input")[1]
+assert "meta l4proto tcp ct state new socket cgroupv2" in inbound, inbound
+assert "udp" not in inbound, inbound
 print("1. on: the service's mDNS dropped by cgroup, inbound logins refused OK")
 
 # 2. off removes the whole table; status reads it

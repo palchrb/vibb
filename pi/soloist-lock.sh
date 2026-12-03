@@ -18,8 +18,13 @@
 #
 #   out: the service's mDNS (dport and sport 5353) is dropped — the box is
 #        invisible to every other phone. This is the lock.
-#   in:  a NEW connection from the LAN to the service's sockets is dropped
-#        — belt and braces for a phone that already knows the address. A
+#   in:  a NEW tcp connection from the LAN to the service's sockets is
+#        dropped — belt and braces for a phone that already knows the
+#        address. TCP only (AM-130): Soloist and avahi both listen on udp
+#        5353, the socket lookup returns ONE of them, and when it returned
+#        Soloist's the phone's "who is vibb.local?" was dropped before
+#        avahi saw it (field 2026-12-03: vibb.local gone, back the moment
+#        this chain was deleted). The Connect login is tcp anyway. A
 #        kernel without socket lookup in the input hook refuses this one
 #        rule; the lock above stands without it.
 #
@@ -67,7 +72,7 @@ table $TABLE {
   chain in {
     type filter hook input priority 0; policy accept;
     iifname "lo" accept
-    ct state new socket cgroupv2 level 2 "$CG" drop
+    meta l4proto tcp ct state new socket cgroupv2 level 2 "$CG" drop
   }
 }
 EOF
