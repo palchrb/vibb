@@ -83,6 +83,7 @@ assert 'output_warn_text = "could not play there"' in sel
 assert usrc.count("self.output_warn_text = None") == 2, \
     "box/BT switches reset to their own sound-card line"
 ov = usrc[usrc.index("def _output_overlay"):]
-assert 'getattr(self, "output_warn_text", None) or "no sound card?"' in ov
+ov = ov[:ov.index("\n    def ", 10)]
+assert 'getattr(self, "output_warn_text", None)' in ov and 'self.t("no_sound_card")' in ov
 print("3. a failed Sonos hand-off is not called a missing sound card OK")
 print("\nall sonos_offline checks passed")

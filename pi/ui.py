@@ -80,6 +80,7 @@ from vibb import boxapi  # noqa: E402
 from vibb import paths as _paths  # noqa: E402 — idle activity marker
 from vibb import radio as _radio  # noqa: E402 — artwork yields to audio
 from vibb import netmgmt as _netmgmt  # noqa: E402 — the box's .local name
+from vibb import strings as _strings  # noqa: E402 — the screen's words, no/en
 
 # --- screen-safe text ------------------------------------------------------
 # DejaVuSans (the only font install.sh ships) draws .notdef tofu for the
@@ -574,6 +575,10 @@ PP_RECONCILE_S = 2.0  # after an optimistic play/pause flip, hold the local
 # always reopens on volume, because that is the reflex the box has
 # taught for months.
 CARDS = ("vol", "seek", "shuf")
+# AM-132: after someone asked for music, "Spotify is starting" may show for
+# this long (the player waits 30 s for the session); a refusal shows this long
+SPOT_WAIT_S = 35.0
+SPOT_REFUSED_S = 6.0
 CARD_TTL_S = 5.0   # the card lives this long past the last press. Three
 #                    seconds could not carry a three-tab cycle: a press
 #                    only counts on RELEASE, must stay under LONG_S, and
@@ -1256,6 +1261,111 @@ def battery_corner(draw, system):
         for a, b in strokes:
             draw.line([a, b], fill=HILITE, width=1)
     _conn_icons(draw, system, x - 6, y, h)
+
+
+# --- the notice box (AM-132) -----------------------------------------------
+# ONE shape for everything the box has to tell a child: an icon, a short
+# title, one line, and the buttons that do something. Until now each fix
+# brought its own popup (four box sizes, full-screen texts, "X: connect
+# now" hints). The tone carries the meaning for a child who cannot read:
+#   wait = blue, something is coming, nothing to do
+#   bad  = red, something is wrong, and X fixes it
+#   good = green, ready
+NOTICE_BOX = (14, 62, W - 14, 178)
+NOTICE_TEXT_X = 64                       # title/line start, right of the icon
+NOTICE_TEXT_W = NOTICE_BOX[2] - 10 - NOTICE_TEXT_X
+NOTICE_CHIP_X = 24
+NOTICE_CHIP_W = NOTICE_BOX[2] - 8 - NOTICE_CHIP_X
+NOTICE_TONES = {"wait": ((30, 42, 62), (120, 170, 255)),
+                "bad": ((58, 30, 32), WARN),
+                "good": ((28, 50, 34), GOOD)}
+NOTICE_DOT_S = 0.4                       # one step of the waiting dots
+
+
+def fit_text(d, text, fnt, max_w):
+    """text, shortened with an ellipsis until it fits max_w."""
+    text = str(text or "")
+    if d.textlength(text, font=fnt) <= max_w:
+        return text
+    while len(text) > 1 and d.textlength(text + "…", font=fnt) > max_w:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def _notice_icon(d, kind, cx, cy, col):
+    """The pictures are polygons — DejaVu has no such glyphs. All of them
+    are drawn inside the same 24px square around (cx, cy)."""
+    if kind == "wait":      # an hourglass
+        d.polygon([(cx - 8, cy - 10), (cx + 8, cy - 10), (cx, cy)],
+                  outline=col)
+        d.polygon([(cx - 8, cy + 10), (cx + 8, cy + 10), (cx, cy)], fill=col)
+        d.line([cx - 9, cy - 11, cx + 9, cy - 11], fill=col, width=2)
+        d.line([cx - 9, cy + 11, cx + 9, cy + 11], fill=col, width=2)
+    elif kind == "speaker":  # a speaker with a cross: no sound
+        d.polygon([(cx - 11, cy - 4), (cx - 6, cy - 4), (cx, cy - 10),
+                   (cx, cy + 10), (cx - 6, cy + 4), (cx - 11, cy + 4)],
+                  fill=col)
+        d.line([cx + 4, cy - 5, cx + 11, cy + 5], fill=col, width=2)
+        d.line([cx + 4, cy + 5, cx + 11, cy - 5], fill=col, width=2)
+    elif kind == "sound":    # a speaker with waves: sound is here
+        d.polygon([(cx - 11, cy - 4), (cx - 6, cy - 4), (cx, cy - 10),
+                   (cx, cy + 10), (cx - 6, cy + 4), (cx - 11, cy + 4)],
+                  fill=col)
+        d.arc([cx - 2, cy - 6, cx + 8, cy + 6], 300, 60, fill=col, width=2)
+        d.arc([cx - 2, cy - 10, cx + 12, cy + 10], 305, 55, fill=col, width=2)
+    elif kind == "wifi":     # the fan, struck through
+        for r in (5, 9, 13):
+            d.arc([cx - r, cy - r + 6, cx + r, cy + r + 6], 225, 315,
+                  fill=col, width=2)
+        d.ellipse([cx - 2, cy + 5, cx + 2, cy + 9], fill=col)
+        d.line([cx - 10, cy + 10, cx + 10, cy - 10], fill=col, width=2)
+    elif kind == "ok":       # a tick
+        d.line([(cx - 9, cy), (cx - 3, cy + 7), (cx + 9, cy - 8)],
+               fill=col, width=3)
+    else:                    # "oops": a warning triangle
+        d.polygon([(cx, cy - 11), (cx + 11, cy + 9), (cx - 11, cy + 9)],
+                  outline=col)
+        d.line([cx, cy - 4, cx, cy + 3], fill=col, width=2)
+        d.rectangle([cx - 1, cy + 5, cx, cy + 6], fill=col)
+
+
+def notice_chip(d, x, y, key, label):
+    """A button: its letter in a round badge, then what it does. Returns
+    the x where the next chip starts."""
+    d.ellipse([x, y, x + 18, y + 18], fill=(70, 70, 90))
+    d.text((x + 9, y + 9), key, font=F_SMALL, fill=HILITE, anchor="mm")
+    d.text((x + 23, y + 9), label, font=F_SMALL, fill=FG, anchor="lm")
+    return int(x + 23 + d.textlength(label, font=F_SMALL) + 10)
+
+
+def notice(d, tone, icon, title, line=None, chips=(), dots=False, now=None):
+    """Paint the notice box. chips = ((button letter, label), ...); dots =
+    the three waiting dots, one of them lit — which one follows the clock,
+    so a repaint every NOTICE_DOT_S makes them run."""
+    x0, y0, x1, y1 = NOTICE_BOX
+    fill, accent = NOTICE_TONES[tone]
+    d.rounded_rectangle([x0, y0, x1, y1], radius=12, fill=fill)
+    cx, cy = x0 + 26, y0 + 34
+    d.ellipse([cx - 17, cy - 17, cx + 17, cy + 17],
+              fill=tuple((a + f) // 2 for a, f in zip(accent, fill)))
+    _notice_icon(d, icon, cx, cy, FG)
+    d.text((NOTICE_TEXT_X, y0 + 23), fit_text(d, title, F_MED, NOTICE_TEXT_W),
+           font=F_MED, fill=accent, anchor="lm")
+    if line:
+        d.text((NOTICE_TEXT_X, y0 + 46),
+               fit_text(d, line, F_SMALL, NOTICE_TEXT_W),
+               font=F_SMALL, fill=FG, anchor="lm")
+    if dots:
+        t = time.monotonic() if now is None else now
+        lit = int(t / NOTICE_DOT_S) % 3
+        for i in range(3):
+            dx = NOTICE_TEXT_X + i * 16
+            d.ellipse([dx, y1 - 32, dx + 9, y1 - 23],
+                      fill=accent if i == lit else
+                      tuple((a + 2 * f) // 3 for a, f in zip(accent, fill)))
+    x = NOTICE_CHIP_X
+    for key, label in chips:
+        x = notice_chip(d, x, y1 - 30, key, label)
 
 
 def wrap_text(d, text, font, max_w):
@@ -2034,6 +2144,9 @@ class App:
                 and st.get("source") == "spotify":
             self._wifi_reconnect()  # X = get the net back now
             return
+        if ev == "b" and time.monotonic() < getattr(self, "spot_refused_until", 0.0):
+            self.spot_refused_until = 0.0   # the notice's own "B ok"
+            return
         card = self._card()
         try:
             if ev == "a":
@@ -2313,13 +2426,25 @@ class App:
         self.poll_burst_until = time.monotonic() + 3
         self._force_poll()
 
+        if path == "/playpause":
+            self.spot_wait_until = time.monotonic() + SPOT_WAIT_S
+
         def go():
             try:
-                api_post(path, timeout=CONTROL_TIMEOUT)
+                self._spot_verdict(api_post(path, timeout=CONTROL_TIMEOUT))
             except OSError as e:
                 log(f"control failed: {e}")
             self._force_poll()  # kick the poller so the icon confirms fast
         threading.Thread(target=go, daemon=True).start()
+
+    def _spot_verdict(self, r):
+        """A /play or /playpause answer that says the Spotify engine
+        refused (AM-131: error spotify-<state>): the notice says so for a
+        few seconds. Called off the UI thread — it only sets a deadline."""
+        if isinstance(r, dict) and str(r.get("error") or "").startswith("spotify-"):
+            self.spot_refused_until = time.monotonic() + SPOT_REFUSED_S
+            self.spot_wait_until = 0.0
+            self.dirty = True
 
     def _play_async(self, body, entry=None):
         """Start playback off the UI thread, optimistically.
@@ -2354,6 +2479,7 @@ class App:
             self._expect_target = entry.get("target")
             self._expect_until = time.monotonic() + 6
         self._enter_now()
+        self.spot_wait_until = time.monotonic() + SPOT_WAIT_S
 
         def go():
             try:
@@ -2365,6 +2491,7 @@ class App:
                 # wifi is up but the WAN is down — the daemon's probe is
                 # the authority (the screen's local check can't tell)
                 self.play_offline = True
+            self._spot_verdict(r)
             self._force_poll()
         threading.Thread(target=go, daemon=True).start()
 
@@ -2808,6 +2935,7 @@ class App:
                     ("Browse", {0: "menus", 1: "carousel",
                                 2: "categories"}.get(
                                     self._nav_mode(), "menus")),
+                    ("Language", _strings.LANG_NAMES[_strings.lang_of(s)]),
                     ("Wi-Fi", wifi),
                     ("Setup hotspot", "on" if w.get("hotspot") else ""),
                     ("Bluetooth", ""),
@@ -2924,7 +3052,8 @@ class App:
                   # meant ONE trip through this cycle lost the 5-min
                   # setting for good (QA power audit 2026-08-10)
                   "Auto-off (idle)": ("idle_shutdown_min", [5, 15, 30, 60, 0]),
-                  "Browse": ("simple_nav", [0, 1, 2])}  # menus/flat/cats
+                  "Browse": ("simple_nav", [0, 1, 2]),  # menus/flat/cats
+                  "Language": ("ui_lang", [0, 1])}      # norsk / english
         if label in cycles:
             key, opts = cycles[label]
             cur = self.settings.get(key)
@@ -3170,6 +3299,7 @@ class App:
         img = Image.new("RGB", (W, H), BG)
         d = _draw(img)
         rolls = False  # a too-long selected label is sliding -> keep painting
+        self.notice_anim = False  # a waiting notice sets it: its dots run
         if self.view == "home":
             art = self.section_art()  # uploaded category logo (PWA)
             rolls = draw_list(d, "Vibb", self.current_items(), self.sel,
@@ -3444,7 +3574,8 @@ class App:
         d.rectangle([W - 7, 178, W - 5, 192], fill=DIM)
         self._volume_overlay(d)
         if not self._bt_overlay(d):  # speaker trouble outranks net trouble
-            self._net_overlay(d)
+            if not self._net_overlay(d):
+                self._spotify_overlay(d)
         self._output_overlay(d)  # deliberate hold-X confirmation sits on top
         return rolls
 
@@ -3523,32 +3654,24 @@ class App:
         else:
             _shuffle_glyph(d, cx, 83, 93, colour)
 
+    def t(self, key):
+        """The screen's text for key, in the box's language (ui_lang)."""
+        return _strings.t(key, _strings.lang_of(getattr(self, "settings", None)))
+
     def _output_overlay(self, d):
-        """Hold-X output-switch confirmation, in the SAME rounded-box shape
-        as the speaker/net popups (cosmetic parity, field ask 2026-07-21)
-        rather than the old blocking full-screen message. Transient: it
-        self-clears when output_flash expires, exactly like the volume card.
-        Green box for a normal switch, warning-red when the target has no
-        sound card (the same detail the old message carried)."""
+        """Hold-X output-switch confirmation — the notice box (AM-132).
+        Transient: it self-clears when output_flash expires, exactly like
+        the volume card. Green for a normal switch, red when the target
+        has no sound card."""
         if time.monotonic() >= self.output_flash:
             return
         if self.output_warning:
-            d.rounded_rectangle([22, 70, W - 22, 156], radius=10,
-                                fill=(45, 30, 30))
-            d.text((W // 2, 80), self.output_shown, font=F_MED, fill=WARN,
-                   anchor="ma")
-            d.text((W // 2, 108), "output switched", font=F_SMALL, fill=FG,
-                   anchor="ma")
-            d.text((W // 2, 130),
-                   getattr(self, "output_warn_text", None) or "no sound card?",
-                   font=F_SMALL, fill=DIM, anchor="ma")
+            notice(d, "bad", "speaker", self.output_shown,
+                   getattr(self, "output_warn_text", None)
+                   or self.t("no_sound_card"))
         else:
-            d.rounded_rectangle([22, 82, W - 22, 144], radius=10,
-                                fill=(28, 45, 30))
-            d.text((W // 2, 92), self.output_shown, font=F_MED, fill=HILITE,
-                   anchor="ma")
-            d.text((W // 2, 118), "output switched", font=F_SMALL, fill=FG,
-                   anchor="ma")
+            notice(d, "good", "sound", self.output_shown,
+                   self.t("output_switched"))
 
     def _bt_overlay(self, d):
         """Speaker-state popup, driven entirely by /status (field log
@@ -3560,42 +3683,48 @@ class App:
         moment the transport is up: 'press A'. Painted LAST, over the
         volume card; self-clears because the daemon expires both states."""
         st = self.status or {}
-        if st.get("bt_lost"):
-            # the speaker DIED mid-play and the daemon stopped playback
-            # (mpv skips episodes wildly into a dead device otherwise)
-            d.rounded_rectangle([22, 70, W - 22, 156], radius=10,
-                                fill=(45, 30, 30))
-            d.text((W // 2, 80), "Speaker disconnected", font=F_MED,
-                   fill=WARN, anchor="ma")
-            hint = ("connecting..." if time.monotonic()
-                    < self.bt_connecting_until else "X: reconnect")
-            d.text((W // 2, 108), hint, font=F_SMALL, fill=FG, anchor="ma")
+        if st.get("bt_lost") or st.get("bt_waiting"):
+            # bt_lost: the speaker DIED mid-play and the daemon stopped
+            # playback (mpv skips episodes wildly into a dead device
+            # otherwise). bt_waiting: a play hit a speaker that is off.
+            # Same shape, same buttons: X connects the speaker, A plays
+            # on the built-in one instead (where there is one).
+            busy = time.monotonic() < self.bt_connecting_until
+            chips = [] if busy else [("X", self.t("chip_connect"))]
             if st.get("bt_local_ok"):
-                d.text((W // 2, 130), "A: play on box speaker",
-                       font=F_SMALL, fill=DIM, anchor="ma")
-            return True
-        if st.get("bt_waiting"):
-            # identical shape to the bt_lost popup: X connects the
-            # speaker, A plays on the built-in one instead (where present)
-            d.rounded_rectangle([22, 70, W - 22, 156], radius=10,
-                                fill=(45, 30, 30))
-            d.text((W // 2, 80), "Speaker not connected", font=F_MED,
-                   fill=WARN, anchor="ma")
-            hint = ("connecting..." if time.monotonic()
-                    < self.bt_connecting_until else "X: connect now")
-            d.text((W // 2, 108), hint, font=F_SMALL, fill=FG, anchor="ma")
-            if st.get("bt_local_ok"):
-                d.text((W // 2, 130), "A: play on box speaker",
-                       font=F_SMALL, fill=DIM, anchor="ma")
+                chips.append(("A", self.t("chip_play_here")))
+            notice(d, "bad", "speaker",
+                   self.t("speaker_lost" if st.get("bt_lost")
+                          else "speaker_off"),
+                   self.t("connecting" if busy else "turn_it_on"),
+                   chips, dots=busy)
+            self.notice_anim = busy
             return True
         if st.get("bt_ready"):
-            d.rounded_rectangle([22, 82, W - 22, 144], radius=10,
-                                fill=(28, 45, 30))
-            d.text((W // 2, 92), "Speaker connected!", font=F_MED,
-                   fill=HILITE, anchor="ma")
-            d.text((W // 2, 118), "Press A to play", font=F_SMALL, fill=FG,
-                   anchor="ma")
+            notice(d, "good", "ok", self.t("speaker_ready"),
+                   self.t("now_you_can_play"), [("A", self.t("chip_play"))])
             return True
+        return False
+
+    def _spotify_overlay(self, d):
+        """AM-131/132: what Spotify is doing when a pick cannot sound yet.
+        Blue while the engine is still starting after someone asked for
+        music (it plays by itself, nothing to press); red for a few
+        seconds when the daemon refused the pick."""
+        now = time.monotonic()
+        if now < getattr(self, "spot_refused_until", 0.0):
+            notice(d, "bad", "oops", self.t("spotify_refused"),
+                   self.t("spotify_not_ready"),
+                   [("B", self.t("chip_ok"))])
+            d.text((W // 2, NOTICE_BOX[3] + 4), self.t("ask_grownup"),
+                   font=F_SMALL, fill=DIM, anchor="ma")
+            return True
+        if now < getattr(self, "spot_wait_until", 0.0):
+            if (self.status or {}).get("spotify_state") == "starting":
+                notice(d, "wait", "wait", self.t("spotify_starting"),
+                       self.t("wait_a_bit"), dots=True)
+                self.notice_anim = True
+                return True
         return False
 
     def _net_overlay(self, d):
@@ -3609,15 +3738,11 @@ class App:
         st = self.status or {}
         if not (st.get("spotify_offline") and st.get("source") == "spotify"):
             return False
-        d.rounded_rectangle([22, 70, W - 22, 156], radius=10,
-                            fill=(45, 30, 30))
-        d.text((W // 2, 80), "No internet", font=F_MED,
-               fill=WARN, anchor="ma")
-        hint = ("reconnecting Wi-Fi..." if time.monotonic()
-                < self.wifi_connecting_until else "X: reconnect Wi-Fi")
-        d.text((W // 2, 108), hint, font=F_SMALL, fill=FG, anchor="ma")
-        d.text((W // 2, 130), "Spotify needs internet",
-               font=F_SMALL, fill=DIM, anchor="ma")
+        busy = time.monotonic() < self.wifi_connecting_until
+        notice(d, "bad", "wifi", self.t("no_internet"),
+               self.t("connecting" if busy else "spotify_needs_net"),
+               [] if busy else [("X", self.t("chip_retry"))], dots=busy)
+        self.notice_anim = busy
         return True
 
     def _wake_press(self, events):
@@ -4197,6 +4322,9 @@ class App:
                                       or (self.marquee_active
                                           and time.monotonic()
                                           - self.last_render >= MARQUEE_STEP_S)
+                                      or (getattr(self, "notice_anim", False)
+                                          and time.monotonic()
+                                          - self.last_render >= NOTICE_DOT_S)
                                       or (self.last_render < self.volume_flash
                                           and time.monotonic()
                                           - self.last_render >= 0.5)
