@@ -2107,6 +2107,16 @@ class Orchestrator:
     def set_output(self, device, fallback=False, uid=None, name=None):
         if device == "sonos":
             return self._renderer_to_sonos(uid, name)
+        if device == "local" and not fallback:
+            # AM-135: someone CHOSE the box's own speaker. The "speaker not
+            # connected" popup is about an output that is no longer in the
+            # path — it stayed up (paused: up to BT_WAIT_S = 3 min) over
+            # the built-in speaker and came back after every dismissal
+            # (field 2026-12-03). btwatchd's own fallback keeps it: there
+            # the popup is how you get the speaker back.
+            with _BT_WAIT_LOCK:
+                _BT_WAIT.update(lost=0.0, since=0.0, ready_until=0.0)
+                _BT_WAIT.pop("lost_spotify", None)
         if _renderer.is_sonos():
             if fallback:
                 # btwatchd's A2DP announce (or its local fallback) must

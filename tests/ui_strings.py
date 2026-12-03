@@ -196,4 +196,54 @@ expired.volume_flash = 0.0
 assert paint(expired._volume_overlay) == BLANK
 print("8. the card: three faces, clear of the title, a bar for the volume, both languages OK")
 
+# 9. AM-135 (field 2026-12-03): the waiting dots have their own row — on the
+#    panel they sat ON the chip row and ran into "A spill her"
+app = object.__new__(ui.App)
+app.settings = {}
+app.wifi_connecting_until = 0.0
+app.bt_connecting_until = time.monotonic() + 9
+app.status = {"bt_waiting": True, "bt_local_ok": True}
+busy = paint(app._bt_overlay)
+y0, y1 = ui.NOTICE_BOX[1], ui.NOTICE_BOX[3]
+tone = ui.NOTICE_TONES["bad"][0]
+dot_rows = [y for y in range(y0, y1) if any(
+    busy.getpixel((x, y)) != tone for x in range(ui.NOTICE_TEXT_X, ui.NOTICE_TEXT_X + 42))]
+chip_top = y1 - 30
+dots = [y for y in dot_rows if y0 + 58 <= y < chip_top]
+assert dots and max(dots) < chip_top - 4, f"dots {dots} touch the chips at {chip_top}"
+assert min(dots) > y0 + 54, "dots touch the line of text"
+print("9. the waiting dots sit between the line and the chips OK")
+
+# 10. AM-135: the loading box — three dots, no words — from a pick until the
+#     daemon's own status plays with a moving clock; never over the card
+app = object.__new__(ui.App)
+app.settings, app.status = {}, {"playing": True, "position": 0}
+app._expect_target, app.notice_anim = None, False
+assert paint(app._loading_overlay) == BLANK, "no pick, no dots"
+app.load_until = time.monotonic() + 20
+img = paint(app._loading_overlay)
+assert img != BLANK and app.notice_anim is True
+x0, yb0, x1, yb1 = ui.LOADING_BOX
+outside = [(0, 0, ui.W, yb0), (0, yb1 + 1, ui.W, ui.H)]
+assert all(img.crop(b) == BLANK.crop(b) for b in outside), "the loading box is small"
+a = paint(lambda dd: ui.loading_box(dd, now=0.01))
+b = paint(lambda dd: ui.loading_box(dd, now=ui.NOTICE_DOT_S + 0.01))
+assert a != b, "the loading dots stand still"
+app._expect_target = "x"                       # still the optimistic card
+app.status = {"playing": True, "position": 12}
+assert paint(app._loading_overlay) != BLANK
+app._expect_target = None                      # the daemon's status, sounding
+assert paint(app._loading_overlay) == BLANK and app.load_until == 0.0
+app.load_until = time.monotonic() + 20
+app.status = {"playing": False}
+app.volume_flash = time.monotonic() + 5
+assert paint(app._loading_overlay) == BLANK, "never over the volume card"
+app.volume_flash = 0.0
+app._spot_verdict({"error": "spotify-needs-pair"})
+assert app.load_until == 0.0, "a refusal ends the loading dots"
+app.load_until = time.monotonic() - 1
+assert paint(app._loading_overlay) == BLANK
+assert "self.load_until = time.monotonic() + LOADING_MAX_S" in src
+print("10. the loading dots: after a pick, until it sounds; small, wordless OK")
+
 print("\nUI STRINGS OK — one box, two languages.")

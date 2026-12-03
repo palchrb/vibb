@@ -431,6 +431,46 @@ assert RETARGET == ["vibb_bt"], \
     f"rebuild must retarget to the current output: {RETARGET}"
 print("23. rebuild retargets go-librespot to the current output device OK")
 
+# 22. AM-135 (field 2026-12-03): CHOOSING the box's own speaker ends the
+# speaker popups — the wait was for an output that is no longer in the
+# path; paused, it stayed up for BT_WAIT_S over the built-in speaker.
+# btwatchd's own fallback to local keeps them (X there gets the speaker back).
+src = open(daemon.__file__, encoding="utf-8").read()
+i = src.index("    def set_output(self, device, fallback=False")
+head = src[i:i + 1400]
+assert 'if device == "local" and not fallback:' in head
+assert "_BT_WAIT.update(lost=0.0, since=0.0, ready_until=0.0)" in head
+assert head.index("_BT_WAIT.update") < head.index("if _renderer.is_sonos()"), \
+    "cleared before any early return"
+_real_is_sonos = daemon._renderer.is_sonos
+
+
+class _Stop(Exception):
+    pass
+
+
+def _stop():
+    raise _Stop()
+
+
+daemon._renderer.is_sonos = _stop        # run set_output's head only
+for fallback, cleared in ((False, True), (True, False)):
+    daemon._BT_WAIT.update(lost=time.monotonic(), since=time.monotonic(),
+                           ready_until=0.0)
+    daemon._BT_WAIT["lost_spotify"] = True
+    try:
+        daemon.ORCH.set_output("local", fallback=fallback)
+    except _Stop:
+        pass
+    got = not daemon._BT_WAIT["since"] and not daemon._BT_WAIT["lost"]
+    assert got is cleared, (fallback, dict(daemon._BT_WAIT))
+    if cleared:
+        assert "lost_spotify" not in daemon._BT_WAIT
+daemon._renderer.is_sonos = _real_is_sonos
+daemon._BT_WAIT.update(lost=0.0, since=0.0, ready_until=0.0)
+daemon._BT_WAIT.pop("lost_spotify", None)
+print("22. choosing the box speaker ends the speaker popups; the fallback keeps them OK")
+
 print("BT PLAY KICK OK — pressing play connects the speaker now, "
       "not after the backoff, heals a crashed controller, the screen "
       "knows what to say, resumes even while asleep, and no longer "

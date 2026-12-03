@@ -587,6 +587,7 @@ CARD_TAB_X = (60, 120, 180)
 CARD_FILL = (30, 34, 52)
 CARD_PILL = (58, 62, 92)
 SPOT_WAIT_S = 35.0
+LOADING_MAX_S = 25.0     # AM-135: the dots box never outlives this
 SPOT_REFUSED_S = 6.0
 CARD_TTL_S = 5.0   # the card lives this long past the last press. Three
 #                    seconds could not carry a three-tab cycle: a press
@@ -1335,14 +1336,35 @@ def notice(d, tone, icon, title, line=None, chips=(), dots=False, now=None):
     if dots:
         t = time.monotonic() if now is None else now
         lit = int(t / NOTICE_DOT_S) % 3
+        # their own row, between the line and the chips (on the panel the
+        # first build put them ON the chip row: "kobler til" + "A spill
+        # her" collided, field 2026-12-03)
         for i in range(3):
             dx = NOTICE_TEXT_X + i * 16
-            d.ellipse([dx, y1 - 32, dx + 9, y1 - 23],
+            d.ellipse([dx, y0 + 62, dx + 9, y0 + 71],
                       fill=accent if i == lit else
                       tuple((a + 2 * f) // 3 for a, f in zip(accent, fill)))
     x = NOTICE_CHIP_X
     for key, label in chips:
         x = notice_chip(d, x, y1 - 30, key, label)
+
+
+LOADING_BOX = (82, 96, W - 82, 132)
+
+
+def loading_box(d, now=None):
+    """AM-135: 'working on it' with no words — three running dots in a
+    small dark box mid-screen, for the seconds between a pick and its
+    first sound (a Spotify list takes ~10 s to start on the Zero)."""
+    x0, y0, x1, y1 = LOADING_BOX
+    d.rounded_rectangle([x0, y0, x1, y1], radius=12, fill=CARD_FILL)
+    t = time.monotonic() if now is None else now
+    lit = int(t / NOTICE_DOT_S) % 3
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    for i in range(3):
+        dx = cx - 22 + i * 18
+        d.ellipse([dx, cy - 5, dx + 9, cy + 4],
+                  fill=FG if i == lit else CARD_PILL)
 
 
 def wrap_text(d, text, font, max_w):
@@ -2421,6 +2443,7 @@ class App:
         if isinstance(r, dict) and str(r.get("error") or "").startswith("spotify-"):
             self.spot_refused_until = time.monotonic() + SPOT_REFUSED_S
             self.spot_wait_until = 0.0
+            self.load_until = 0.0
             self.dirty = True
 
     def _play_async(self, body, entry=None):
@@ -2457,6 +2480,7 @@ class App:
             self._expect_until = time.monotonic() + 6
         self._enter_now()
         self.spot_wait_until = time.monotonic() + SPOT_WAIT_S
+        self.load_until = time.monotonic() + LOADING_MAX_S
 
         def go():
             try:
@@ -2468,6 +2492,7 @@ class App:
                 # wifi is up but the WAN is down — the daemon's probe is
                 # the authority (the screen's local check can't tell)
                 self.play_offline = True
+                self.load_until = 0.0
             self._spot_verdict(r)
             self._force_poll()
         threading.Thread(target=go, daemon=True).start()
@@ -3552,7 +3577,8 @@ class App:
         self._volume_overlay(d)
         if not self._bt_overlay(d):  # speaker trouble outranks net trouble
             if not self._net_overlay(d):
-                self._spotify_overlay(d)
+                if not self._spotify_overlay(d):
+                    self._loading_overlay(d)
         self._output_overlay(d)  # deliberate hold-X confirmation sits on top
         return rolls
 
@@ -3689,6 +3715,26 @@ class App:
                    self.t("now_you_can_play"), [("A", self.t("chip_play"))])
             return True
         return False
+
+    def _loading_overlay(self, d):
+        """AM-135: the dots box while a pick is loading — from the tap
+        until the daemon's /status plays with a moving clock, or
+        LOADING_MAX_S. Never over the volume card."""
+        until = getattr(self, "load_until", 0.0)
+        if time.monotonic() >= until:
+            return False
+        st = self.status or {}
+        if getattr(self, "_expect_target", None) is None \
+                and st.get("playing") and (st.get("position") or 0) > 0:
+            # the daemon's own status (the optimistic card is gone) plays
+            # and its clock is past zero
+            self.load_until = 0.0          # it sounds: done
+            return False
+        if time.monotonic() < getattr(self, "volume_flash", 0.0):
+            return False
+        loading_box(d)
+        self.notice_anim = True
+        return True
 
     def _spotify_overlay(self, d):
         """AM-131/132: what Spotify is doing when a pick cannot sound yet.
