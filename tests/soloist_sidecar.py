@@ -373,7 +373,7 @@ try:
     os.makedirs(os.path.join(seen, "vibb"))
     open(os.path.join(seen, "vibb", "session-seen"), "w").write("x\n")
     p, base, data = start_sidecar(data=seen)
-    wait_state(base, "needs-pair")
+    wait_state(base, "starting")   # AM-131: a box that HAS been logged in is coming
     t0 = time.monotonic()
     while "retry 2" not in open(p.logpath).read() and time.monotonic() - t0 < 8:
         time.sleep(0.1)
@@ -390,9 +390,55 @@ try:
     h = get(base, "/soloist/health")[1]
     assert h["state"] == "ok" and h["gen"] == gen1, h
     p.terminate(); p.wait(5)
+    # 12c. AM-131: "starting" only for the first VIBB_SOLOIST_RELOGIN_STARTING
+    #      retries, then honestly needs-pair (the ladder goes on)
+    os.environ["VIBB_SOLOIST_RELOGIN_STARTING"] = "2"
+    FAKE.logged_in = False
+    seen2 = tempfile.mkdtemp()
+    os.makedirs(os.path.join(seen2, "vibb"))
+    open(os.path.join(seen2, "vibb", "session-seen"), "w").write("x\n")
+    p, base, data = start_sidecar(data=seen2)
+    wait_state(base, "starting")
+    wait_state(base, "needs-pair", timeout=15)
+    log = open(p.logpath).read()
+    assert "retry 2)" in log and "retry 3 in" in log, log[-1500:]
+    p.terminate(); p.wait(5)
+    os.environ.pop("VIBB_SOLOIST_RELOGIN_STARTING", None)
+    # 12d. AM-131: a long ladder step is cut short by a tap
+    #      (POST /soloist/relogin) and by the network coming up
+    os.environ["VIBB_SOLOIST_RELOGIN_S"] = "60"
+    route = os.path.join(tempfile.mkdtemp(), "route")
+    HDR = "Iface\tDestination\tGateway\tFlags\n"
+    open(route, "w").write(HDR)                       # no default route yet
+    os.environ["VIBB_NET_ROUTE"] = route
+    p, base, data = start_sidecar(data=seen2)
+    t0 = time.monotonic()
+    while "retry 1 in 60s" not in open(p.logpath).read() and time.monotonic() - t0 < 15:
+        time.sleep(0.1)
+    assert get(base, "/soloist/health")[1]["state"] == "starting"
+    open(route, "w").write(HDR + "wlan0\t00000000\t0101A8C0\t0003\n")
+    t0 = time.monotonic()
+    while "retry 1 — network up" not in open(p.logpath).read() and time.monotonic() - t0 < 6:
+        time.sleep(0.1)
+    log = open(p.logpath).read()
+    assert "restarting soloist (session not restored, retry 1 — network up)" in log, log[-1500:]
+    t0 = time.monotonic()
+    while "retry 2 in 60s" not in open(p.logpath).read() and time.monotonic() - t0 < 15:
+        time.sleep(0.1)
+    assert post(base, "/soloist/relogin", {})[1]["kicked"] is True
+    t0 = time.monotonic()
+    while "retry 2 — a tap" not in open(p.logpath).read() and time.monotonic() - t0 < 6:
+        time.sleep(0.1)
+    assert "restarting soloist (session not restored, retry 2 — a tap)" in open(p.logpath).read()
+    FAKE.logged_in = True
+    wait_state(base, "ok", timeout=15)
+    assert post(base, "/soloist/relogin", {})[1]["kicked"] is False   # nothing pending
+    p.terminate(); p.wait(5)
 finally:
     FAKE.logged_in = True
     os.environ.pop("VIBB_SOLOIST_RELOGIN_S", None)
-print("12. AM-111: needs-pair after a login restarts the child until the session is back; never-logged-in stays put OK")
+    os.environ.pop("VIBB_SOLOIST_RELOGIN_STARTING", None)
+    os.environ.pop("VIBB_NET_ROUTE", None)
+print("12. AM-111/131: needs-pair after a login restarts the child until the session is back; never-logged-in stays put OK")
 
 print("\nall soloist_sidecar checks passed")

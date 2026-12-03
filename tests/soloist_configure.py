@@ -176,4 +176,67 @@ assert '_engine_state() == "expired"' in src[i:i + 3000] and "_kick_soloist_upda
 assert 'id="btn-soloist-update"' in html and '"/soloist/update"' in js
 print("8. expired -> the updater is kicked now (tap / tick / PWA), once per cooldown OK")
 
+# 9. AM-131: a refused Spotify pick owns the play button — play says why
+#    again (never an older item), retries the pick once the engine is back;
+#    "starting" is no refusal and kicks the sidecar's session retry
+book = "storytel:book:435676"
+orch.target, orch.source, orch.refused = book, "mpv", None
+ENGINE["st"] = {"spotify_state": "needs-pair"}
+SPAWNS.clear()
+r = orch.play(target)
+assert r["error"] == "spotify-needs-pair" and orch.refused == target and orch.target == book
+r = orch.command("playpause")
+assert r.get("error") == "spotify-needs-pair" and r.get("target") == target, r
+assert SPAWNS == [], "play after a refused pick must not resume the older book"
+ENGINE["st"] = {"spotify_state": "ok", "username": "kid"}
+r = orch.command("playpause")
+assert r.get("routed") == "resume" and r.get("target") == target, r
+assert SPAWNS and SPAWNS[-1][0][0] == target, SPAWNS
+assert orch.refused is None and orch.target == target and orch.source == "spotify"
+# a successful play clears it too
+orch.refused = target
+ENGINE["st"] = {"spotify_state": "ok", "username": "kid"}
+orch.play(book)
+assert orch.refused is None
+# "starting" (a logged-in box restoring its session) is not refused, and the
+# tap asks soloistd to retry now
+KICKS = []
+real_post = daemon._sidecar_post
+daemon._sidecar_post = lambda path, body=None, timeout=5: KICKS.append(path) or (200, {})
+ENGINE["st"] = {"spotify_state": "starting"}
+SPAWNS.clear()
+r = orch.play("https://open.spotify.com/playlist/y")
+assert not r.get("error") and SPAWNS and orch.refused is None, r
+import time as _t
+for _ in range(50):
+    if KICKS:
+        break
+    _t.sleep(0.02)
+assert KICKS == ["/soloist/relogin"], KICKS
+paths.GO_UNIT = "go-librespot"
+KICKS.clear()
+daemon._relogin_kick()
+_t.sleep(0.1)
+assert KICKS == [], "no sidecar under go-librespot"
+paths.GO_UNIT = "vibb-soloistd"
+daemon._sidecar_post = real_post
+assert "starting" not in daemon.ENGINE_NO_SESSION
+print("9. AM-131: a refused pick owns the play button; starting kicks the retry OK")
+
+# 10. a client reset is no journal traceback; a real error still is
+import io, contextlib
+qs = daemon._QuietServer.__new__(daemon._QuietServer)
+for exc, loud in ((ConnectionResetError(104, "reset"), False),
+                  (BrokenPipeError(32, "pipe"), False), (ValueError("bug"), True)):
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        try:
+            raise exc
+        except Exception:
+            qs.handle_error(None, ("192.168.1.56", 51752))
+    assert ("Traceback" in buf.getvalue()) is loud, (exc, buf.getvalue()[:200])
+src = open(daemon.__file__, encoding="utf-8").read()
+assert "_QuietServer((BIND, PORT), Handler)" in src and "_QuietServer((BIND, PORTAL_PORT)" in src
+print("10. a phone dropping its connection leaves no traceback OK")
+
 print("\nall soloist_configure checks passed")

@@ -230,6 +230,31 @@ def _sidecar_post(path, body=None, timeout=5):
             return e.code, {}
 
 
+class _QuietServer(ThreadingHTTPServer):
+    """A phone that drops its connection mid-request (the PWA tab closed,
+    Wi-Fi roam) is not a server error: socketserver printed a 20-line
+    traceback into the journal for every one (field 2026-12-03 20:18)."""
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def _relogin_kick():
+    """AM-131: ask soloistd to retry a pending session restore now (a tap
+    must not wait out the retry ladder). Best-effort, off the tap's path."""
+    if paths.GO_UNIT != "vibb-soloistd":
+        return
+
+    def go():
+        try:
+            _sidecar_post("/soloist/relogin", timeout=2)
+        except (OSError, ValueError):
+            pass
+    threading.Thread(target=go, daemon=True).start()
+
+
 _UPDATE_KICK = {"at": 0.0}
 UPDATE_KICK_COOLDOWN_S = float(os.environ.get("VIBB_SOLOIST_UPDATE_KICK_S", "600"))
 
@@ -572,6 +597,12 @@ class Orchestrator:
         # play FAILED (self.target stays None then) — the next hand-off to a
         # speaker sends it instead of nothing. Any later play supersedes it.
         self.home_resume_failed = None
+        # AM-131: a Spotify pick the box REFUSED (engine not paired / no
+        # internet). The play button then retries THAT pick — or says why
+        # it still can't — and never resumes an older item instead (field
+        # 2026-12-03: a refused playlist, then play resumed a Storytel
+        # book). Any later play supersedes it.
+        self.refused = None
         self.source = None
         self.reverse = False
         self.resume = True  # library 'from start' entries set this False
@@ -1151,6 +1182,8 @@ class Orchestrator:
                                 "resumed": True}
                 except OSError:
                     pass  # session gone — fall through to respawn (bookmark)
+            if is_spotify(target) and engine_state == "starting":
+                _relogin_kick()   # AM-131: a tap = retry the session now
             if is_spotify(target) and engine_state in ENGINE_NO_SESSION:
                 # the engine itself says no session can come (no key, not
                 # paired, an expired build, a mis-bound stream): say so NOW
@@ -1158,6 +1191,7 @@ class Orchestrator:
                 log(f"play: spotify engine {engine_state} — can't start")
                 if engine_state == "expired":
                     _kick_soloist_update("play tap")
+                self.refused = target
                 return {"source": "spotify", "target": target,
                         "error": f"spotify-{engine_state}",
                         "spotify_state": engine_state}
@@ -1166,6 +1200,7 @@ class Orchestrator:
                 # player that waits 30s for a session that cannot come
                 # just looks like a dead box (field report)
                 log("play: no internet — spotify can't start")
+                self.refused = target
                 return {"source": "spotify", "target": target,
                         "error": "no-internet"}
             if target != self.target:
@@ -1182,6 +1217,7 @@ class Orchestrator:
             self.mpv_shuffle = False  # fresh queue plays in order
             self.target = target
             self.home_resume_failed = None  # AM-112: a real play supersedes it
+            self.refused = None             # AM-131: so does it here
             self.reverse = reverse
             self.resume = resume
             self.source = "spotify" if is_spotify(target) else "mpv"
@@ -1797,7 +1833,7 @@ class Orchestrator:
             remapped = True
         log(f"play [sonos] {target} (track {idx + 1}/{len(rows)})")
         with self.lock:
-            self.target, self.source = target, "sonos"
+            self.target, self.source, self.refused = target, "sonos", None
             self.sonos_kind = "spotify_sharelink"
             self.sonos_queue, self.sonos_idx = rows, idx
             self.sonos_ctx = uri
@@ -1885,7 +1921,7 @@ class Orchestrator:
                                       playable[idx]["url"])
         log(f"play [sonos] {target} ({len(playable)} episodes)")
         with self.lock:
-            self.target, self.source = target, "sonos"
+            self.target, self.source, self.refused = target, "sonos", None
             # queue AND index in one write: the SOAP hand-off below takes
             # seconds, and the index of the PREVIOUS list (track 30 of a
             # playlist) outlived its queue (19 episodes) for all of them —
@@ -2937,6 +2973,19 @@ class Orchestrator:
         # None): busy-not-dead — replaying there restarted a playing
         # album from 0:00 (the 15:44 disaster).
         trusted = st is not None or self.source != "spotify"
+        if action == "playpause" and self.refused and not self._mpv_alive():
+            # AM-131: the kid's last pick was refused — play means THAT
+            # pick: still refused -> say why again; the engine back -> play it
+            es = _engine_state()
+            if es in ENGINE_NO_SESSION:
+                log(f"playpause: the last pick was refused and spotify is "
+                    f"still {es} — not resuming an older item")
+                return {"routed": None, "error": f"spotify-{es}",
+                        "spotify_state": es, "target": self.refused}
+            log(f"playpause: retrying the refused pick {self.refused}")
+            self.target, self.refused = self.refused, None
+            self.source, self.reverse, self.resume = "spotify", False, True
+            self._persist()
         if (action == "playpause" or trusted) \
                 and self.target and not self._mpv_alive():
             if is_spotify(self.target) \
@@ -6092,7 +6141,7 @@ class PortalHandler(BaseHTTPRequestHandler):
 
 def _portal_server():
     try:
-        srv = ThreadingHTTPServer((BIND, PORTAL_PORT), PortalHandler)
+        srv = _QuietServer((BIND, PORTAL_PORT), PortalHandler)
     except OSError as e:
         log(f"portal on :{PORTAL_PORT} not started ({e}) — captive portal off")
         return
@@ -6462,7 +6511,7 @@ def main():
     except OSError as e:
         log(f"WARNING: no API token ({e!r}) — privileged endpoints will "
             "refuse every request until this is fixed")
-    server = ThreadingHTTPServer((BIND, PORT), Handler)
+    server = _QuietServer((BIND, PORT), Handler)
     log(f"listening on {BIND}:{PORT} (PWA: http://vibb.local:{PORT})")
     server.serve_forever()
 

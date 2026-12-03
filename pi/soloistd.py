@@ -93,6 +93,28 @@ RESTORE_GRACE_S = float(os.environ.get("VIBB_SOLOIST_RESTORE_GRACE_S", "8"))
 RELOGIN_BACKOFF_S = tuple(float(x) for x in os.environ.get(
     "VIBB_SOLOIST_RELOGIN_S", "15,30,60,120,300").split(","))
 SESSION_SEEN_FILE = os.path.join(DATA_DIR, "vibb", "session-seen")
+# AM-131: during the first retries such a box reads "starting", not
+# needs-pair — field 2026-12-03: the child started 43 s before the Wi-Fi
+# had an address, the daemon fast-failed the kid's Spotify pick on
+# needs-pair, and the next play press resumed an old Storytel book. A box
+# that HAS been logged in is coming, not unpaired; the player waits for
+# it. After these retries it is honestly needs-pair again.
+RELOGIN_STARTING_TRIES = int(os.environ.get("VIBB_SOLOIST_RELOGIN_STARTING", "3"))
+# ... and a retry does not sit out its ladder step once the network is
+# there: no default route when the wait began, one now -> retry at once
+# (boot: route at 19:52:31, the old ladder retried at 19:52:43 and then
+# only after another 30 s). A tap (POST /soloist/relogin) retries at once.
+NET_ROUTE_FILE = os.environ.get("VIBB_NET_ROUTE", "/proc/net/route")
+
+
+def _has_default_route():
+    """True/False from the kernel's route table; None if unreadable."""
+    try:
+        with open(NET_ROUTE_FILE) as f:
+            rows = f.read().splitlines()[1:]
+    except OSError:
+        return None
+    return any(len(r.split()) > 2 and r.split()[1] == "00000000" for r in rows)
 LISTING_WAIT_S = 2.0   # for queue_changed after get_queue (Zero: 40 ms); below the daemon's 5 s
 QUERY_COMMANDS = {"get_auth_state", "get_state", "get_queue"}   # answered by an event, never acked
 RESTART_BACKOFF_S = tuple(float(x) for x in os.environ.get(
@@ -387,6 +409,8 @@ class Engine:
         self.pairing = False
         self.relogin_tries = 0                 # AM-111: restarts since the session was last seen
         self._relogin_gen = None               # the child a retry is already scheduled for
+        self._relogin_soft = False             # AM-131: that retry still reads "starting"
+        self._relogin_kick = threading.Event() # AM-131: retry NOW (a tap)
         self.bound = None                      # AM-16: None unknown, True/False
         self._binding = False                  # one authoritative check in flight
         self.stop = threading.Event()
@@ -798,6 +822,8 @@ class Engine:
                 or not os.path.exists(SESSION_SEEN_FILE):
             return
         self._relogin_gen = gen
+        self._relogin_soft = self.relogin_tries < RELOGIN_STARTING_TRIES
+        self._relogin_kick.clear()
         delay = RELOGIN_BACKOFF_S[min(self.relogin_tries, len(RELOGIN_BACKOFF_S) - 1)]
         self.relogin_tries += 1
         n = self.relogin_tries
@@ -805,14 +831,38 @@ class Engine:
             f"retry {n} in {delay:g}s")
 
         def run():
-            if self.stop.wait(delay):
-                return
+            route0 = _has_default_route()
+            end = time.monotonic() + delay
+            why = None
+            while True:
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                if self.stop.wait(min(1.0, left)):
+                    return
+                if self._relogin_kick.is_set():
+                    why = "a tap"
+                    break
+                if route0 is False and _has_default_route():
+                    why = "network up"
+                    break
             with self.mirror_lock:
-                still = (self.gen == gen and self.state == "needs-pair"
+                still = (self.gen == gen and self.state in ("needs-pair", "starting")
                          and not self.pairing and not self.auth["logged_in"])
             if still:
-                self._restart_for(f"session not restored, retry {n}")
+                self._restart_for(f"session not restored, retry {n}"
+                                  + (f" — {why}" if why else ""))
         threading.Thread(target=run, daemon=True).start()
+
+    def relogin_kick(self):
+        """AM-131: a Spotify tap while a session restore is pending retries
+        at once instead of waiting out the ladder step."""
+        with self.mirror_lock:
+            pending = (self._relogin_gen == self.gen and not self.auth["logged_in"]
+                       and not self.pairing)
+        if pending:
+            self._relogin_kick.set()
+        return pending
 
     def _derive_state(self):
         if self.state in ("expired", "needs-key", "bad-key"):
@@ -825,8 +875,10 @@ class Engine:
                 self.set_state("starting")     # the session is still being restored
                 self._derive_after_grace(self.gen)
             else:
-                self.set_state("needs-pair")
                 self._maybe_relogin()
+                soft = (self._relogin_soft and self._relogin_gen == self.gen
+                        and not self.pairing)
+                self.set_state("starting" if soft else "needs-pair")
         elif self.node is None or self.bound is False:
             self.set_state("audio-unbound")
         else:
@@ -1742,6 +1794,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/cache/abort":
             self._send(200, {"aborted": ENGINE.warm_abort_join("api")})
+            return
+        if path == "/soloist/relogin":
+            self._send(200, {"kicked": ENGINE.relogin_kick()})
             return
         try:
             with ENGINE.lock:
