@@ -588,6 +588,11 @@ class Orchestrator:
     sonos_opt_pos = None
     sonos_bm_hold = None
     _seek_at = -1e9
+    _sonos_start = None       # AM-147: the spotify start in flight
+    _sonos_start_gen = 0
+    _sonos_start_want = None
+    _sonos_start_working = False
+    _sonos_start_lock = threading.Lock()
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -663,6 +668,18 @@ class Orchestrator:
         # until the speaker lands near it — the twin of sonos_opt_tr
         self._sonos_seek_want = None  # coalesced mash target, like the
         self._sonos_seeking = False   # positional step above it
+        # AM-147: handing a spotify list to the speaker is ~6 s of SOAP.
+        # The fields are stamped with the list being started BEFORE it,
+        # so /status talks about the tapped tile at once; _sonos_start
+        # is that start while it is in flight (None otherwise). The
+        # generation decides whose result counts when presses overlap:
+        # only the newest start may commit or put the state back.
+        self._sonos_start = None
+        self._sonos_start_gen = 0
+        self._sonos_start_want = None      # the worker's next job
+        self._sonos_start_working = False
+        self._sonos_start_lock = threading.Lock()  # taken BEFORE
+        # self.lock, never under it
         self._crash_respawns = 0  # crashed-child heals this boot (max 2)
         threading.Thread(target=self._arbiter, daemon=True).start()
         threading.Thread(target=self._stall_watchdog, daemon=True).start()
@@ -1073,7 +1090,25 @@ class Orchestrator:
         #  - map/queue intact: a sharelink press with sonos_map_trusted
         #    False is the RE-SYNC and must not be swallowed; the url
         #    kind needs its queue mapping (sonos_idx) for the same reason
-        if (_renderer.is_sonos() and not boot and not fresh
+        on_sonos = _renderer.is_sonos() and not boot
+        if on_sonos:
+            # AM-147: who asked, the moment they asked. The start itself
+            # is journalled when the speaker has taken it, seconds later
+            # — a press that timed out on the screen left no trace at
+            # all (field 2026-12-04 07:35). And SINGLE FLIGHT: the same
+            # pick again while its start is still on the way to the
+            # speaker is answered at once, never a second transfer (the
+            # queue cleared and the list restarted under the first one).
+            fl = self._sonos_start
+            flying = fl is not None and fl["key"] == (target, episode)
+            log(f"play asked [sonos]: {target}"
+                + (f" (episode {episode})" if episode else "")
+                + (" — already starting, answered at once"
+                   if flying else ""))
+            if flying:
+                return {"source": "sonos", "target": target,
+                        "starting": True}
+        if (on_sonos and not fresh
                 and episode is None and target == self.target
                 and self.source == "sonos"):
             snap = self._sonos_fresh() or {}
@@ -1110,9 +1145,12 @@ class Orchestrator:
                         log(f"play (already on sonos) -> resume: {target}")
                         return {"source": "sonos", "target": target,
                                 "resumed": True}
-        if _renderer.is_sonos() and not boot:
+        if on_sonos:
             _radio.touch_busy()
-            return self.sonos_start_target(target, episode=episode)
+            # wait=False (AM-147): a spotify list answers this request
+            # at once and is handed over by the start worker
+            return self.sonos_start_target(target, episode=episode,
+                                           wait=False)
         # The backend probe/start (systemctl is-active, and up to 30s of
         # systemctl start against a parked unit) must never run under
         # ORCH.lock: every /status reader — the screen's 1/s poll —
@@ -1478,6 +1516,12 @@ class Orchestrator:
         renderer change (after a Stop the transport reads 0:00, and
         bookmarking that is the most damaging ordering bug available)."""
         snap = self.sonos_snap
+        if self._sonos_start is not None:
+            # AM-147: a start is in flight. The fields already name the
+            # list being handed over, the snapshot still measures what
+            # played before it — writing now would put the OLD track's
+            # second on the NEW list's bookmark.
+            return
         if (self.sonos_idx is None or not self.target
                 or not snap.get("ours")):
             return
@@ -1730,12 +1774,19 @@ class Orchestrator:
             f"{ep.get('title') or ep['url']}")
         return {"source": "sonos", "target": self.target, "index": idx}
 
-    def _sonos_start_spotify(self, target, rd, episode=None):
+    def _sonos_start_spotify(self, target, rd, episode=None, wait=True):
         """v2: vibb owns the LOGIC, the Sonos merely holds the queue.
         ONE ShareLink add of the whole context, then positional jumps.
         Queue/metadata come from go-librespot's cached context listing —
         the same source as the box's song picker, so the screen behaves
-        identically to local playback (owner requirement 2026-08-09)."""
+        identically to local playback (owner requirement 2026-08-09).
+
+        AM-147: the cheap checks below answer inline, so their errors
+        still come back to whoever asked. The hand-off itself (~6 s of
+        SOAP inside the sidecar) runs here when wait is True and in the
+        start worker when it is False — the /play request, which the
+        screen gives 5 s (field 2026-12-04: "play failed: timed out",
+        and the second press restarted the list)."""
         uri = _spotify.to_uri(target)
         # classify BEFORE any transfer: Liked Songs has no share link.
         # shows/episodes ARE supported — the architect's regex guess said
@@ -1771,10 +1822,6 @@ class Orchestrator:
             log(f"sonos: nothing to play for {uri} — listing ready={listing.get('ready')} "
                 f"length={listing.get('length')} rows={len(listing.get('tracks') or [])}")
             return {"error": "nothing-to-play"}
-        try:
-            go("/player/pause")  # quiesce the box's own session
-        except OSError:
-            pass
         idx, start_s = 0, 0.0
         bm = _spotify.read_bookmark(uri)
         want = episode or (bm or {}).get("uri")
@@ -1786,6 +1833,148 @@ class Orchestrator:
                 if not episode and bm:
                     start_s = float(bm.get("position") or 0) / 1000.0
                     # ms -> s happens HERE and nowhere else (unit seam)
+        job = {"key": (target, episode), "target": target, "uri": uri,
+               "rd": rd, "rows": rows, "idx": idx, "start_s": start_s,
+               "stale": bool(listing.get("stale")),
+               "at": time.monotonic()}
+        starting = {"source": "sonos", "target": target, "starting": True}
+        if not self._sonos_start_begin(job, wait):
+            return starting   # two requests raced: the first one has it
+        if wait:
+            return self._sonos_start_run(job)
+        return starting
+
+    _SONOS_START_FIELDS = (
+        "target", "source", "refused", "sonos_kind", "sonos_queue",
+        "sonos_idx", "sonos_ctx", "sonos_map_trusted", "sonos_pending",
+        "sonos_opt_tr")
+
+    def _sonos_start_begin(self, job, wait):
+        """Stamp the fields with the list being started, so /status
+        names the tapped tile from this moment (the commit used to come
+        at the END of the hand-off: six seconds of the previous card).
+        What was there before is kept in job["base"] for a start that
+        fails; a start superseding one still in flight inherits ITS base
+        — the last state that really played. False when the same pick is
+        already in flight and nobody waits for this one.
+
+        NOT persisted, and no snapshot seeded: LAST_FILE changes when the
+        speaker has taken the list, and the snapshot stays the poller's
+        measurement of what plays there now."""
+        with self._sonos_start_lock:
+            flight = self._sonos_start
+            if (flight is not None and not wait
+                    and flight["key"] == job["key"]):
+                return False
+            self._sonos_start_gen += 1
+            job["gen"] = self._sonos_start_gen
+            row = job["rows"][job["idx"]]
+            with self.lock:
+                job["base"] = (flight["base"] if flight is not None else {
+                    k: getattr(self, k, None)
+                    for k in self._SONOS_START_FIELDS})
+                self.target, self.source, self.refused = (
+                    job["target"], "sonos", None)
+                self.sonos_kind = "spotify_sharelink"
+                self.sonos_queue, self.sonos_idx = job["rows"], job["idx"]
+                self.sonos_ctx = job["uri"]
+                # the speaker's queue is not this list yet: a next/prev
+                # before the commit must not jump by position in it
+                self.sonos_map_trusted = False
+                # the row the kid is going to: the card paints it, and a
+                # play/pause press means "pause" (the settle rules)
+                self.sonos_pending = (row["id"], time.monotonic())
+                self.sonos_opt_tr = ("PLAYING", time.monotonic())
+                self._sonos_start = job
+            if not wait:
+                # one worker, the LATEST pick wins — sonos_step's shape.
+                # A pick still waiting behind a transfer in progress is
+                # replaced and never reaches the speaker.
+                self._sonos_start_want = job
+                if not self._sonos_start_working:
+                    self._sonos_start_working = True
+                    threading.Thread(target=self._sonos_start_worker,
+                                     daemon=True).start()
+        return True
+
+    def _sonos_start_worker(self):
+        while True:
+            with self._sonos_start_lock:
+                job, self._sonos_start_want = self._sonos_start_want, None
+                if job is None:
+                    self._sonos_start_working = False
+                    return
+            # MUST NOT die, like the step worker: an escape here leaves
+            # _sonos_start_working True and no later pick is ever handed
+            # to a speaker. _sonos_start_run has journalled the failure
+            # and put the state back before it re-raises.
+            try:
+                self._sonos_start_run(job)
+            except Exception:
+                pass
+
+    def _sonos_start_run(self, job):
+        """The hand-off of a stamped start, with its failure handling:
+        any refusal or raise puts the state back (when this start is
+        still the newest). Raises what the transfer raised — the
+        waiting callers map SidecarDown themselves."""
+        try:
+            r = self._sonos_start_transfer(job)
+        except Exception as e:
+            self._sonos_start_fail(job, f"{e.__class__.__name__}: {e}")
+            raise
+        if r.get("error"):
+            self._sonos_start_fail(job, r["error"])
+        return r
+
+    def _sonos_start_fail(self, job, why):
+        """A start that never reached the speaker (sidecar down, the
+        speaker said no): /status must not go on naming a session that
+        does not exist. Only the NEWEST start may put the state back —
+        a superseded one has no say over fields a later pick stamped."""
+        with self._sonos_start_lock:
+            if job["gen"] != self._sonos_start_gen:
+                return
+            self._sonos_start_gen += 1   # a straggling answer is dropped
+            with self.lock:
+                for k, v in job["base"].items():
+                    setattr(self, k, v)
+                self._sonos_start = None
+        log(f"sonos: start FAILED ({why}) — {job['target']} is not "
+            f"playing on {job['rd'].get('name') or job['rd'].get('uid')}; "
+            "state put back to what was there before")
+        _sonos_wake.set()
+
+    def _sonos_start_cancel(self):
+        """Something else takes over while a start is in flight (the
+        output is switched, a podcast is started): that start is void —
+        it does not reach the speaker if it has not yet, and it neither
+        commits nor puts anything back. The fields stay as stamped; the
+        caller writes its own over them."""
+        if self._sonos_start is None:
+            return
+        with self._sonos_start_lock:
+            if self._sonos_start is None:
+                return
+            self._sonos_start_gen += 1
+            self._sonos_start = None
+            self._sonos_start_want = None
+            # the fields and the speaker can disagree for a moment now:
+            # no timed bookmark out of that moment
+            self._sonos_bm_last = time.monotonic()
+            log("sonos: the start in flight is void — something newer "
+                "took over")
+
+    def _sonos_start_transfer(self, job):
+        target, rd, uri = job["target"], job["rd"], job["uri"]
+        rows, idx, start_s = job["rows"], job["idx"], job["start_s"]
+        gone = {"source": "sonos", "target": target, "superseded": True}
+        if job["gen"] != self._sonos_start_gen:
+            return gone   # a newer pick came first: nothing is sent
+        try:
+            go("/player/pause")  # quiesce the box's own session
+        except OSError:
+            pass
         code, resp = _renderer.post("/play", {
             "uid": rd["uid"], "kind": "spotify_sharelink", "uri": target,
             "track_index": idx, "track_uri": rows[idx]["id"],
@@ -1831,46 +2020,58 @@ class Orchestrator:
             if rows[idx]["id"] != want_id:
                 start_s = 0.0  # the sidecar did not find it either
             remapped = True
-        log(f"play [sonos] {target} (track {idx + 1}/{len(rows)})")
-        with self.lock:
-            self.target, self.source, self.refused = target, "sonos", None
-            self.sonos_kind = "spotify_sharelink"
-            self.sonos_queue, self.sonos_idx = rows, idx
-            self.sonos_ctx = uri
-            qlen = resp.get("queue_len")
-            # a listing remembered from a past start (AM-74) may be reordered
-            # since: never trust positional jumps on it — the drift resync heals
-            self.sonos_map_trusted = remapped or ((
-                qlen is None or qlen == len(rows))
-                and not listing.get("stale"))
-            if not self.sonos_map_trusted:
-                log(f"sonos: queue drift ({qlen} on speaker vs "
-                    f"{len(rows)} listed"
-                    + (", listing stale" if listing.get("stale") else "")
-                    + ") — positional jumps disabled")
-            self.sonos_bm_hold = None
-            self.sonos_pending = (rows[idx]["id"], time.monotonic())
-            self.sonos_opt_tr = ("PLAYING", time.monotonic())
-            self.sonos_snap = {
-                "armed": True, "uid": rd["uid"],
-                "kind": self.sonos_kind, "transport": "PLAYING",
-                "rel_s": float(start_s),
-                "dur_s": rows[idx].get("dur_s"),
-                "ours": True, "reachable": True, "seq": -1,
-                "stale_s": 0.0,
-                "volume": (self.sonos_snap or {}).get("volume")}
-            self.sonos_snap_at = time.monotonic()
-            if start_s >= 5 and not resp.get("sought"):
-                # seek refused: playback runs from 0 — the poller must
-                # NOT overwrite the good bookmark until we pass it
-                self.sonos_bm_hold = (rows[idx]["id"], start_s,
-                                      time.monotonic())
-                log("sonos: seek refused — bookmark held")
-            self._persist()
+        with self._sonos_start_lock:
+            if job["gen"] != self._sonos_start_gen:
+                # the speaker took this list, but something newer (a
+                # pick whose own hand-off follows this one through the
+                # sidecar, an output switch) owns the fields by now
+                log(f"sonos: start of {target} superseded — its answer "
+                    "is dropped")
+                return gone
+            log(f"play [sonos] {target} (track {idx + 1}/{len(rows)})")
+            with self.lock:
+                self.target, self.source, self.refused = (
+                    target, "sonos", None)
+                self.sonos_kind = "spotify_sharelink"
+                self.sonos_queue, self.sonos_idx = rows, idx
+                self.sonos_ctx = uri
+                qlen = resp.get("queue_len")
+                # a listing remembered from a past start (AM-74) may be
+                # reordered since: never trust positional jumps on it —
+                # the drift resync heals
+                self.sonos_map_trusted = remapped or ((
+                    qlen is None or qlen == len(rows))
+                    and not job["stale"])
+                if not self.sonos_map_trusted:
+                    log(f"sonos: queue drift ({qlen} on speaker vs "
+                        f"{len(rows)} listed"
+                        + (", listing stale" if job["stale"] else "")
+                        + ") — positional jumps disabled")
+                self.sonos_bm_hold = None
+                self.sonos_pending = (rows[idx]["id"], time.monotonic())
+                self.sonos_opt_tr = ("PLAYING", time.monotonic())
+                self.sonos_snap = {
+                    "armed": True, "uid": rd["uid"],
+                    "kind": self.sonos_kind, "transport": "PLAYING",
+                    "rel_s": float(start_s),
+                    "dur_s": rows[idx].get("dur_s"),
+                    "ours": True, "reachable": True, "seq": -1,
+                    "stale_s": 0.0,
+                    "volume": (self.sonos_snap or {}).get("volume")}
+                self.sonos_snap_at = time.monotonic()
+                if start_s >= 5 and not resp.get("sought"):
+                    # seek refused: playback runs from 0 — the poller
+                    # must NOT overwrite the good bookmark until we
+                    # pass it
+                    self.sonos_bm_hold = (rows[idx]["id"], start_s,
+                                          time.monotonic())
+                    log("sonos: seek refused — bookmark held")
+                self._sonos_start = None   # landed: no longer in flight
+                self._persist()
         _sonos_wake.set()
         return {"source": "sonos", "target": target, "index": idx}
 
-    def sonos_start_target(self, target, episode=None):
+    def sonos_start_target(self, target, episode=None, wait=True):
         """Resolve a target to the sonos session: expand (remote urls
         preferred), rotate to the bookmark, push the episode. Spotify
         targets go as one sharelink — SONOS OWNS THAT QUEUE."""
@@ -1878,7 +2079,7 @@ class Orchestrator:
         if rd["renderer"] != "sonos":
             return {"error": "renderer is not sonos"}
         if is_spotify(target):
-            return self._sonos_start_spotify(target, rd, episode)
+            return self._sonos_start_spotify(target, rd, episode, wait)
         # We KNOW the renderer here — do not depend on a module global
         # that a DIFFERENT THREAD sets at startup. The poller flips
         # PREFER_REMOTE, so a play issued before that thread has run
@@ -1920,6 +2121,7 @@ class Orchestrator:
                 pos = _bm_episode_pos(st, playable[idx].get("id"),
                                       playable[idx]["url"])
         log(f"play [sonos] {target} ({len(playable)} episodes)")
+        self._sonos_start_cancel()   # AM-147: this pick is the newer one
         with self.lock:
             self.target, self.source, self.refused = target, "sonos", None
             # queue AND index in one write: the SOAP hand-off below takes
@@ -2013,6 +2215,10 @@ class Orchestrator:
             # Peisestue started (field 2026-08-09)
             self._sonos_refresh_live()
             self._sonos_bookmark_now()
+            # AM-147: a start still on its way to the OLD room must not
+            # arrive there after this stop. The tapped list stays in the
+            # fields and is what moves to the new room below.
+            self._sonos_start_cancel()
             try:
                 _renderer.post("/stop", {"if_uid": prev["uid"]})
             except _renderer.SidecarDown:
@@ -2050,6 +2256,10 @@ class Orchestrator:
         then the ordinary local play resumes from that bookmark."""
         self._sonos_refresh_live()
         self._sonos_bookmark_now()
+        # AM-147: a start in flight is void from here — it must neither
+        # reach the speaker after the stop below nor commit "sonos" over
+        # the box. The tapped list is what resumes at home.
+        self._sonos_start_cancel()
         resume_target = self.target if self.sonos_kind in (
             "url", "spotify_sharelink") else None
         try:
@@ -2509,10 +2719,17 @@ class Orchestrator:
                 now = time.monotonic()
                 opt = getattr(self, "sonos_opt_tr", None)
                 pend = getattr(self, "sonos_pending", None)
+                # AM-147: so is a start still on its way to the speaker —
+                # whatever the snapshot of the session before it says
+                # (nothing at all, after a stop). The pause queues behind
+                # the hand-off in the sidecar and lands right after it;
+                # the restart branch would be a second transfer.
+                starting = self._sonos_start is not None
                 settling = (getattr(self, "_sonos_stepping", False)
+                            or starting
                             or (pend is not None and now - pend[1] < 8)
                             or (opt is not None and now - opt[1] < 8))
-                if settling and snap.get("armed", True):
+                if settling and (starting or snap.get("armed", True)):
                     snap = dict(snap, ours=True,
                                 transport=(opt[0] if opt is not None
                                            and now - opt[1] < 8
@@ -3077,7 +3294,16 @@ class Orchestrator:
             out["renderer"] = "sonos"
             out["renderer_name"] = rd.get("name")
             snap = self._sonos_fresh()
-            if snap:
+            if self._sonos_start is not None:
+                # AM-147: the list is on its way to the speaker. The
+                # card is the tapped one (the row below), playing by
+                # INTENT like mpv's start grace — and with no position:
+                # the snapshot still measures what played before, and
+                # the screen's loading dots wait for a clock that moves.
+                out["playing"] = True
+                out["starting"] = True
+                snap = None
+            elif snap:
                 out["playing"] = (snap.get("transport") == "PLAYING"
                                   and bool(snap.get("reachable"))
                                   and bool(snap.get("ours")))
@@ -4834,6 +5060,9 @@ _SPOT_LAST_PLAYING = [False]
 _SPOT_PENDING_BM = [None]
 
 SONOS_POLL_S = float(os.environ.get("VIBB_SONOS_POLL", "5"))
+# AM-147: the longest a spotify start may stay "in flight". A pick can
+# wait behind one transfer (15 s sidecar timeout) and then run its own.
+SONOS_START_MAX_S = float(os.environ.get("VIBB_SONOS_START_MAX", "45"))
 
 
 def _sonos_poller():
@@ -5077,6 +5306,19 @@ def _sonos_poller():
                 if (landed or time.monotonic() - optp[1] > SONOS_SEEK_HOLD_S
                         or optp[2] != snap.get("uri")):
                     ORCH.sonos_opt_pos = None
+            fl = ORCH._sonos_start
+            if fl is not None:
+                # AM-147: a start in flight — the fields name the list
+                # being handed over while the speaker still reports what
+                # played before it. Observe, never act: no index
+                # adoption, no bookmark, no "not on our list". And a
+                # start nobody ever answered for (a worker that died
+                # some way nobody foresaw) is given up here, or /status
+                # would call the box playing for good.
+                if time.monotonic() - fl["at"] > SONOS_START_MAX_S:
+                    ORCH._sonos_start_fail(
+                        fl, f"no answer in {SONOS_START_MAX_S:g}s")
+                continue
             # Migration-follow (stage B2): the sidecar found OUR stream
             # on a promoted coordinator and hinted. MUST run before the
             # ours-gate below — the migration window IS a not-ours
