@@ -60,6 +60,7 @@ import ui  # noqa: E402
 
 app = object.__new__(ui.App)
 app.sonos = out
+app.settings = {"ui_lang": 1}   # the pins below read the English texts
 app.status = {}
 app.view = "sonos"
 rows = app.current_items()

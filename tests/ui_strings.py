@@ -246,4 +246,57 @@ assert paint(app._loading_overlay) == BLANK
 assert "self.load_until = time.monotonic() + LOADING_MAX_S" in src
 print("10. the loading dots: after a pick, until it sounds; small, wordless OK")
 
+# 11. AM-136: menus, hints and the full-screen messages follow the language.
+#     English is the key (the menus dispatch on their labels), so "en" is
+#     the text itself and a missing key shows in English.
+import re  # noqa: E402
+assert strings.tr("Shut down") == "Slå av" and strings.tr("Shut down", "en") == "Shut down"
+assert strings.tr("Not in the table") == "Not in the table"
+assert strings.tr("Connecting to {name} ...", "no", name="JBL") == "Kobler til JBL ..."
+assert strings.tr("Failed: {e}", "en", e="x") == "Failed: x"
+for en, no in strings.MENU.items():
+    assert no and set(re.findall(r"\{(\w+)\}", en)) == set(re.findall(r"\{(\w+)\}", no)), \
+        f"{en!r}: the holes differ"
+used = set(re.findall(r'self\.tr\(\s*"([^"\n]*)"\s*[,)]', src))
+lost = {u for u in used if "\\n" not in u and u not in strings.MENU}
+assert not lost, f"painted through tr() but not in MENU: {lost}"
+for name in strings.MENU_TITLES + strings.MENU_HINTS + tuple(r[0] for r in strings.MENU_ROWS):
+    assert name in strings.MENU or name == "Wi-Fi", name
+# titles end before the status icons (shuffle on: they reach x=149)
+for name in strings.MENU_TITLES:
+    if name == "Link phone":      # the QR screen has no status icons
+        continue
+    w = d.textlength(strings.tr(name), font=f_med)
+    assert 10 + w <= 149, f"title {name!r} runs under the status icons ({w:.0f}px)"
+for lang in strings.LANGS:
+    for name in strings.MENU_HINTS:
+        w = d.textlength(strings.tr(name, lang), font=f_small)
+        assert w <= ui.W - 20, f"hint {name!r}/{lang} is {w:.0f}px"
+    for label, val in strings.MENU_ROWS:
+        w = d.textlength(strings.tr(label, lang), font=f_med) \
+            + d.textlength(strings.tr(val, lang), font=f_med)
+        assert w <= ui.W - 28 - 8, f"row {label!r}/{lang} is {w:.0f}px"
+    for en in strings.MENU:
+        if en.endswith((".", "!", ")", "again", "later", "moment", "here")) or "\n" in en:
+            text = strings.tr(en, lang).replace("{name}", "Kjøkkenet").replace("{n}", "2") \
+                .replace("{ssid}", "vibb-setup").replace("{password}", "abcd-efgh").replace("{e}", "timed out")
+            lines = ui.wrap_text(d, text, f_med, ui.W - 16)
+            assert len(lines) <= 6, f"message {en!r}/{lang} needs {len(lines)} lines"
+            for ln in lines:
+                assert d.textlength(ln, font=f_med) <= ui.W - 8, f"{ln!r} runs off the panel"
+# the painted rows: translated; a speaker's or a playlist's NAME never is
+app = object.__new__(ui.App)
+app.settings = {}
+rows = app._tr_rows([("Shut down", ""), ("Wi-Fi", "on"), ("Storage", "●", True)], upto=2)
+assert rows == [("Slå av", ""), ("Wi-Fi", "på"), ("Storage", "●", True)], rows
+assert app._tr_rows(["▶ Play all", "Restart"], upto=1) == ["▶ Spill alt", "Restart"]
+app.settings = {"ui_lang": 1}
+assert app._tr_rows([("Shut down", "")]) == [("Shut down", "")]
+# the dispatch still reads the English labels
+sel = src[src.index("def select_setting"):src.index("def extras")]
+assert 'label in ("Shut down", "Restart")' in sel and 'label == "Wi-Fi"' in sel
+ren = src[src.index("    def render(self):"):src.index("    def render_link")]
+assert ren.count("self._tr_rows(") >= 7 and 'hint="' not in ren, "a list paints untranslated"
+print("11. menus, hints and messages in both languages; names untouched; all fit OK")
+
 print("\nUI STRINGS OK — one box, two languages.")

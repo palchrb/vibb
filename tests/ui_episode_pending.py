@@ -27,6 +27,7 @@ LIB = {"sections": [{"name": "S", "entries": [
 
 def app(expansions):
     a = ui.App.__new__(ui.App)
+    a.settings = {"ui_lang": 1}   # these pins read the English texts
     a.view = "now"
     a.sel = 0
     a.stack = []

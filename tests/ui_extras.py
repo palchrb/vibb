@@ -25,6 +25,7 @@ import ui  # noqa: E402
 
 def app():
     a = ui.App.__new__(ui.App)
+    a.settings = {"ui_lang": 1}   # these pins read the English texts
     a.view = "home"
     a.sel = 0
     a.stack = []

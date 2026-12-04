@@ -1517,6 +1517,11 @@ class App:
         self.bt_found = []
         self.settings = {"screen_timeout_s": 30, "idle_shutdown_min": 30,
                          "volume_cap": 100}
+        try:   # the splash speaks before vibbd answers: language from disk
+            from vibb import sysinfo as _si
+            self.settings["ui_lang"] = _si.load_settings().get("ui_lang", 0)
+        except Exception:  # noqa: BLE001 — a default language, never a crash
+            pass
         self.volume_flash = 0.0     # show volume overlay until this time
         self.volume_shown = None
         self.vol_mode_until = 0.0   # while set: a card is up and owns B/Y
@@ -2510,7 +2515,7 @@ class App:
             for e in sec.get("entries", []):
                 if e.get("target") != target:
                     continue
-                self.draw_message("Fetching episodes ...")
+                self.draw_message(self.tr("Fetching episodes ..."))
                 try:
                     # tracks=1: spotify playlists list their songs too
                     # (fork v0.1.1 metadata cache) — same picker as
@@ -2518,7 +2523,7 @@ class App:
                     # playlist card still just plays.
                     self.expanded = api_get(f"/expand?id={e['id']}&tracks=1")
                 except (OSError, ValueError):
-                    self.draw_message("Network error — try again")
+                    self.draw_message(self.tr("Network error — try again"))
                     time.sleep(1)
                     return
                 if not self.expanded.get("episodes"):
@@ -2536,8 +2541,9 @@ class App:
                     except (OSError, ValueError):
                         self.expanded = {}
                     if not self.expanded.get("episodes"):
-                        self.draw_message("Episodes are still loading —"
-                                          "\ntry again in a moment")
+                        self.draw_message(self.tr(
+                            "Episodes are still loading —\n"
+                            "try again in a moment"))
                         time.sleep(1.2)
                         return
                 self.section, self.entry = sec, e
@@ -2803,11 +2809,11 @@ class App:
         rows = self.current_items()
         label = rows[self.sel][0] if self.sel < len(rows) else ""
         if label == "Look again":
-            self.draw_message("Looking for speakers ...")
+            self.draw_message(self.tr("Looking for speakers ..."))
             try:
                 self.sonos = api_get("/sonos?rescan=1", timeout=25)
             except OSError as e:
-                self.draw_message(f"Failed: {e}")
+                self.draw_message(self.tr("Failed: {e}", e=e))
                 time.sleep(2)
             self.dirty = True
             return
@@ -2817,16 +2823,17 @@ class App:
             return
         label, uid, _names = choices[idx]
         if uid in self._sonos_offline():
-            self.draw_message(f"{label} is not answering\n(off or unplugged?)")
+            self.draw_message(self.tr("{name} is not answering\n"
+                                      "(off or unplugged?)", name=label))
             time.sleep(1.5)
             self.dirty = True
             return
-        self.draw_message(f"Sending sound to {label} ...")
+        self.draw_message(self.tr("Sending sound to {name} ...", name=label))
         try:
             r = api_post("/output", {"device": "sonos", "uid": uid,
                                      "name": label}, timeout=30)
         except OSError as e:
-            self.draw_message(f"Failed: {e}")
+            self.draw_message(self.tr("Failed: {e}", e=e))
             time.sleep(2)
             return
         # land on now-playing: the confirmation popup only paints there
@@ -2983,8 +2990,9 @@ class App:
                 # A = new token. Deliberately confirmed: it unlinks every
                 # phone in the house, and the button is one press away
                 # from a kid's hands.
-                self.draw_message("New token? Every linked phone must be\n"
-                                  "linked again.  (A confirms, B cancels)")
+                self.draw_message(self.tr(
+                    "New token? Every linked phone must be\n"
+                    "linked again.  (A confirms, B cancels)"))
                 if self.confirm():
                     from vibb import token as _tok
                     _tok.rotate()
@@ -2999,7 +3007,7 @@ class App:
                 self.push("entries")
             elif self.view == "entries":
                 self.entry = self.section["entries"][self.sel]
-                self.draw_message("Fetching episodes ...")
+                self.draw_message(self.tr("Fetching episodes ..."))
                 # /expand is instant for Spotify (no network) — resolve first,
                 # then guard: Spotify needs the net, so say so instantly
                 # instead of spawning a play that just fails in the background.
@@ -3035,7 +3043,7 @@ class App:
                     self.bt_connect(d["mac"], d["name"])
         except OSError as e:
             log(f"action failed: {e}")
-            self.draw_message("Network error — try again")
+            self.draw_message(self.tr("Network error — try again"))
             time.sleep(1)
 
     def select_setting(self):
@@ -3065,7 +3073,7 @@ class App:
                 self.display.set_brightness(nxt)  # live preview
         elif label == "Wi-Fi":
             enabled = (self.system.get("wifi") or {}).get("enabled")
-            self.draw_message("Please wait ...")
+            self.draw_message(self.tr("Please wait ..."))
             r = api_post("/system/wifi", {"enabled": not enabled})
             self.system.setdefault("wifi", {}).update(r)
         elif label == "Setup hotspot":
@@ -3075,25 +3083,26 @@ class App:
             # Joining the AP pops the phone's captive portal into the PWA.
             hs = bool((self.system.get("wifi") or {}).get("hotspot"))
             if hs:
-                self.draw_message("Stopping hotspot ...")
+                self.draw_message(self.tr("Stopping hotspot ..."))
                 api_post("/wifi/hotspot", {"enabled": False}, timeout=45)
                 time.sleep(1.2)
             else:
                 # start_hotspot scans FIRST (the radio can't scan in AP
                 # mode) — that is most of the wait
-                self.draw_message("Starting hotspot ...\n(scanning, ~30 s)")
+                self.draw_message(self.tr("Starting hotspot ...\n(scanning, ~30 s)"))
                 r = api_post("/wifi/hotspot", {"enabled": True}, timeout=90)
                 if r.get("ok"):
-                    self.draw_message(f"On your phone, join\n"
-                                      f"“{r.get('ssid')}”\n"
-                                      f"password: {r.get('password')}")
+                    self.draw_message(self.tr(
+                        "On your phone, join\n“{ssid}”\n"
+                        "password: {password}", ssid=r.get("ssid"),
+                        password=r.get("password")))
                     time.sleep(8)  # long enough to actually read it
                 else:
-                    self.draw_message("Hotspot failed — try again")
+                    self.draw_message(self.tr("Hotspot failed — try again"))
                     time.sleep(1.5)
             self.last_system = 0.0  # refresh the hotspot state row now
         elif label == "Bluetooth":
-            self.draw_message("Loading speakers ...")
+            self.draw_message(self.tr("Loading speakers ..."))
             self.bt = api_get("/bt")
             self.push("bt")
         elif label == "Storage":
@@ -3104,9 +3113,10 @@ class App:
         elif label in ("Shut down", "Restart"):
             restart = label == "Restart"
             action = "Restarting" if restart else "Shutting down"
-            self.draw_message(f"{action} ... (A confirms, B cancels)")
+            self.draw_message(self.tr(
+                f"{action} ... (A confirms, B cancels)"))
             if self.confirm():
-                self.draw_message(f"{action} ...")
+                self.draw_message(self.tr(f"{action} ..."))
                 api_post("/system/shutdown", {"restart": restart})
 
     def extras(self):
@@ -3160,14 +3170,16 @@ class App:
         if not items or self.sel >= len(items):
             return
         ex = items[self.sel]
-        self.draw_message(f"Start {ex['name']}?\nVibb stops while it "
-                          "runs.\n(A confirms, B cancels)")
+        self.draw_message(self.tr(
+            "Start {name}?\nVibb stops while it runs.\n"
+            "(A confirms, B cancels)", name=ex["name"]))
         if not self.confirm():
             self.dirty = True
             return
         log(f"extras: handing the box to {ex['path']}")
-        self.draw_message(f"Starting {ex['name']} ...\n"
-                          "(first run can take a minute)")
+        self.draw_message(self.tr(
+            "Starting {name} ...\n(first run can take a minute)",
+            name=ex["name"]))
         p = subprocess.Popen([
             "systemd-run", "--unit=vibb-extra", "--collect",
             "--property=Restart=no",
@@ -3178,8 +3190,8 @@ class App:
         except Exception:
             rc = 0
         if rc:
-            self.draw_message("Could not start — see journalctl "
-                              "-u vibb-extra")
+            self.draw_message(self.tr(
+                "Could not start — see journalctl -u vibb-extra"))
             time.sleep(4)
             self.dirty = True
             return
@@ -3203,24 +3215,24 @@ class App:
         label = rows[self.sel][0] if self.sel < len(rows) else ""
         n_actions = 3  # rows before the device list
         if label == "Pair nearest":  # the one-button flow
-            self.draw_message("Pairing the nearest speaker ... (up to 60 s)")
+            self.draw_message(self.tr("Pairing the nearest speaker ... (up to 60 s)"))
             try:
                 r = api_post("/bt/pair", {}, timeout=130)
                 self.bt = {k: r[k] for k in ("configured", "devices", "pairing")
                            if k in r} or api_get("/bt")
-                self.draw_message("Paired!" if r.get("ok")
-                                  else (r.get("output") or "Failed").splitlines()[-1])
+                self.draw_message(self.tr("Paired!") if r.get("ok") else (
+                    r.get("output") or self.tr("Failed")).splitlines()[-1])
             except OSError as e:
-                self.draw_message(f"Failed: {e}")
+                self.draw_message(self.tr("Failed: {e}", e=e))
             time.sleep(2)
         elif label == "Scan for new":
-            self.draw_message("Scanning ... (~25 s)")
+            self.draw_message(self.tr("Scanning ... (~25 s)"))
             try:
                 r = api_post("/bt/scan", {}, timeout=70)
                 self.bt_found = r.get("found", [])
                 self.push("btscan")
             except OSError as e:
-                self.draw_message(f"Failed: {e}")
+                self.draw_message(self.tr("Failed: {e}", e=e))
                 time.sleep(2)
         elif label == "Pair from car":
             # The INBOUND direction: a car stereo (or any device that
@@ -3229,33 +3241,35 @@ class App:
             # accept. Same firmware-crash quiesce as the outbound flow,
             # server-side.
             secs = 120
-            self.draw_message(f"Box is visible as a speaker for "
-                              f"{secs // 60} min.\nStart pairing from the "
-                              f"car's\nBluetooth menu.")
+            self.draw_message(self.tr(
+                "Box is visible as a speaker for {n} min.\n"
+                "Start pairing from the car's\nBluetooth menu.",
+                n=secs // 60))
             try:
                 r = api_post("/bt/visible", {"secs": secs},
                              timeout=secs + 160)
                 self.bt = api_get("/bt")
-                self.draw_message("Paired!" if r.get("ok")
-                                  else "No pairing came in — try again")
+                self.draw_message(self.tr(
+                    "Paired!" if r.get("ok")
+                    else "No pairing came in — try again"))
             except OSError as e:
-                self.draw_message(f"Failed: {e}")
+                self.draw_message(self.tr("Failed: {e}", e=e))
             time.sleep(2)
         else:
             d = self.bt["devices"][self.sel - n_actions]
             self.bt_connect(d["mac"], d["name"])
 
     def bt_connect(self, mac, name):
-        self.draw_message(f"Connecting to {name} ...")
+        self.draw_message(self.tr("Connecting to {name} ...", name=name))
         try:
             r = api_post("/bt/connect", {"mac": mac}, timeout=120)
             for k in ("configured", "devices", "pairing"):
                 if k in r:
                     self.bt[k] = r[k]
-            self.draw_message("Connected!" if r.get("ok")
-                              else (r.get("output") or "Failed").splitlines()[-1])
+            self.draw_message(self.tr("Connected!") if r.get("ok") else (
+                r.get("output") or self.tr("Failed")).splitlines()[-1])
         except OSError as e:
-            self.draw_message(f"Failed: {e}")
+            self.draw_message(self.tr("Failed: {e}", e=e))
         time.sleep(2)
         if self.view == "btscan":
             self.back()
@@ -3279,7 +3293,9 @@ class App:
         d = _draw(img)
         d.text((W // 2, H // 2 - 16), "Vibb", font=F_BIG, fill=HILITE,
                anchor="mm")
-        d.text((W // 2, H // 2 + 18), sub, font=F_SMALL, fill=DIM, anchor="mm")
+        d.text((W // 2, H // 2 + 18),
+               sub.replace("starting", self.tr("starting")),
+               font=F_SMALL, fill=DIM, anchor="mm")
         self.display.show(img)
 
     def draw_message(self, text):
@@ -3304,9 +3320,12 @@ class App:
         self.notice_anim = False  # a waiting notice sets it: its dots run
         if self.view == "home":
             art = self.section_art()  # uploaded category logo (PWA)
-            rolls = draw_list(d, "Vibb", self.current_items(), self.sel,
+            rows = self.current_items()
+            if not (self.library or {}).get("sections"):
+                rows = self._tr_rows(rows)      # the "(empty library)" row
+            rolls = draw_list(d, "Vibb", rows, self.sel,
                               self.system,
-                              hint="A: select   hold A+B: settings",
+                              hint=self.tr("A: select   hold A+B: settings"),
                               maxlen=17 if art else 24,
                               t0=self._marquee_t0("home", self.sel))
             if art:
@@ -3320,31 +3339,38 @@ class App:
                 img.paste(art, (W - art.width - 6, 26))
         elif self.view == "episodes":
             art = self.episode_art()
-            rolls = draw_list(d, self.expanded.get("name") or "Episoder",
-                              self.current_items(), self.sel, self.system,
-                              hint="✓ = downloaded (plays offline)",
+            rolls = draw_list(d, self.expanded.get("name")
+                              or self.tr("Episodes"),
+                              self._tr_rows(self.current_items(), upto=1),
+                              self.sel, self.system,
+                              hint=self.tr("✓ = downloaded (plays offline)"),
                               maxlen=17 if art else 24,
                               t0=self._marquee_t0("episodes", self.sel))
             if art:
                 img.paste(art, (W - art.width - 6, 26))
         elif self.view == "settings":
-            rolls = draw_list(d, "Settings", self.current_items(), self.sel,
-                              self.system, hint="A: change   B: back",
+            rolls = draw_list(d, self.tr("Settings"),
+                              self._tr_rows(self.current_items()), self.sel,
+                              self.system, hint=self.tr("A: change   B: back"),
                               t0=self._marquee_t0("settings", self.sel))
         elif self.view == "bt":
-            rolls = draw_list(d, "Bluetooth speaker", self.current_items(),
+            rolls = draw_list(d, self.tr("Bluetooth speaker"),
+                              self._tr_rows(self.current_items(), upto=3),
                               self.sel, self.system,
-                              hint="● connected   ✓ selected",
+                              hint=self.tr("● connected   ✓ selected"),
                               t0=self._marquee_t0("bt", self.sel))
         elif self.view == "btscan":
-            rolls = draw_list(d, "Nearby devices", self.current_items(),
+            rolls = draw_list(d, self.tr("Nearby devices"),
+                              self._tr_rows(self.current_items(),
+                                            upto=0 if self.bt_found else 1),
                               self.sel, self.system,
-                              hint="A: pair and connect   B: back",
+                              hint=self.tr("A: pair and connect   B: back"),
                               t0=self._marquee_t0("btscan", self.sel))
         elif self.view == "output":
-            rolls = draw_list(d, "Sound out of", self.current_items(),
+            rolls = draw_list(d, self.tr("Sound out of"),
+                              self._tr_rows(self.current_items()),
                               self.sel, self.system,
-                              hint="A: choose   B: back",
+                              hint=self.tr("A: choose   B: back"),
                               t0=self._marquee_t0("output", self.sel))
         elif self.view == "sonos":
             # stale = the fresh probe found NOBODY (cabin: home's
@@ -3353,21 +3379,25 @@ class App:
             # closes between opens — but the hint says the truth instead
             # of promising "play here". Rows are the LAST ROUND's finds
             # (AM-104): another house's rooms are gone once one closes.
-            rolls = draw_list(d, "Sonos", self.current_items(),
+            rolls = draw_list(d, "Sonos",
+                              self._tr_rows(self.current_items(), upto=1),
                               self.sel, self.system,
-                              hint=("No speakers answered here"
-                                    if self.sonos.get("stale")
-                                    else "No speakers found here"
-                                    if not self.sonos.get("players")
-                                    else "A: play here   B: back"),
+                              hint=self.tr("No speakers answered here"
+                                           if self.sonos.get("stale")
+                                           else "No speakers found here"
+                                           if not self.sonos.get("players")
+                                           else "A: play here   B: back"),
                               t0=self._marquee_t0("sonos", self.sel))
         elif self.view == "extras":
             # same list chrome as every other menu — the field bug that
             # forced this comment: the view existed (chord opened it, A
             # confirmed a launch) but had no render branch, so the
             # "menu" was a black screen (owner 2026-07-29)
-            rolls = draw_list(d, "Extras", self.current_items(), self.sel,
-                              self.system, hint="A: start   B: back",
+            rolls = draw_list(d, self.tr("Extras"),
+                              self._tr_rows(self.current_items(),
+                                            upto=0 if self.extras() else 1),
+                              self.sel, self.system,
+                              hint=self.tr("A: start   B: back"),
                               t0=self._marquee_t0("extras", self.sel))
         elif self.view == "storage":
             self.render_storage(d)
@@ -3412,9 +3442,10 @@ class App:
         except OSError:
             pass
         if not value:
-            d.text((10, 100), "No token on the box.", font=F_MED,
+            d.text((10, 100), self.tr("No token on the box."), font=F_MED,
                    fill=(0, 0, 0))
-            d.text((10, 124), "Restart vibbd to make one.", font=F_SMALL,
+            d.text((10, 124), self.tr("Restart vibbd to make one."),
+                   font=F_SMALL,
                    fill=(90, 90, 90))
             return
         host = _netmgmt.mdns_host()
@@ -3442,18 +3473,20 @@ class App:
             img.paste(qr_img, ((W - qr_img.width) // 2, 2))
             ty = min(qr_img.height + 6, H - 40)
         else:
-            d.text((10, 8), "Link phone", font=F_MED, fill=(0, 0, 0))
+            d.text((10, 8), self.tr("Link phone"), font=F_MED,
+                   fill=(0, 0, 0))
             ty = 60
         d.text((W // 2, ty), _tok.grouped(value), font=F_MED,
                fill=(0, 0, 0), anchor="ma")
         sub = f"{host}  ·  {ip}" if ip else host
         d.text((W // 2, ty + 19), sub, font=F_SMALL,
                fill=(110, 110, 110), anchor="ma")
-        d.text((W // 2, ty + 33), "A: new token   B: back", font=F_SMALL,
+        d.text((W // 2, ty + 33), self.tr("A: new token   B: back"),
+               font=F_SMALL,
                fill=(110, 110, 110), anchor="ma")
 
     def render_storage(self, d):
-        d.text((10, 4), "Storage", font=F_MED, fill=DIM)
+        d.text((10, 4), self.tr("Storage"), font=F_MED, fill=DIM)
         battery_corner(d, self.system)
         y = 40
         disk = self.system.get("disk") or {}
@@ -3471,7 +3504,7 @@ class App:
         if self.system.get("cpu_temp") is not None:
             rows.append(("CPU temp", f"{self.system['cpu_temp']}°C"))
         for label, val in rows:
-            d.text((12, y), label, font=F_MED, fill=DIM)
+            d.text((12, y), self.tr(label), font=F_MED, fill=DIM)
             d.text((W - 12, y), val, font=F_MED, fill=FG, anchor="ra")
             y += 26
 
@@ -3513,7 +3546,7 @@ class App:
             ty = 156
         else:
             ty = 70
-        title = st.get("title") or "(nothing playing)"
+        title = st.get("title") or self.tr("(nothing playing)")
         # width capped so the text never runs under the side markers
         # (they sit at the physical button heights, x < 22)
         rolls = False
@@ -3553,7 +3586,8 @@ class App:
             frac = max(0.0, min(1.0, pos / dur))
             d.rectangle([14, bar_y, 14 + frac * (W - 28), bar_y + 5], fill=HILITE)
         left = fmt_time(pos) if pos is not None else "--:--"
-        right = "live" if (pos is not None and dur is None) else fmt_time(dur)
+        right = self.tr("live") if (pos is not None and dur is None) \
+            else fmt_time(dur)
         d.text((14, bar_y + 10), left, font=F_SMALL, fill=DIM)
         d.text((W - 14, bar_y + 10), right, font=F_SMALL, fill=DIM, anchor="ra")
         # Button markers sit where the PHYSICAL buttons are — the same
@@ -3668,6 +3702,27 @@ class App:
         """The screen's text for key, in the box's language (ui_lang)."""
         return _strings.t(key, _strings.lang_of(getattr(self, "settings", None)))
 
+    def tr(self, text, **holes):
+        """A menu or message text in the box's language (AM-136). The
+        English text is the key, so the menus keep dispatching on it."""
+        return _strings.tr(
+            text, _strings.lang_of(getattr(self, "settings", None)), **holes)
+
+    def _tr_rows(self, rows, upto=None):
+        """List rows as painted: label and value translated. `upto` =
+        only the first N rows are ours (the rest are speaker / device /
+        content names, never translated)."""
+        out = []
+        for i, r in enumerate(rows):
+            if upto is not None and i >= upto:
+                out.append(r)
+            elif isinstance(r, tuple):
+                out.append((self.tr(r[0]), self.tr(r[1]) if r[1] else r[1])
+                           + tuple(r[2:]))
+            else:
+                out.append(self.tr(r))
+        return out
+
     def _output_overlay(self, d):
         """Hold-X output-switch confirmation — the notice box (AM-132).
         Transient: it self-clears when output_flash expires, exactly like
@@ -3676,11 +3731,11 @@ class App:
         if time.monotonic() >= self.output_flash:
             return
         if self.output_warning:
-            notice(d, "bad", "speaker", self.output_shown,
-                   getattr(self, "output_warn_text", None)
-                   or self.t("no_sound_card"))
+            warn = getattr(self, "output_warn_text", None)
+            notice(d, "bad", "speaker", self.tr(self.output_shown),
+                   self.tr(warn) if warn else self.t("no_sound_card"))
         else:
-            notice(d, "good", "sound", self.output_shown,
+            notice(d, "good", "sound", self.tr(self.output_shown),
                    self.t("output_switched"))
 
     def _bt_overlay(self, d):
@@ -3827,14 +3882,14 @@ class App:
         with 'can't play' — that IS an explicit 'get me the net'. Run the
         reconnect (blocking, with a message, like the pair flow), then
         play if it worked."""
-        self.draw_message("No internet —\nreconnecting Wi-Fi ...")
+        self.draw_message(self.tr("No internet —\nreconnecting Wi-Fi ..."))
         try:
             r = api_post("/wifi/reconnect", {"secs": 30}, timeout=45)
         except OSError:
             r = {}
         self.last_system = 0  # refresh wifi state
         if not r.get("ok"):
-            self.draw_message("Still no internet —\ntry again later")
+            self.draw_message(self.tr("Still no internet —\ntry again later"))
             time.sleep(1.5)
             self.dirty = True
 
@@ -4046,7 +4101,7 @@ class App:
         battery_corner(d, self.system)
         cats = self.carousel_cats()
         if not cats:
-            d.text((W // 2, H // 2), "Library is empty", font=F_MED,
+            d.text((W // 2, H // 2), self.tr("Library is empty"), font=F_MED,
                    fill=DIM, anchor="mm")
             return False
         self.cat_sel %= len(cats)
@@ -4073,14 +4128,15 @@ class App:
         if not ents:
             msg = ("Nothing here yet" if self._nav_mode() == 2
                    else "Library is empty")
-            d.text((W // 2, H // 2), msg, font=F_MED, fill=DIM, anchor="mm")
+            d.text((W // 2, H // 2), self.tr(msg), font=F_MED, fill=DIM,
+                   anchor="mm")
             return False
         self.car_sel %= len(ents)
         e = ents[self.car_sel]
         if "spotify" in e["target"] \
                 and (self.status or {}).get("spotify_offline"):
             # warn BEFORE the kid presses play on a tile that can't work
-            d.text((10, 4), "No internet", font=F_SMALL, fill=WARN)
+            d.text((10, 4), self.t("no_internet"), font=F_SMALL, fill=WARN)
         art = self.artwork_async(e.get("image"), 176, square=True)
         ax, ay = (W - 176) // 2, 24
         name, rolls = self._cover_tile(d, img, art, e["name"],
@@ -4271,7 +4327,7 @@ class App:
                 self.shuffle_refused = self.seek_refused = False
                 self.vol_mode_until = self.volume_flash = 0.0  # the card
                 #   would otherwise outlive the message that replaced it
-                self.draw_message(msg)
+                self.draw_message(self.tr(msg))
                 time.sleep(1.4)
                 self.dirty = True
             if self.play_offline:
