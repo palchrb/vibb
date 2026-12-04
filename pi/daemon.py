@@ -589,6 +589,7 @@ class Orchestrator:
     sonos_bm_hold = None
     _seek_at = -1e9
     _sonos_start = None       # AM-147: the spotify start in flight
+    _sonos_landed = None      # AM-152: (target, at, pending, opt_tr)
     _sonos_start_gen = 0
     _sonos_start_want = None
     _sonos_start_working = False
@@ -1113,6 +1114,24 @@ class Orchestrator:
                 and self.source == "sonos"):
             snap = self._sonos_fresh() or {}
             now = time.monotonic()
+            # AM-152: the tail of AM-147's single flight. The speaker
+            # took THIS list a moment ago and nothing has been asked of
+            # it since (the settle marks are still the start's own, or
+            # the poller has already confirmed them away): the press is
+            # a second tap on the same tile, not a new wish. Without
+            # this it fell into the settle rule below and transferred
+            # the whole list again — the hiccup AM-147 removed while the
+            # start was on its way came back the second it had landed.
+            ld = self._sonos_landed
+            if (ld is not None and ld[0] == target
+                    and now - ld[1] < SONOS_LANDED_S
+                    and (self.sonos_pending is None
+                         or self.sonos_pending is ld[2])
+                    and (self.sonos_opt_tr is None
+                         or self.sonos_opt_tr is ld[3])):
+                log(f"play (just started on sonos) -> no-op: {target}")
+                return {"source": "sonos", "target": target,
+                        "resumed": True}
             settling = ((self.sonos_pending is not None
                          and now - self.sonos_pending[1] < 8)
                         or (self.sonos_opt_tr is not None
@@ -2067,6 +2086,8 @@ class Orchestrator:
                                           time.monotonic())
                     log("sonos: seek refused — bookmark held")
                 self._sonos_start = None   # landed: no longer in flight
+                self._sonos_landed = (target, time.monotonic(),
+                                      self.sonos_pending, self.sonos_opt_tr)
                 self._persist()
         _sonos_wake.set()
         return {"source": "sonos", "target": target, "index": idx}
@@ -2132,7 +2153,11 @@ class Orchestrator:
             self.sonos_queue, self.sonos_idx = playable, idx
             self.sonos_kind = "url"
             self._persist()
-        return self._sonos_play_entry(idx, start_s=pos)
+        r = self._sonos_play_entry(idx, start_s=pos)
+        if not r.get("error"):
+            self._sonos_landed = (target, time.monotonic(),
+                                  self.sonos_pending, self.sonos_opt_tr)
+        return r
 
     def sonos_step(self, delta):
         """next/prev for the url kind (our queue, with the wrap rules the
@@ -5073,6 +5098,10 @@ SONOS_POLL_S = float(os.environ.get("VIBB_SONOS_POLL", "5"))
 # AM-147: the longest a spotify start may stay "in flight". A pick can
 # wait behind one transfer (15 s sidecar timeout) and then run its own.
 SONOS_START_MAX_S = float(os.environ.get("VIBB_SONOS_START_MAX", "45"))
+# AM-152: how long after a start has landed the same pick again is "the
+# same tap twice". The settle window's own 8 s: after it the snapshot is
+# the speaker's word again and the ordinary same-tile rule takes over.
+SONOS_LANDED_S = float(os.environ.get("VIBB_SONOS_LANDED", "8"))
 
 
 def _sonos_poller():

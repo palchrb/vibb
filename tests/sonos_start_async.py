@@ -413,6 +413,21 @@ FAKE["fail"] = False
 print("h. a waiting start still returns the index — or the error, with "
       "the state put back OK")
 
+# i. AM-152: the same list again right after its start has landed is
+#    the same tap twice — the transfer is not repeated (the settle rule
+#    used to send it through a second time for 8 s after the landing)
+r = orch.sonos_start_target(PL_B)
+assert r.get("index") == 0 and landed(), r
+n = len(plays())
+r = orch.play(PL_B)
+assert r == {"source": "sonos", "target": PL_B, "resumed": True}, r
+ticks()
+assert len(plays()) == n and orch._sonos_start is None, \
+    f"a second tap on the list that just landed transferred again: {FAKE}"
+assert any("just started on sonos" in m for m in LOGS), LOGS
+print("i. the same list again right after it landed: no second "
+      "transfer OK")
+
 print("\nSONOS START ASYNC OK — the press is answered at once, /status "
       "follows it, one transfer per pick, and a failure leaves no "
       "phantom session.")

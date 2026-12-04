@@ -18,6 +18,10 @@ shortcuts, and is deliberately NARROW. What must hold:
 5. a STALE snapshot falls through — "already playing" may be old truth.
 6. fresh=True (play from the start) and an explicit episode pick always
    respawn — the same rule the local shortcuts enforce.
+8. AM-152: the same tile again right after its start has LANDED is the
+   same tap twice — no second transfer. A jump or a pause in between, a
+   different tile, "from the start", or the window running out all put
+   the press back under the rules above.
 """
 import json
 import os
@@ -96,6 +100,7 @@ def steady(transport="PLAYING"):
     """A settled live session of ours: fresh snap, no press in flight."""
     orch.sonos_pending = None
     orch.sonos_opt_tr = None
+    orch._sonos_landed = None    # long past the start (see case 8)
     orch.sonos_map_trusted = True
     orch.sonos_kind = "url"
     if orch.sonos_idx is None:
@@ -204,3 +209,63 @@ assert SPAWNED == [], "no sonos path may ever spawn a local player"
 print("\nSONOS SAME TILE OK — A on the playing tile commands nothing, "
       "paused resumes with one verb, and every unhealthy state still "
       "heals through the full transfer.")
+
+# 8. AM-152: the same tile again right after its start landed
+def plays():
+    return [p for p, _ in FAKE["log"] if p == "/play"]
+
+
+steady("PLAYING")
+orch.play(TARGET, fresh=True)            # a real start, through the code
+assert len(plays()) == 1 and orch._sonos_landed, FAKE["log"]
+assert orch.sonos_pending and orch.sonos_opt_tr, "the start's own marks"
+r = orch.play(TARGET)                    # ...and the same tile at once
+assert r == {"source": "sonos", "target": TARGET, "resumed": True}, r
+assert len(plays()) == 1, \
+    f"the second tap must not transfer the list again: {FAKE['log']}"
+# the poller confirming the start away changes nothing
+orch.sonos_pending = None
+orch.sonos_opt_tr = None
+orch.sonos_snap = dict(orch.sonos_snap, ours=False, transport="STOPPED")
+r = orch.play(TARGET)
+assert r.get("resumed") is True and len(plays()) == 1, \
+    "the speaker's blank beat right after a start is not a lost session"
+print("8. same tile right after its start landed -> no second transfer OK")
+
+# 8b. something asked of the speaker since -> the old rules again
+FAKE["log"].clear()
+orch.sonos_pending = ("a-jump", time.monotonic())
+orch.play(TARGET)
+assert plays(), "a jump after the start is a press in flight (case 4)"
+steady("PLAYING")
+orch.play(TARGET, fresh=True)
+FAKE["log"].clear()
+orch.sonos_opt_tr = ("PAUSED_PLAYBACK", time.monotonic())
+orch.play(TARGET)
+assert plays(), "a pause after the start: our own guess, falls through"
+print("8b. a jump or a pause after the start -> falls through OK")
+
+# 8c. from the start / an episode pick / another tile always transfer
+steady("PLAYING")
+orch.play(TARGET, fresh=True)
+FAKE["log"].clear()
+orch.play(TARGET, fresh=True)
+assert plays(), "'from the start' right after a start still restarts"
+FAKE["log"].clear()
+OTHER = "https://podkast.example/other.xml"
+orch.play(OTHER)
+assert plays() and orch.target == OTHER, "another tile is another start"
+FAKE["log"].clear()
+orch.play(TARGET)
+assert plays(), "back to the first tile: its start is not the last one"
+print("8c. fresh / another tile right after a start -> transfers OK")
+
+# 8d. the window runs out: the snapshot is the speaker's word again
+steady("PLAYING")
+orch.play(TARGET, fresh=True)
+ld = orch._sonos_landed
+orch._sonos_landed = (ld[0], ld[1] - daemon.SONOS_LANDED_S - 1) + ld[2:]
+FAKE["log"].clear()
+orch.play(TARGET)
+assert plays(), "past the window the settle rule decides, as before"
+print("8d. window over -> the settle rule decides again OK")
