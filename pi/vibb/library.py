@@ -642,6 +642,7 @@ def _warm_entries(items, aborted=None):
         if result == "done":
             log(f"warm {name}: done")
             _precache_done(uri)
+            _warm_cleared(uri)
             out[uri] = True
             # AM-97: the carousel's 'new' dot for Spotify lists — the same
             # state the podcast sync feeds; first sight is acknowledged
@@ -656,12 +657,78 @@ def _warm_entries(items, aborted=None):
         else:
             log(f"warm {name}: {result or 'no result'} — stays due")
             out[uri] = False
-            if aborted is not None and (aborted_by_us or (result or "").startswith("aborted")):
-                aborted.append((uri, name, target))
+            if aborted_by_us or (result or "").startswith("aborted"):
+                if aborted is not None:
+                    aborted.append((uri, name, target))
+            else:
+                _warm_strike(uri, name, result)       # AM-172
     return out
 
 
 _PENDING_SNAP = {}  # uri -> snapshot observed by the due-check
+
+# AM-172: a list that cannot be fetched is not asked for at every round. One
+# entry on the Zero was an audiobook the account has no access to: `no track`,
+# then `partial (0 warmed)`, "stays due" — and every round restarted the
+# Spotify engine twice and waited 15 s for it (taking a paused session with
+# it, AM-64), for something that can never come. The same failing result
+# WARM_STRIKES rounds in a row parks the list for WARM_PARK_S; then one try,
+# and another park if it fails again. A pass that ends "done" forgets it, a
+# pass playback aborted or the item budget cut short does not count, and
+# turning the entry's cache off and on in the phone app asks again at once.
+WARM_STRIKES = int(os.environ.get("VIBB_WARM_STRIKES", "3"))
+WARM_PARK_S = float(os.environ.get("VIBB_WARM_PARK_S", str(7 * 86400)))
+WARM_STRIKE_RESULTS = ("no track", "partial", "stalled")
+WARM_STRIKE_FILE = os.path.join(STATE_DIR, "warm-strikes.json")
+
+
+def _strikes():
+    try:
+        with open(WARM_STRIKE_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _strikes_save(d):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(WARM_STRIKE_FILE + ".tmp", "w") as f:
+            json.dump(d, f)
+        os.replace(WARM_STRIKE_FILE + ".tmp", WARM_STRIKE_FILE)
+    except OSError:
+        pass
+
+
+def _warm_strike(uri, name, result):
+    """A pass ended without the list (and not because of us). Returns the
+    count; says so once when the list gets parked."""
+    what = next((w for w in WARM_STRIKE_RESULTS if (result or "").startswith(w)), None)
+    if what is None:
+        return 0
+    d = _strikes()
+    rec = d.get(uri) if isinstance(d.get(uri), dict) else {}
+    n = (rec.get("n") or 0) + 1 if rec.get("what") == what else 1
+    d[uri] = {"n": n, "what": what, "at": time.time()}
+    _strikes_save(d)
+    if n >= WARM_STRIKES:
+        log(f"warm {name}: {what!r} {n} rounds in a row — parked, asked again "
+            f"in {WARM_PARK_S / 86400:.0f} days (not available to this account? "
+            "turning its cache off and on in the app asks at once)")
+    return n
+
+
+def _warm_cleared(uri):
+    d = _strikes()
+    if d.pop(uri, None) is not None:
+        _strikes_save(d)
+
+
+def _warm_parked(uri):
+    rec = _strikes().get(uri)
+    return (isinstance(rec, dict) and (rec.get("n") or 0) >= WARM_STRIKES
+            and 0 <= time.time() - (rec.get("at") or 0) < WARM_PARK_S)
 
 
 def _precache_state():
@@ -739,6 +806,10 @@ def _precache_prune(active_uris):
     kept = {u: s for u, s in state.items() if u in active_uris}
     if kept != state:
         _precache_save(kept)
+    d = _strikes()                                    # AM-172: and its strikes
+    left = {u: r for u, r in d.items() if u in active_uris}
+    if left != d:
+        _strikes_save(left)
 
 
 # --- 'new episode' badge state ----------------------------------------------
@@ -1009,7 +1080,7 @@ def _cache_sweeper():
             # n>0 keep newest N, n==-1 keep all, n==0 no offline copies
             if n != 0 and is_spotify(e["target"]):
                 uri = spotify.to_uri(e["target"])
-                if not uri or not _precache_due(uri):
+                if not uri or _warm_parked(uri) or not _precache_due(uri):
                     continue  # unchanged playlist / done album: free
                 # Spotify pre-cache (fork v0.0.3): POST /cache/download
                 # pulls the whole context into go-librespot's disk
