@@ -259,24 +259,27 @@ _UPDATE_KICK = {"at": 0.0}
 UPDATE_KICK_COOLDOWN_S = float(os.environ.get("VIBB_SOLOIST_UPDATE_KICK_S", "600"))
 
 
-def _kick_soloist_update(why):
+def _kick_soloist_update(why, asked=False):
     """An EXPIRED Soloist build must not wait for the next idle shutdown
     or the 6 h timer: the moment anyone notices — a tap on a Spotify card,
     the supervisor's tick after boot, the PWA's button — start the
     updater unit now, --no-block, at most once per cooldown. The unit's
     own gates (trusted clock, busy) still apply; the sidecar drops the
     latch and restarts the child when it is idle (it is: nothing plays).
-    Owner 2026-09-04: 'da burde man kunne kicke ny download'."""
+    Owner 2026-09-04: 'da burde man kunne kicke ny download'.
+    asked=True (AM-156) is a person's press: no cooldown (starting a
+    oneshot unit that already runs does nothing) and its own log line."""
     if paths.GO_UNIT != "vibb-soloistd":
         return False
     now = time.monotonic()
-    if now - _UPDATE_KICK["at"] < UPDATE_KICK_COOLDOWN_S:
+    if not asked and now - _UPDATE_KICK["at"] < UPDATE_KICK_COOLDOWN_S:
         return False
     _UPDATE_KICK["at"] = now
     try:
         subprocess.run(["systemctl", "start", "--no-block",
                         "vibb-soloist-update.service"], timeout=10)
-        log(f"soloist build expired ({why}) — update kicked")
+        log(f"soloist update asked for ({why}) — kicked" if asked
+            else f"soloist build expired ({why}) — update kicked")
         return True
     except (OSError, subprocess.TimeoutExpired) as e:
         log(f"soloist update kick failed: {e!r}")
@@ -567,6 +570,7 @@ from vibb.output import (  # noqa: E402
     local_volume as _cap_local_volume, reopen_go_output,
     _retarget_go_librespot)
 from vibb import sysinfo as _sysinfo  # noqa: E402 — cache-size invalidation
+from vibb import soloist_update as _soloist_update  # noqa: E402 — ask()
 from vibb.sysinfo import (  # noqa: E402
     load_settings, plugged_cached, shutdown, system_status,
     update_settings, _battery_runtime_tracker)
@@ -4545,12 +4549,22 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(500, {"error": "write-failed",
                                          "detail": e.__class__.__name__})
             elif self.path == "/soloist/update":
-                # the PWA's 'Update Spotify now' (token-gated); same kick,
-                # same cooldown — the unit reports through /soloist/health
+                # the PWA's 'Update Spotify now' (token-gated). AM-156: it
+                # is a WISH, not only the kick for an expired build — the
+                # updater fetches what the CDN has, whatever the installed
+                # build has left (its timer runs wait for 60 days), and
+                # keeps the wish until a run has carried it out
                 if paths.GO_UNIT != "vibb-soloistd":
                     self._send(409, {"error": "engine-not-soloist"})
                 else:
-                    self._send(202, {"kicked": _kick_soloist_update("pwa")})
+                    try:
+                        _soloist_update.ask()
+                    except OSError as e:
+                        self._send(500, {"error": "write-failed",
+                                         "detail": e.__class__.__name__})
+                        return
+                    self._send(202, {"kicked": _kick_soloist_update(
+                        "pwa", asked=True), "asked": True})
             elif self.path == "/soloist/pair":
                 # proxied to the sidecar (it owns the data dir): stop the
                 # child, run `soloist --pair`, start again. Token-gated here.

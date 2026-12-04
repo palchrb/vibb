@@ -204,6 +204,40 @@ HEALTH.update(days_left=80)
 assert U.update(URL, BIN, budget_s=30, force=True)["result"] == "updated", "--force ignores the threshold"
 print("7. download only near expiry (or expired/unknown/forced); the check stays free OK")
 
+# 7b. AM-156: the phone app's button. With 82 days left the timer run
+#     skips the download (field 2026-12-04: the button did nothing); a
+#     wish makes the next run fetch it — and is kept until it is done
+CDN["body"], CDN["etag"] = make_archive("9.0"), '"e9"'
+HEALTH.update(state="ok", days_left=82)
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "not-yet" and "8.0" in open(BIN).read(), r
+U.ask()
+assert U.asked()
+U._busy = lambda: "a2dp"            # the Bluetooth rule outranks the wish
+keep = (U.WAIT_BUSY_S, U.WAIT_POLL_S)
+U.WAIT_BUSY_S, U.WAIT_POLL_S = 0.2, 0.05
+CDN["hits"].clear()
+r = U.update(URL, BIN, budget_s=30)
+U.WAIT_BUSY_S, U.WAIT_POLL_S = keep
+assert r == {"result": "skipped", "why": "busy"} and not CDN["hits"], r
+assert U.asked(), "a run that could not go keeps the wish"
+U._busy = lambda: False
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "updated" and "9.0" in r["version"], r
+assert not U.asked(), "carried out: the wish is gone"
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "current", r
+# asked, but the CDN has nothing newer: the wish ends there too
+U.ask()
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "current" and not U.asked(), r
+# and without a wish the days-left rule is what it was
+CDN["body"], CDN["etag"] = make_archive("10.0"), '"e10"'
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "not-yet" and "9.0" in open(BIN).read(), r
+print("7b. a wish from the app downloads whatever is left; Bluetooth still "
+      "outranks it; kept until done OK")
+
 # 8. one updater at a time: a timer run while another holds the lock skips
 #    (two runs shared the download tmp and soloist.new — ETXTBSY on the
 #    first cutover, 2026-11-29); a forced run waits its turn instead

@@ -165,9 +165,24 @@ assert RUNS == [], "inside the cooldown: no second kick"
 daemon._UPDATE_KICK["at"] = 0.0
 code, r = call("/soloist/update")
 assert code == 202 and r["kicked"] is True and len(RUNS) == 1, (code, r, RUNS)
+# AM-156: the button is a WISH — it is written down for the updater (which
+# then fetches whatever the installed build has left), and a second press
+# is not swallowed by the cooldown the automatic kicks share
+from vibb import soloist_update as SU  # noqa: E402
+assert r.get("asked") is True and SU.asked(), "the press must be remembered"
+assert SU.ASK_FILE.startswith(TMP), SU.ASK_FILE
+code, r = call("/soloist/update")
+assert code == 202 and r["kicked"] is True and len(RUNS) == 2, \
+    f"a person's second press starts the unit again: {RUNS}"
+SU._ask_done()
+RUNS.clear()
+assert daemon._kick_soloist_update("tick") is False and RUNS == [], \
+    "the automatic kicks keep their cooldown"
 assert call("/soloist/update", tok=None)[0] == 401
+assert not SU.asked(), "an unauthorised press asks for nothing"
 paths.GO_UNIT = "go-librespot"
 assert call("/soloist/update")[0] == 409 and daemon._kick_soloist_update("x") is False
+assert not SU.asked(), "no wish under go-librespot"
 paths.GO_UNIT = "vibb-soloistd"
 src = open(daemon.__file__, encoding="utf-8").read()
 i = src.index("def _spotify_supervisor(")

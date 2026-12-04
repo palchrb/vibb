@@ -50,6 +50,10 @@ BIN = os.environ.get("VIBB_SOLOIST_BIN", "/usr/local/bin/soloist")
 STATE_FILE = os.environ.get("VIBB_SOLOIST_UPDATE_STATE",
                             os.path.join(STATE_DIR, "soloist-update.json"))
 SIDECAR = os.environ.get("VIBB_GO_API", "http://127.0.0.1:3688")
+# AM-156: the owner pressed 'Update Spotify now' in the phone app. The
+# wish stands until a run has carried it out (or found nothing newer).
+ASK_FILE = os.environ.get("VIBB_SOLOIST_UPDATE_ASK",
+                          os.path.join(STATE_DIR, "soloist-update.ask"))
 DAEMON_URL = os.environ.get("VIBB_DAEMON", "http://127.0.0.1:3678")
 BUDGET_S = float(os.environ.get("VIBB_SOLOIST_UPDATE_BUDGET_S", "120"))
 # Spotify rebuilds roughly daily; every build is functionally the same one
@@ -110,6 +114,31 @@ def state():
             return json.load(f)
     except (OSError, ValueError):
         return {}
+
+
+def ask():
+    """The phone app's button (AM-156): fetch the build on the CDN at the
+    next run, whatever the installed one has left. The days-left rule is
+    for the timer — Spotify rebuilds about daily, and 13 MB a day for
+    nothing is what it spares the box. A person asking is not nothing: a
+    new version may carry what they are waiting for, and the button did
+    nothing at all with 82 days left (field 2026-12-04). The Bluetooth
+    rule still stands for it: nothing is downloaded under a playing
+    headset, the wish just waits for the next run."""
+    os.makedirs(os.path.dirname(ASK_FILE), exist_ok=True)
+    with open(ASK_FILE, "w") as f:
+        f.write(str(int(time.time())))
+
+
+def asked():
+    return os.path.exists(ASK_FILE)
+
+
+def _ask_done():
+    try:
+        os.remove(ASK_FILE)
+    except OSError:
+        pass
 
 
 def _save(st):
@@ -374,11 +403,13 @@ def _update_locked(url, dest, budget_s, force, st):
         return {"result": "skipped", "why": "check-failed", "error": repr(e)}
     if new is None:
         log(f"current (etag {st.get('etag')})")
+        _ask_done()                      # asked for, and there is nothing newer
         _save({**st, "checked_at": time.time()})
         return {"result": "current", "etag": st.get("etag")}
     log(f"new build: etag {new['etag']} {new['length']} bytes crc32c={new['crc32c']}")
     if not force:
-        want, why = _needs_download(new, st, dest)
+        want, why = ((True, "asked for in the phone app") if asked()
+                     else _needs_download(new, st, dest))
         if not want:
             log(f"skipping the download: {why}")
             _save({**st, "checked_at": time.time(), "available": new})
@@ -401,6 +432,7 @@ def _update_locked(url, dest, budget_s, force, st):
     _save({"etag": new["etag"], "length": new["length"], "crc32c": new["crc32c"],
            "version": version, "at": time.time(), "checked_at": time.time()})
     log(f"installed {version}")
+    _ask_done()
     _notify_sidecar()
     return {"result": "updated", "etag": new["etag"], "version": version}
 
