@@ -4039,7 +4039,7 @@ class Handler(BaseHTTPRequestHandler):
                         f"cache(s): {', '.join(gone)}")
             except Exception as e:  # cleanup must never fail the save
                 log(f"cache prune failed: {e!r}")
-            _sync_wake.set()  # start caching new/changed entries right away
+            _library.wake_sync()  # start caching new/changed entries right away
             self._send(200, lib)
         elif self.path == "/settings":
             try:
@@ -4160,7 +4160,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 try:
                     n = len(_storytel.normalize_shelf(_storytel.bookshelf()))
-                    _sync_wake.set()   # start downloading what's curated
+                    _library.wake_sync()   # start downloading what's curated
                     self._send(200, {"configured": True, "series": n})
                 except RuntimeError:
                     _storytel.save_credentials(None, None)

@@ -247,6 +247,36 @@ SYNC_INTERVAL_S = int(os.environ.get("VIBB_SYNC_INTERVAL", 6 * 3600))
 # first sweep past the initial interaction window.
 SYNC_DELAY_S = int(os.environ.get("VIBB_SYNC_DELAY", 90))
 _sync_wake = threading.Event()
+# AM-139: every library save bumps this. The sweep's own pauses wait on —
+# and clear — _sync_wake, so a save that landed WHILE a round ran was
+# swallowed and the new entry waited for the next round, up to 6 h. The
+# round remembers the count it loaded the library at; a different count at
+# its end means "go again now".
+_SAVES = [0]
+# target -> cache setting as the previous round saw it: what is new or
+# changed since then is synced FIRST in the next round (AM-139)
+_SYNCED = {}
+
+
+def wake_sync():
+    """The library was saved: sweep soon (and do not lose this)."""
+    _SAVES[0] += 1
+    _sync_wake.set()
+
+
+def _fresh_first(entries):
+    """Reorder in place: entries added or re-configured since the last
+    round come first. Returns how many. Nothing is 'fresh' in the first
+    round after a start — the order is then the library's own."""
+    if not _SYNCED:
+        return 0
+    def fresh(e):
+        n = e.get("cache") or 0
+        return n != 0 and _SYNCED.get(e["target"]) != n
+    head = [e for e in entries if fresh(e)]
+    if head:
+        entries[:] = head + [e for e in entries if not fresh(e)]
+    return len(head)
 
 
 def _sync_args_for(target, n):
@@ -764,19 +794,28 @@ def _quiet_for(quiet_s, max_s):
 
 
 def _retry_interrupted(interrupted, warm_retry):
-    """AM-98: ONE more try, once the box has been quiet SYNC_RETRY_QUIET_S,
+    """AM-98: one more try, once the box has been quiet SYNC_RETRY_QUIET_S,
     for what playback interrupted in this round — a half-downloaded episode
     or an aborted warm pass used to wait for the next sweep, up to 6 h,
     even when the kid pressed pause two minutes later. Bounded by
-    SYNC_RETRY_MAX_S; a second interruption goes to the next sweep."""
+    SYNC_RETRY_MAX_S. Returns (interrupted, warm_retry) STILL owed — the
+    wait for the next round keeps trying them (AM-139)."""
     if not interrupted and not warm_retry:
-        return
+        return [], []
     if not _quiet_for(SYNC_RETRY_QUIET_S, SYNC_RETRY_MAX_S):
-        log("cache sweep: box stayed busy — what playback interrupted waits for the next sweep")
-        return
+        log("cache sweep: box stayed busy — what playback interrupted is "
+            "kept and tried again when it turns quiet")
+        return list(interrupted), list(warm_retry)
+    return _retry_run(interrupted, warm_retry)
+
+
+def _retry_run(interrupted, warm_retry):
+    """Run what is owed now. Returns what is owed still."""
     log(f"cache sweep: box quiet — retrying {len(interrupted)} sync(s) and "
         f"{len(warm_retry)} Spotify list(s) playback interrupted")
-    for argv, mod, e, badge in interrupted:
+    left, left_warm = [], []
+    for item in interrupted:
+        argv, mod, e, badge = item
         while _busy():
             _sync_wake.wait(SYNC_BUSY_RECHECK_S)
             _sync_wake.clear()
@@ -784,7 +823,8 @@ def _retry_interrupted(interrupted, warm_retry):
         try:
             _sync_one(argv, mod=mod)
         except SweepYield:
-            log(f"cache sweep yields to playback again ({e['name']} — next sweep)")
+            log(f"cache sweep yields to playback again ({e['name']} — kept)")
+            left.append(item)
         except (OSError, subprocess.TimeoutExpired) as exc:
             log(f"cache sweep failed for {e['name']}: {exc!r}")
         if badge:
@@ -798,7 +838,40 @@ def _retry_interrupted(interrupted, warm_retry):
         while _busy():
             _sync_wake.wait(SYNC_BUSY_RECHECK_S)
             _sync_wake.clear()
-        _warm_entries(warm_retry)
+        _warm_entries(warm_retry, aborted=left_warm)
+    return left, left_warm
+
+
+def _wait_next_round(left, left_warm, saves_at):
+    """Sleep until the next round is due: SYNC_INTERVAL_S, or a library
+    save. What playback interrupted is not parked for that long (AM-139):
+    each time the box has been quiet SYNC_RETRY_QUIET_S it is tried again,
+    until it is done — a kid who listens for an hour no longer costs the
+    new book six."""
+    end = time.monotonic() + SYNC_INTERVAL_S
+    quiet_since = None
+    while _SAVES[0] == saves_at:
+        rem = end - time.monotonic()
+        if rem <= 0:
+            return
+        if not left and not left_warm:
+            _sync_wake.wait(rem)
+            continue                      # a save changed _SAVES; else due
+        busy = _busy()
+        _sync_wake.wait(min(rem, SYNC_BUSY_RECHECK_S if busy
+                            else SYNC_RETRY_POLL_S))
+        if busy:
+            quiet_since = None
+            continue
+        quiet_since = quiet_since or time.monotonic()
+        if time.monotonic() - quiet_since < SYNC_RETRY_QUIET_S:
+            continue
+        _SWEEP["active"], _SWEEP["since"] = True, time.monotonic()
+        try:
+            left, left_warm = _retry_run(left, left_warm)
+        finally:
+            _SWEEP["active"] = False
+        quiet_since = None
 
 
 def _cache_sweeper():
@@ -823,6 +896,7 @@ def _cache_sweeper():
             sync_profile_sections()
         except Exception as exc:
             log(f"profile sync failed: {exc!r}")
+        saves_at = _SAVES[0]
         lib = load_library()
         try:
             # Spotify covers (oEmbed): fetch what's missing, drop orphans.
@@ -837,123 +911,134 @@ def _cache_sweeper():
             log(f"cover shrink failed: {exc!r}")
         warm_batch = []   # (uri, name) of every due Spotify list under soloist (AM-87)
         interrupted = []  # (argv, mod, entry, badge) playback cut short this round (AM-98)
-        for s in lib["sections"]:
-            for e in s["entries"]:
-                n = e.get("cache") or 0
-                # n>0 keep newest N, n==-1 keep all, n==0 no offline copies
-                if n != 0 and is_spotify(e["target"]):
-                    uri = spotify.to_uri(e["target"])
-                    if not uri or not _precache_due(uri):
-                        continue  # unchanged playlist / done album: free
-                    # Spotify pre-cache (fork v0.0.3): POST /cache/download
-                    # pulls the whole context into go-librespot's disk
-                    # cache without playing — every later skip is a cache
-                    # hit instead of a cold CDN load. Async + internally
-                    # rate-limited (concurrency/delay/jitter + circuit
-                    # breaker), skips already-cached tracks, so a repeat
-                    # request per sweep is cheap. Same discipline as the
-                    # podcast syncs: only fires when nothing is audible.
-                    if _soloist():
-                        # 4d: every due list into ONE pass after the walk
-                        # over the library (AM-87) — one restart pair
-                        warm_batch.append((uri, e["name"], e["target"]))
-                        continue
-                    while _busy():
-                        _sync_wake.wait(SYNC_BUSY_RECHECK_S)
-                        _sync_wake.clear()
-                    try:
-                        spotify.go("/cache/download", timeout=10,
-                                   body={"uri": uri})
-                        log(f"cache sweep: {e['name']} (spotify "
-                            "pre-cache queued)")
-                        _precache_done(uri)
-                    except OSError as exc:
-                        log(f"spotify pre-cache {e['name']}: {exc!r}")
-                    continue
-                if os.path.isdir(e["target"]):
-                    # Local collection: heal per-track art for files that
-                    # never went through the uploader (hand-copied) —
-                    # runs regardless of the cache setting (the files ARE
-                    # the cache). folder_art_pending is pure stats, so a
-                    # healed folder costs no subprocess; the .none
-                    # markers keep art-less files from re-probing forever
-                    # (QA 2026-08-13).
-                    if not content.folder_art_pending(e["target"]):
-                        continue
-                    while _busy():
-                        _sync_wake.wait(SYNC_BUSY_RECHECK_S)
-                        _sync_wake.clear()
-                    log(f"cache sweep: {e['name']} (art-heal)")
-                    worked = True
-                    try:
-                        worked = _sync_one(["art-heal", e["target"]])
-                    except SweepYield:
-                        log(f"cache sweep yields to playback ({e['name']} "
-                            "abandoned — retried once the box is quiet)")
-                        interrupted.append((["art-heal", e["target"]], None, e, False))
-                    except (OSError, subprocess.TimeoutExpired) as exc:
-                        log(f"cache sweep failed for {e['name']}: {exc!r}")
-                    _breathe(worked)
-                    continue
-                if n != 0 and storytel.is_storytel(e["target"]):
-                    # storytel downloads run storytel.py, not content.py:
-                    # bearer auth, a 302 to a signed url, one big file per
-                    # book. Otherwise IDENTICAL to the path below — the
-                    # busy-yield, SweepYield and new-badge all apply.
-                    while _busy():
-                        _sync_wake.wait(SYNC_BUSY_RECHECK_S)
-                        _sync_wake.clear()
-                    log(f"cache sweep: {e['name']} (storytel {n})")
-                    worked, t0 = True, time.monotonic()
-                    try:
-                        worked = _sync_one(["sync", e["target"], str(n)],
-                                           mod=storytel.__file__)
-                        _log_outcome(e["name"], worked, t0)
-                    except SweepYield:
-                        log(f"cache sweep yields to playback ({e['name']} "
-                            "abandoned — retried once the box is quiet)")
-                        interrupted.append((["sync", e["target"], str(n)], storytel.__file__, e, True))
-                    except (OSError, subprocess.TimeoutExpired) as exc:
-                        log(f"cache sweep failed for {e['name']}: {exc!r}")
-                    try:
-                        _mark_new_seen(e["target"],
-                                       content.newest_episode_id(e["target"]))
-                    except Exception:
-                        pass
-                    _breathe(worked)
-                    continue
-                args = _sync_args_for(e["target"], n) if n != 0 else None
-                if not args:
-                    continue
-                while _busy():  # re-checked before EVERY entry
+        warm_retry = []
+        entries = [e for s in lib["sections"] for e in s["entries"]]
+        n_fresh = _fresh_first(entries)
+        if n_fresh:
+            log(f"cache sweep: {n_fresh} new or changed entr"
+                f"{'y' if n_fresh == 1 else 'ies'} first")
+        for i, e in enumerate(entries):
+            if n_fresh and i == n_fresh and warm_batch:
+                # the new Spotify lists now, not after the whole library
+                while _busy():
                     _sync_wake.wait(SYNC_BUSY_RECHECK_S)
                     _sync_wake.clear()
-                log(f"cache sweep: {e['name']} ({' '.join(args)})")
+                _warm_entries(warm_batch, aborted=warm_retry)
+                warm_batch = []
+            n = e.get("cache") or 0
+            # n>0 keep newest N, n==-1 keep all, n==0 no offline copies
+            if n != 0 and is_spotify(e["target"]):
+                uri = spotify.to_uri(e["target"])
+                if not uri or not _precache_due(uri):
+                    continue  # unchanged playlist / done album: free
+                # Spotify pre-cache (fork v0.0.3): POST /cache/download
+                # pulls the whole context into go-librespot's disk
+                # cache without playing — every later skip is a cache
+                # hit instead of a cold CDN load. Async + internally
+                # rate-limited (concurrency/delay/jitter + circuit
+                # breaker), skips already-cached tracks, so a repeat
+                # request per sweep is cheap. Same discipline as the
+                # podcast syncs: only fires when nothing is audible.
+                if _soloist():
+                    # 4d: every due list into ONE pass after the walk
+                    # over the library (AM-87) — one restart pair
+                    warm_batch.append((uri, e["name"], e["target"]))
+                    continue
+                while _busy():
+                    _sync_wake.wait(SYNC_BUSY_RECHECK_S)
+                    _sync_wake.clear()
+                try:
+                    spotify.go("/cache/download", timeout=10,
+                               body={"uri": uri})
+                    log(f"cache sweep: {e['name']} (spotify "
+                        "pre-cache queued)")
+                    _precache_done(uri)
+                except OSError as exc:
+                    log(f"spotify pre-cache {e['name']}: {exc!r}")
+                continue
+            if os.path.isdir(e["target"]):
+                # Local collection: heal per-track art for files that
+                # never went through the uploader (hand-copied) —
+                # runs regardless of the cache setting (the files ARE
+                # the cache). folder_art_pending is pure stats, so a
+                # healed folder costs no subprocess; the .none
+                # markers keep art-less files from re-probing forever
+                # (QA 2026-08-13).
+                if not content.folder_art_pending(e["target"]):
+                    continue
+                while _busy():
+                    _sync_wake.wait(SYNC_BUSY_RECHECK_S)
+                    _sync_wake.clear()
+                log(f"cache sweep: {e['name']} (art-heal)")
+                worked = True
+                try:
+                    worked = _sync_one(["art-heal", e["target"]])
+                except SweepYield:
+                    log(f"cache sweep yields to playback ({e['name']} "
+                        "abandoned — retried once the box is quiet)")
+                    interrupted.append((["art-heal", e["target"]], None, e, False))
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    log(f"cache sweep failed for {e['name']}: {exc!r}")
+                _breathe(worked)
+                continue
+            if n != 0 and storytel.is_storytel(e["target"]):
+                # storytel downloads run storytel.py, not content.py:
+                # bearer auth, a 302 to a signed url, one big file per
+                # book. Otherwise IDENTICAL to the path below — the
+                # busy-yield, SweepYield and new-badge all apply.
+                while _busy():
+                    _sync_wake.wait(SYNC_BUSY_RECHECK_S)
+                    _sync_wake.clear()
+                log(f"cache sweep: {e['name']} (storytel {n})")
                 worked, t0 = True, time.monotonic()
                 try:
-                    worked = _sync_one(args)
+                    worked = _sync_one(["sync", e["target"], str(n)],
+                                       mod=storytel.__file__)
                     _log_outcome(e["name"], worked, t0)
                 except SweepYield:
                     log(f"cache sweep yields to playback ({e['name']} "
                         "abandoned — retried once the box is quiet)")
-                    interrupted.append((args, None, e, True))
+                    interrupted.append((["sync", e["target"], str(n)], storytel.__file__, e, True))
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     log(f"cache sweep failed for {e['name']}: {exc!r}")
-                # the sync wrote the fresh listing (feed.json / catalog);
-                # note its newest episode so a genuinely new one badges
                 try:
                     _mark_new_seen(e["target"],
                                    content.newest_episode_id(e["target"]))
                 except Exception:
                     pass
-                _breathe(worked)  # between entries, after a download only
-        warm_retry = []
+                _breathe(worked)
+                continue
+            args = _sync_args_for(e["target"], n) if n != 0 else None
+            if not args:
+                continue
+            while _busy():  # re-checked before EVERY entry
+                _sync_wake.wait(SYNC_BUSY_RECHECK_S)
+                _sync_wake.clear()
+            log(f"cache sweep: {e['name']} ({' '.join(args)})")
+            worked, t0 = True, time.monotonic()
+            try:
+                worked = _sync_one(args)
+                _log_outcome(e["name"], worked, t0)
+            except SweepYield:
+                log(f"cache sweep yields to playback ({e['name']} "
+                    "abandoned — retried once the box is quiet)")
+                interrupted.append((args, None, e, True))
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                log(f"cache sweep failed for {e['name']}: {exc!r}")
+            # the sync wrote the fresh listing (feed.json / catalog);
+            # note its newest episode so a genuinely new one badges
+            try:
+                _mark_new_seen(e["target"],
+                               content.newest_episode_id(e["target"]))
+            except Exception:
+                pass
+            _breathe(worked)  # between entries, after a download only
         if warm_batch:
             while _busy():
                 _sync_wake.wait(SYNC_BUSY_RECHECK_S)
                 _sync_wake.clear()
             _warm_entries(warm_batch, aborted=warm_retry)
-        _retry_interrupted(interrupted, warm_retry)
+        left, left_warm = _retry_interrupted(interrupted, warm_retry)
         _stamp_sweep()
         _SWEEP["active"] = False
         try:
@@ -964,7 +1049,9 @@ def _cache_sweeper():
                         for e in s["entries"]})
         except Exception:
             pass
-        _sync_wake.wait(SYNC_INTERVAL_S)  # a library save wakes us early
+        _SYNCED.clear()
+        _SYNCED.update({e["target"]: (e.get("cache") or 0) for e in entries})
+        _wait_next_round(left, left_warm, saves_at)  # a library save ends it
         _sync_wake.clear()
         # Coalesce edit bursts: EVERY save wakes us, and a parent
         # toggling eight settings in the PWA fired eight full sweep

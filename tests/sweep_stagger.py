@@ -46,7 +46,7 @@ assert time.monotonic() - t0 >= 0.9, "a download still breathes SYNC_STAGGER_S"
 print("3. breathe only after a download OK")
 
 src = open(os.path.join(REPO, "pi", "vibb", "library.py")).read()
-body = src[src.index("def _cache_sweeper"):src.index("warm_retry = []")]
+body = src[src.index("def _cache_sweeper"):src.index("left, left_warm = _retry_interrupted")]
 assert body.count("_breathe(worked)") == 3, body.count("_breathe(worked)")
 assert "_sync_wake.wait(SYNC_STAGGER_S)" not in body, \
     "no unconditional stagger left in the entry loop"
