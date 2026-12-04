@@ -133,7 +133,7 @@ js = open(os.path.join(REPO, "pi/web/app.js"), encoding="utf-8").read()
 for sel in ('id="spotify-state"', 'id="soloist-key-form"', 'id="soloist-key"', 'id="btn-soloist-key-forget"'):
     assert sel in html, sel
 assert '"/soloist/configure"' in js and "renderSpotifyState(st.spotify_state)" in js
-assert 'confirm("Save this key in your password manager now' in js, "the local confirm before the key leaves the phone"
+assert 'confirm(T("Save this key in your password manager now:") + "\\n\\n  " + key' in js, "the local confirm before the key leaves the phone"
 for state in daemon.ENGINE_NO_SESSION:
     assert f'"{state}":' in js, f"the PWA names the {state} state"
 print("6. PWA form, state line, local confirm, every state named OK")

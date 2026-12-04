@@ -4,80 +4,80 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0c0c14">
-<title>Vibb — Backup</title>
+<title data-i18n>Vibb — Backup</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>Backup</h1>
+  <h1 data-i18n>Backup</h1>
   <a href="index.html" class="back-link">← Vibb</a>
 </header>
 
 <main class="page">
 
-<p class="dim small">
+<p class="dim small" data-i18n>
   Backs up the library, settings, RFID cards, the Storytel and Spotify
   logins, and every child's place in every book. Downloaded audio is left
   out — it can be fetched again.
 </p>
 
 <section class="card">
-  <h2>Status</h2>
-  <p id="bk-status" class="dim">Checking…</p>
+  <h2 data-i18n>Status</h2>
+  <p id="bk-status" class="dim" data-i18n>Checking…</p>
 </section>
 
 <section class="card">
-  <h2>Where backups go</h2>
-  <p class="dim small">
+  <h2 data-i18n>Where backups go</h2>
+  <p class="dim small" data-i18n-html>
     Backups are stored with <strong>restic</strong>, which encrypts them
     before they leave the box. restic reaches your storage through
     <strong>rclone</strong>, so any provider rclone supports works —
     S3, Backblaze B2, Nextcloud/WebDAV, Jottacloud, Drive, Dropbox, SFTP.
   </p>
-  <p class="dim small">
+  <p class="dim small" data-i18n-html>
     On your own computer run <code>rclone config</code> to create a remote
     (that step also handles providers that need a browser login), then paste
     the resulting block from <code>rclone.conf</code> below.
   </p>
   <form id="bk-remote-form">
-    <label for="bk-conf">rclone remote config</label>
+    <label for="bk-conf" data-i18n>rclone remote config</label>
     <textarea id="bk-conf" rows="7" spellcheck="false"
       placeholder="[myremote]&#10;type = s3&#10;provider = ...&#10;access_key_id = ...&#10;secret_access_key = ..."></textarea>
 
-    <label for="bk-path">Folder in that remote</label>
+    <label for="bk-path" data-i18n>Folder in that remote</label>
     <input id="bk-path" type="text" value="vibb-backup" spellcheck="false">
 
-    <label for="bk-pass">Repository password</label>
+    <label for="bk-pass" data-i18n>Repository password</label>
     <input id="bk-pass" type="password" autocomplete="new-password"
-           placeholder="encrypts the backup">
-    <p class="dim small">
+           placeholder="encrypts the backup" data-i18n-placeholder>
+    <p class="dim small" data-i18n-html>
       This password encrypts the repository. <strong>Write it down.</strong>
       Without it the backup cannot be read — not by us, not by anyone.
       It is stored on the box so backups can run unattended.
     </p>
-    <button type="submit" id="bk-save">Save and connect</button>
+    <button type="submit" id="bk-save" data-i18n>Save and connect</button>
   </form>
 </section>
 
 <section class="card">
-  <h2>Back up now</h2>
-  <p class="dim small">Backups also run on their own a few times a day.</p>
-  <button type="button" id="bk-now">Back up now</button>
+  <h2 data-i18n>Back up now</h2>
+  <p class="dim small" data-i18n>Backups also run on their own a few times a day.</p>
+  <button type="button" id="bk-now" data-i18n>Back up now</button>
   <p id="bk-now-msg" class="dim small"></p>
 </section>
 
 <section class="card danger">
-  <h2>Restore</h2>
-  <p class="dim small">
+  <h2 data-i18n>Restore</h2>
+  <p class="dim small" data-i18n-html>
     Replaces this box's library, settings, logins and bookmarks with a
     saved copy, then <strong>reboots</strong>. The box keeps its own QR
     code — restoring never brings back an old one — and a Bluetooth
     speaker has to be paired again.
   </p>
-  <label for="bk-snap">Backup to restore</label>
-  <button type="button" id="bk-list">Show backups</button>
-  <select id="bk-snap" hidden><option value="">Press “Show backups”</option></select>
-  <button type="button" id="bk-restore" class="danger">Restore and reboot</button>
+  <label for="bk-snap" data-i18n>Backup to restore</label>
+  <button type="button" id="bk-list" data-i18n>Show backups</button>
+  <select id="bk-snap" hidden><option value="" data-i18n>Press “Show backups”</option></select>
+  <button type="button" id="bk-restore" class="danger" data-i18n>Restore and reboot</button>
   <p id="bk-restore-msg" class="dim small"></p>
 </section>
 
@@ -85,6 +85,7 @@
 
 <div id="toast" hidden></div>
 
+<script src="i18n.js"></script>
 <script>
 /* Standalone page: the daily controls live in index.html, and a restore
    button does not belong next to the volume slider. Shares the box token
@@ -93,6 +94,15 @@ const $ = (s) => document.querySelector(s);
 const TOKEN_KEY = "vibb.token";
 let TOKEN = "";
 try { TOKEN = localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { TOKEN = ""; }
+
+/* Words: same layer as index.html (i18n.js, English is the key and the
+   fallback). The language is picked under Settings in the app. */
+const I18N = typeof VIBB_I18N !== "undefined" ? VIBB_I18N : null;
+function T(text, holes) {
+  if (I18N) return I18N.T(text, holes);
+  return holes ? text.replace(/\{(\w+)\}/g,
+    (m, k) => (k in holes ? String(holes[k]) : m)) : text;
+}
 
 function toast(msg, ms = 3000) {
   const t = $("#toast");
@@ -114,7 +124,7 @@ async function api(path, opts = {}) {
     let msg = r.statusText;
     try { msg = (await r.json()).error || msg; } catch (e) { /* not json */ }
     if (r.status === 401) {
-      throw new Error("This phone isn't linked to the box — open Vibb and link it first");
+      throw new Error(T("This phone isn't linked to the box — open Vibb and link it first"));
     }
     throw new Error(msg);
   }
@@ -126,20 +136,20 @@ async function loadStatus() {
   try {
     const s = await api("/backup/status");
     if (!s.configured) {
-      el.textContent = "No storage connected yet — set one up below.";
+      el.textContent = T("No storage connected yet — set one up below.");
       return;
     }
     /* "Connected" is not health. A box whose every run has failed for a
        month looks identical to a working one unless the last SUCCESS is
        shown, and that is the whole question this page exists to answer. */
-    const parts = [`Connected to ${s.repo}`];
+    const parts = [T("Connected to {repo}", { repo: s.repo })];
     if (s.last_ok) {
       const d = new Date(s.last_ok * 1000);
-      parts.push(`last backup ${d.toLocaleString()}`);
+      parts.push(T("last backup {when}", { when: d.toLocaleString() }));
     } else {
-      parts.push("no successful backup yet");
+      parts.push(T("no successful backup yet"));
     }
-    if (s.last_error) parts.push(`last attempt failed: ${s.last_error}`);
+    if (s.last_error) parts.push(T("last attempt failed: {e}", { e: s.last_error }));
     el.textContent = parts.join(" · ");
   } catch (e) {
     el.textContent = e.message;
@@ -165,7 +175,7 @@ async function loadSnapshots() {
   if (!snaps.length) {
     const o = document.createElement("option");
     o.value = "";
-    o.textContent = "No backups yet";
+    o.textContent = T("No backups yet");
     sel.append(o);
     return;
   }
@@ -189,16 +199,15 @@ $("#bk-remote-form").addEventListener("submit", async (ev) => {
      never fetched from the box, so no endpoint ever has to hand a stored
      secret back over the LAN. */
   const pass = $("#bk-pass").value;
-  if (!pass) { toast("Enter a repository password"); return; }
-  const repo = "rclone:<your remote>:" + ($("#bk-path").value.trim()
+  if (!pass) { toast(T("Enter a repository password")); return; }
+  const repo = "rclone:<" + T("your remote") + ">:" + ($("#bk-path").value.trim()
                                           || "vibb-backup");
   if (!confirm(
-      "Save this in your password manager now:\n\n"
-      + "  Repository password:  " + pass + "\n"
-      + "  Backup location:      " + repo + "\n\n"
-      + "Without this password the backup cannot be read — not by us, "
-      + "not by anyone. It is the one thing that is not in the backup "
-      + "itself.\n\nUse this password?")) return;
+      T("Save this in your password manager now:") + "\n\n"
+      + "  " + T("Repository password:") + "  " + pass + "\n"
+      + "  " + T("Backup location:") + "  " + repo + "\n\n"
+      + T("Without this password the backup cannot be read — not by us, not by anyone. It is the one thing that is not in the backup itself.")
+      + "\n\n" + T("Use this password?"))) return;
   btn.disabled = true;
   try {
     await api("/backup/configure", {
@@ -210,7 +219,7 @@ $("#bk-remote-form").addEventListener("submit", async (ev) => {
       },
     });
     $("#bk-pass").value = "";
-    toast("Storage connected");
+    toast(T("Storage connected"));
     loadStatus();
   } catch (e) {
     toast(e.message, 6000);
@@ -223,10 +232,10 @@ $("#bk-now").addEventListener("click", async () => {
   const btn = $("#bk-now");
   const msg = $("#bk-now-msg");
   btn.disabled = true;
-  msg.textContent = "Backing up…";
+  msg.textContent = T("Backing up…");
   try {
     const r = await api("/backup/now", { method: "POST" });
-    msg.textContent = `Backed up ${r.files} files.`;
+    msg.textContent = T("Backed up {n} files.", { n: r.files });
   } catch (e) {
     msg.textContent = e.message;
   } finally {
@@ -236,17 +245,16 @@ $("#bk-now").addEventListener("click", async () => {
 
 $("#bk-restore").addEventListener("click", async () => {
   const snap = $("#bk-snap").value;
-  if (!snap) { toast("No backup selected"); return; }
-  if (!confirm("Replace this box's library, settings, logins and bookmarks "
-               + "with the selected backup, then reboot?")) return;
+  if (!snap) { toast(T("No backup selected")); return; }
+  if (!confirm(T("Replace this box's library, settings, logins and bookmarks with the selected backup, then reboot?"))) return;
   const btn = $("#bk-restore");
   const msg = $("#bk-restore-msg");
   btn.disabled = true;
-  msg.textContent = "Restoring…";
+  msg.textContent = T("Restoring…");
   try {
     const r = await api("/backup/restore",
                         { method: "POST", body: { snapshot: snap } });
-    msg.textContent = `Restored ${r.restored} files — the box is rebooting.`;
+    msg.textContent = T("Restored {n} files — the box is rebooting.", { n: r.restored });
   } catch (e) {
     msg.textContent = e.message;
     btn.disabled = false;
@@ -262,14 +270,14 @@ loadStatus();
 $("#bk-list").addEventListener("click", async () => {
   const btn = $("#bk-list");
   btn.disabled = true;
-  btn.textContent = "Loading…";
+  btn.textContent = T("Loading…");
   try {
     await loadSnapshots();
     $("#bk-snap").hidden = false;
     btn.hidden = true;
   } finally {
     btn.disabled = false;
-    btn.textContent = "Show backups";
+    btn.textContent = T("Show backups");
   }
 });
 </script>

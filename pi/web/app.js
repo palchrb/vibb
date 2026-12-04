@@ -24,6 +24,22 @@ function storeSet(k, v) {
 
 let TOKEN = storeGet(TOKEN_KEY);
 
+/* Words. i18n.js (loaded before this file) holds the Norwegian for every
+   English text here; T returns it in the phone's language and fills the
+   {holes}. English is the key AND the fallback, so a page that came
+   without i18n.js (an old cached index.html, a test shim) still works —
+   in English. N only marks a text that is translated later, where it is
+   shown. Names of music, books, speakers and networks are never passed
+   through T. tests/pwa_i18n.py reads the keys out of this file, so the
+   first argument is always ONE plain "double-quoted" literal. */
+const I18N = typeof VIBB_I18N !== "undefined" ? VIBB_I18N : null;
+function T(text, holes) {
+  if (I18N) return I18N.T(text, holes);
+  return holes ? text.replace(/\{(\w+)\}/g,
+    (m, k) => (k in holes ? String(holes[k]) : m)) : text;
+}
+const N = (text) => text;
+
 function normToken(raw) {
   return String(raw || "").toUpperCase().replace(/[^0-9A-Z]/g, "")
     .replace(/[IL]/g, "1").replace(/O/g, "0").replace(/U/g, "V");
@@ -38,8 +54,8 @@ function setToken(raw) {
 function renderLinkState() {
   const el = $("#link-state");
   if (el) {
-    el.textContent = TOKEN ? "✓ Linked to the box"
-                           : "Not linked — playback only";
+    el.textContent = TOKEN ? T("✓ Linked to the box")
+                           : T("Not linked — playback only");
   }
   const input = $("#set-token");
   if (input && !input.matches(":focus")) input.value = TOKEN;
@@ -54,8 +70,7 @@ function linkBanner(show) {
   el = document.createElement("div");
   el.id = "link-banner";
   el.className = "banner";
-  el.textContent = "This phone isn't linked to the box — on the box: " +
-    "Settings → Link phone";
+  el.textContent = T("This phone isn't linked to the box — on the box: Settings → Link phone");
   document.body.prepend(el);
 }
 
@@ -82,7 +97,7 @@ async function api(path, opts = {}) {
       // "link" rather than silently failing every privileged action.
       if (code === "token_invalid") setToken("");
       linkBanner(true);
-      const err = new Error("This phone isn't linked to the box");
+      const err = new Error(T("This phone isn't linked to the box"));
       err.code = code || "token_required";
       throw err;
     }
@@ -99,6 +114,40 @@ function toast(msg, ms = 2500) {
   clearTimeout(t._timer);
   t._timer = setTimeout(() => { t.hidden = true; }, ms);
 }
+
+/* --- language --------------------------------------------------------------
+   Two buttons at the top of Settings. The choice is this PHONE's (it is
+   in localStorage, like the token) — the box's own screen has its own
+   setting. Static texts are re-translated in place by i18n.js; whatever
+   this file has drawn is drawn again, so nothing needs a reload. */
+function renderLang() {
+  document.querySelectorAll("button[data-lang]").forEach((b) =>
+    b.classList.toggle("on", !!I18N && b.dataset.lang === I18N.lang()));
+}
+
+function redrawTexts() {
+  const quiet = () => {};
+  renderLinkState();
+  if ($("#link-banner")) { linkBanner(false); linkBanner(true); }
+  pollStatus();
+  if (queueTarget) loadQueue(queueTarget);
+  loadSystem().catch(quiet);
+  loadBt();
+  loadStorytelStatus();
+  if ($("#storytel-shelf") && $("#storytel-shelf").firstChild) renderStorytelShelf();
+  loadLibrary().catch(quiet);
+  loadMedia();
+}
+
+document.querySelectorAll("button[data-lang]").forEach((b) => {
+  b.addEventListener("click", () => {
+    if (!I18N) return;
+    storeSet(I18N.LANG_KEY, I18N.setLang(b.dataset.lang));
+    renderLang();
+    redrawTexts();
+  });
+});
+renderLang();
 
 /* --- tabs ---------------------------------------------------------------- */
 
@@ -140,7 +189,7 @@ function renderProgress() {
   $("#np-bar").style.width = `${frac * 100}%`;
   $("#np-pos").textContent = fmtTime(pos);
   $("#np-dur").textContent =
-    np.position != null && np.duration == null ? "live" : fmtTime(np.duration);
+    np.position != null && np.duration == null ? T("live") : fmtTime(np.duration);
 }
 
 let queueTarget;   // undefined = never loaded; null = no queue
@@ -181,14 +230,14 @@ async function loadQueue(target) {
       const name = document.createElement("strong");
       name.textContent = ep.title || ep.id || "?";
       const sub = document.createElement("small");
-      sub.textContent = ep.cached ? "✓ offline" : "";
+      sub.textContent = ep.cached ? T("✓ offline") : "";
       info.append(name, sub);
       row.appendChild(info);
       row.addEventListener("click", async () => {
         try {
           await api("/play", { method: "POST",
             body: { target, episode: ep.id } });
-          toast(`Starting ${ep.title || "episode"} …`);
+          toast(T("Starting {name} …", { name: ep.title || T("episode") }));
         } catch (e) { toast(e.message); }
       });
       wrap.appendChild(row);
@@ -221,14 +270,14 @@ function markQueuePlaying(episodeId) {
 async function pollStatus() {
   try {
     const st = await api("/status");
-    $("#np-title").textContent = st.title || "Nothing playing";
+    $("#np-title").textContent = st.title || T("Nothing playing");
     const artists = (st.spotify && st.spotify.playing
       ? (st.spotify.artists || []).join(", ") : "");
     const offline = st.spotify_offline && st.source === "spotify";
     renderSpotifyState(st.spotify_state);
     $("#np-sub").textContent = offline
-      ? "No internet — Spotify reconnects when it's back"
-      : artists || (st.source ? `source: ${st.source}` : "");
+      ? T("No internet — Spotify reconnects when it's back")
+      : artists || (st.source ? T("source: {source}", { source: st.source }) : "");
     const art = $("#np-art");
     if (st.artwork) {
       const src = st.artwork.startsWith("http")
@@ -278,13 +327,13 @@ $("#btn-play").addEventListener("click", () => api("/playpause", { method: "POST
 $("#btn-next").addEventListener("click", () => api("/next", { method: "POST", body: {} }).catch((e) => toast(e.message)));
 $("#btn-prev").addEventListener("click", () => api("/prev", { method: "POST", body: {} }).catch((e) => toast(e.message)));
 $("#btn-fresh").addEventListener("click", async () => {
-  if (!currentTarget) { toast("Nothing to restart"); return; }
+  if (!currentTarget) { toast(T("Nothing to restart")); return; }
   if (!confirm(
-    "Play from the beginning? The saved position is cleared.")) return;
+    T("Play from the beginning? The saved position is cleared."))) return;
   try {
     await api("/play", { method: "POST",
       body: { target: currentTarget, fresh: true } });
-    toast("Starting from the beginning …");
+    toast(T("Starting from the beginning …"));
   } catch (e) { toast(e.message); }
 });
 
@@ -294,9 +343,9 @@ $("#btn-shuffle").addEventListener("click", async () => {
   try {
     const r = await api("/shuffle", { method: "POST", body: { enabled: enable } });
     if (r.routed == null) {
-      toast("Nothing to shuffle");
+      toast(T("Nothing to shuffle"));
     } else {
-      toast(enable ? "Shuffle on" : "Shuffle off");
+      toast(enable ? T("Shuffle on") : T("Shuffle off"));
     }
     pollStatus();
   } catch (e) { toast(e.message); }
@@ -312,7 +361,7 @@ $("#volume").addEventListener("input", () => {
       .then((r) => { if (r.volume != null && r.volume !== v) {
         $("#volume").value = r.volume;           // clamped by the cap
         $("#vol-label").textContent = `${r.volume}%`;
-        toast(`Volume cap: ${r.volume}%`);
+        toast(T("Volume cap: {n}%", { n: r.volume }));
       } })
       .catch((e) => toast(e.message));
   }, 250);
@@ -323,7 +372,7 @@ document.querySelectorAll("input[name=output]").forEach((r) => {
     try {
       const res = await api("/output", { method: "POST", body: { device: r.value } });
       toast(res.warning || (res.spotify_restarted
-        ? "Switching output (Spotify restarts …)" : "Audio output switched"),
+        ? T("Switching output (Spotify restarts …)") : T("Audio output switched")),
         res.warning ? 9000 : 2500);
     } catch (e) { toast(e.message); }
   });
@@ -334,7 +383,7 @@ document.querySelectorAll("input[name=output]").forEach((r) => {
 let LIB = { version: 1, sections: [] };
 
 const ORDER_LABEL = {
-  auto: "auto", newest_first: "newest first", oldest_first: "oldest first",
+  auto: N("auto"), newest_first: N("newest first"), oldest_first: N("oldest first"),
 };
 const CACHE_OPTIONS = [0, 5, 10, 25, 50, -1];  // -1 = keep all offline
 const isSpotify = (t) => /open\.spotify\.com|spotify:|spotify\.link\//.test(t);
@@ -366,14 +415,14 @@ async function loadLibrary() {
     if (s.spotify_user) {  // subscription: entries are box-managed
       const tag = document.createElement("small");
       tag.className = "dim follow-tag";
-      tag.textContent = ` follows @${s.spotify_user}`;
+      tag.textContent = " " + T("follows @{user}", { user: s.spotify_user });
       h.appendChild(tag);
       const un = document.createElement("button");
       un.className = "logo-btn danger";
-      un.textContent = "unfollow";
+      un.textContent = T("unfollow");
       un.addEventListener("click", async () => {
-        if (!confirm(`Stop following @${s.spotify_user}? ` +
-                     `The section and its playlists leave the box.`)) return;
+        if (!confirm(T("Stop following @{user}? The section and its playlists leave the box.",
+                       { user: s.spotify_user }))) return;
         await saveLibrary((lib) => {
           lib.sections = lib.sections.filter((x) => x.id !== s.id);
         });
@@ -383,15 +432,15 @@ async function loadLibrary() {
     }
     const logo = document.createElement("button");
     logo.className = "logo-btn";
-    logo.textContent = s.image ? "change logo" : "logo";
-    logo.title = "Category picture for the box's home screen";
+    logo.textContent = s.image ? T("change logo") : T("logo");
+    logo.title = T("Category picture for the box's home screen");
     logo.addEventListener("click", () => pickSectionLogo(s));
     h.appendChild(logo);
     if (s.image) {
       const rm = document.createElement("button");
       rm.className = "logo-btn";
       rm.textContent = "✕";
-      rm.title = "Remove the logo";
+      rm.title = T("Remove the logo");
       rm.addEventListener("click", async () => {
         LIB = await api("/library/section-logo",
                         { method: "POST", body: { id: s.id, data: null } });
@@ -403,8 +452,7 @@ async function loadLibrary() {
     if (s.spotify_user && !s.entries.length) {
       const p = document.createElement("p");
       p.className = "dim";
-      p.textContent = "No public playlists on the profile yet — " +
-        "the box checks again on every sync.";
+      p.textContent = T("No public playlists on the profile yet — the box checks again on every sync.");
       card.appendChild(p);
     }
     for (const e of s.entries) {
@@ -413,7 +461,7 @@ async function loadLibrary() {
     wrap.appendChild(card);
   }
   if (!LIB.sections.length) {
-    wrap.innerHTML = "<div class='card'><p>The library is empty — add the first link below.</p></div>";
+    wrap.innerHTML = "<div class='card'><p>" + T("The library is empty — add the first link below.") + "</p></div>";
   }
 }
 
@@ -442,13 +490,13 @@ function pickSectionLogo(s) {
           method: "POST",
           body: { id: s.id, data: c.toDataURL("image/jpeg", 0.85) },
         });
-        toast(`${s.name}: logo updated`);
+        toast(T("{name}: logo updated", { name: s.name }));
         loadLibrary();
       } catch (e) {
-        toast(`Logo failed: ${e.message}`);
+        toast(T("Logo failed: {e}", { e: e.message }));
       }
     };
-    img.onerror = () => toast("Could not read that image");
+    img.onerror = () => toast(T("Could not read that image"));
     img.src = URL.createObjectURL(file);
   });
   input.click();
@@ -475,11 +523,11 @@ function entryRow(e, sectionName, locked) {
   if (locked) {  // follow-section: the sweeper owns these rows, so no
     const play = document.createElement("button");  // edit controls that
     play.textContent = "▶";                         // would be undone
-    play.title = "Play now";
+    play.title = T("Play now");
     play.addEventListener("click", async () => {
       try {
         await api("/play", { method: "POST", body: { id: e.id } });
-        toast(`Playing: ${e.name}`);
+        toast(T("Playing: {name}", { name: e.name }));
       } catch (err) { toast(err.message); }
     });
     const actions = document.createElement("div");
@@ -492,7 +540,7 @@ function entryRow(e, sectionName, locked) {
   const order = document.createElement("select");
   for (const [val, label] of Object.entries(ORDER_LABEL)) {
     const o = document.createElement("option");
-    o.value = val; o.textContent = label;
+    o.value = val; o.textContent = T(label);
     if (e.order === val) o.selected = true;
     order.appendChild(o);
   }
@@ -501,7 +549,7 @@ function entryRow(e, sectionName, locked) {
     await saveLibrary((lib) => {
       const t = libEntry(lib, e.id); if (t) t.order = e.order;
     });
-    toast(`${e.name}: ${ORDER_LABEL[e.order]}`);
+    toast(`${e.name}: ${T(ORDER_LABEL[e.order])}`);
   });
 
   // Per-entry cache — podcasts: keep newest N episodes offline;
@@ -513,19 +561,19 @@ function entryRow(e, sectionName, locked) {
   const story = isStorytel(e.target);
   if (!isLocal(e.target)) {
     cache = document.createElement("select");
-    cache.title = spot ? "Pre-download tracks for instant playback"
-                : story ? "Books downloaded to the box"
-                : "Episodes kept offline";
+    cache.title = spot ? T("Pre-download tracks for instant playback")
+                : story ? T("Books downloaded to the box")
+                : T("Episodes kept offline");
     // storytel is download-only, so there is no 'no offline' choice —
     // an entry that keeps nothing offline plays nothing
     for (const n of (spot ? [0, -1] : story ? [-1, 5, 10, 20]
                      : CACHE_OPTIONS)) {
       const o = document.createElement("option");
       o.value = String(n);
-      o.textContent = spot ? (n === 0 ? "no pre-cache" : "pre-cache")
-                    : story ? (n < 0 ? "download all" : `first ${n}`)
-                    : n === 0 ? "no offline" : n < 0 ? "keep all"
-                    : `keep ${n}`;
+      o.textContent = spot ? (n === 0 ? T("no pre-cache") : T("pre-cache"))
+                    : story ? (n < 0 ? T("download all") : T("first {n}", { n }))
+                    : n === 0 ? T("no offline") : n < 0 ? T("keep all")
+                    : T("keep {n}", { n });
       // spotify: ANY non-zero value means pre-cache is on (the sweep
       // treats n !== 0 as enabled) — an entry holding e.g. 50 must show
       // as 'pre-cache', not fall back to the first option
@@ -538,13 +586,14 @@ function entryRow(e, sectionName, locked) {
       await saveLibrary((lib) => {
         const t = libEntry(lib, e.id); if (t) t.cache = e.cache;
       });
-      toast(spot ? (e.cache ? `${e.name}: pre-caching for instant playback`
-                            : `${e.name}: no pre-cache`)
-            : story ? (e.cache < 0 ? `${e.name}: downloading every book`
-                                   : `${e.name}: downloading the first ${e.cache}`)
-            : e.cache < 0 ? `${e.name}: keeps every episode offline`
-            : e.cache ? `${e.name}: keeps the newest ${e.cache} offline`
-                      : `${e.name}: no offline copies`);
+      const h = { name: e.name, n: e.cache };
+      toast(spot ? (e.cache ? T("{name}: pre-caching for instant playback", h)
+                            : T("{name}: no pre-cache", h))
+            : story ? (e.cache < 0 ? T("{name}: downloading every book", h)
+                                   : T("{name}: downloading the first {n}", h))
+            : e.cache < 0 ? T("{name}: keeps every episode offline", h)
+            : e.cache ? T("{name}: keeps the newest {n} offline", h)
+                      : T("{name}: no offline copies", h));
     });
   }
 
@@ -553,8 +602,8 @@ function entryRow(e, sectionName, locked) {
   let resume = null;
   if (!isSpotify(e.target)) {
     resume = document.createElement("select");
-    resume.title = "Resume or always from the start";
-    for (const [val, label] of [["1", "resume"], ["0", "from start"]]) {
+    resume.title = T("Resume or always from the start");
+    for (const [val, label] of [["1", T("resume")], ["0", T("from start")]]) {
       const o = document.createElement("option");
       o.value = val; o.textContent = label;
       if ((e.resume === false ? "0" : "1") === val) o.selected = true;
@@ -565,14 +614,14 @@ function entryRow(e, sectionName, locked) {
       await saveLibrary((lib) => {
         const t = libEntry(lib, e.id); if (t) t.resume = e.resume;
       });
-      toast(e.resume ? `${e.name}: resumes where you left off`
-                     : `${e.name}: always starts from the beginning`);
+      toast(e.resume ? T("{name}: resumes where you left off", { name: e.name })
+                     : T("{name}: always starts from the beginning", { name: e.name }));
     });
   }
 
   // Move to another category (reorganise the library)
   const move = document.createElement("select");
-  move.title = "Category";
+  move.title = T("Category");
   for (const s of LIB.sections) {
     if (s.spotify_user) continue;  // sweeper-managed — can't hold manual rows
     const o = document.createElement("option");
@@ -581,12 +630,12 @@ function entryRow(e, sectionName, locked) {
     move.appendChild(o);
   }
   const newOpt = document.createElement("option");
-  newOpt.value = NEW_SECTION; newOpt.textContent = "New category…";
+  newOpt.value = NEW_SECTION; newOpt.textContent = T("New category…");
   move.appendChild(newOpt);
   move.addEventListener("change", async () => {
     let dest = move.value;
     if (dest === NEW_SECTION) {
-      dest = (prompt("New category name:") || "").trim();
+      dest = (prompt(T("New category name:")) || "").trim();
       if (!dest) { move.value = sectionName; return; }
     }
     if (dest === sectionName) return;
@@ -606,25 +655,25 @@ function entryRow(e, sectionName, locked) {
         (s) => s.entries.length || s.spotify_user);
     });
     loadLibrary();
-    toast(`Moved “${e.name}” to ${dest}`);
+    toast(T("Moved “{name}” to {dest}", { name: e.name, dest }));
   });
 
   const play = document.createElement("button");
   play.textContent = "▶";
-  play.title = "Play now";
+  play.title = T("Play now");
   play.addEventListener("click", async () => {
     try {
       await api("/play", { method: "POST", body: { id: e.id } });
-      toast(`Playing: ${e.name}`);
+      toast(T("Playing: {name}", { name: e.name }));
     } catch (err) { toast(err.message); }
   });
 
   const del = document.createElement("button");
   del.textContent = "✕";
-  del.title = "Remove";
+  del.title = T("Remove");
   del.className = "danger";
   del.addEventListener("click", async () => {
-    if (!confirm(`Remove “${e.name}” from the library?`)) return;
+    if (!confirm(T("Remove “{name}” from the library?", { name: e.name }))) return;
     await saveLibrary((lib) => {
       for (const s of lib.sections) {
         s.entries = s.entries.filter((x) => x.id !== e.id);
@@ -677,8 +726,8 @@ $("#add-form").addEventListener("submit", async (ev) => {
   let sec = LIB.sections.find(
     (s) => s.name.toLowerCase() === sectionName.toLowerCase());
   if (sec && sec.spotify_user) {
-    toast(`“${sec.name}” follows @${sec.spotify_user} — the box manages ` +
-          "its contents. Pick another section.");
+    toast(T("“{name}” follows @{user} — the box manages its contents. Pick another section.",
+            { name: sec.name, user: sec.spotify_user }));
     return;
   }
   try {
@@ -690,7 +739,7 @@ $("#add-form").addEventListener("submit", async (ev) => {
       s2.entries.push(entry);
     });
     $("#add-name").value = $("#add-target").value = "";
-    toast(`Added “${entry.name}”`);
+    toast(T("Added “{name}”", { name: entry.name }));
     loadLibrary();
   } catch (e) {
     toast(e.message);
@@ -716,8 +765,8 @@ $("#follow-form").addEventListener("submit", async (ev) => {
   let sec = LIB.sections.find(
     (s) => s.name.toLowerCase() === sectionName.toLowerCase());
   if (sec && !sec.spotify_user) {
-    toast(`“${sec.name}” already exists with its own content — ` +
-          "pick a new section name for the follow.");
+    toast(T("“{name}” already exists with its own content — pick a new section name for the follow.",
+            { name: sec.name }));
     return;
   }
   if (!sec) {
@@ -733,8 +782,8 @@ $("#follow-form").addEventListener("submit", async (ev) => {
       s2.entries = [];  // the box's sweeper fills these in seconds
     });
     $("#follow-user").value = "";
-    toast(`Following @${preview.user} — ${preview.playlists.length} public ` +
-          "playlist(s) on the way to the box");
+    toast(T("Following @{user} — {n} public playlist(s) on the way to the box",
+            { user: preview.user, n: preview.playlists.length }));
     loadLibrary();
     setTimeout(loadLibrary, 4000);  // show the sweeper's fill-in
   } catch (e) {
@@ -755,9 +804,9 @@ async function loadStorytelStatus() {
   const cur = $("#storytel-current");
   if (cur) {
     cur.textContent = s.configured
-      ? (s.queued ? `Connected — ${s.queued} position(s) waiting to sync`
-                  : "Connected")
-      : "No account yet";
+      ? (s.queued ? T("Connected — {n} position(s) waiting to sync", { n: s.queued })
+                  : T("Connected"))
+      : T("No account yet");
   }
   const sync = $("#storytel-sync");
   if (sync) sync.checked = !!s.sync;
@@ -765,7 +814,7 @@ async function loadStorytelStatus() {
   if (logout) logout.hidden = !s.configured;
   const libStatus = $("#storytel-lib-status");
   if (libStatus && s.configured) {
-    libStatus.textContent = "Tap “Show my audiobooks” to pick what goes on the box.";
+    libStatus.textContent = T("Tap “Show my audiobooks” to pick what goes on the box.");
   }
 }
 
@@ -773,19 +822,19 @@ async function loadStorytelStatus() {
 // expired | bad-key | audio-unbound | offline | ok). The key form only
 // exists for the soloist engine — go-librespot boxes never show it.
 const SPOTIFY_STATE_TEXT = {
-  "needs-key": "Needs a Soloist API key — paste it below.",
-  "bad-key": "Spotify rejected the API key — paste a new one.",
-  "needs-pair": "Key saved. Pick the box under Devices in the Spotify app to pair.",
-  "expired": "Spotify's build has expired — the box is fetching a new one.",
-  "audio-unbound": "Spotify could not bind its audio output — check the audio stack.",
-  "offline": "No internet — Spotify reconnects when it's back.",
+  "needs-key": N("Needs a Soloist API key — paste it below."),
+  "bad-key": N("Spotify rejected the API key — paste a new one."),
+  "needs-pair": N("Key saved. Pick the box under Devices in the Spotify app to pair."),
+  "expired": N("Spotify's build has expired — the box is fetching a new one."),
+  "audio-unbound": N("Spotify could not bind its audio output — check the audio stack."),
+  "offline": N("No internet — Spotify reconnects when it's back."),
 };
 function renderSpotifyState(state) {
   const p = $("#spotify-state");
   if (!p) return;
   const text = SPOTIFY_STATE_TEXT[state];
   p.hidden = !text;
-  p.textContent = text || "";
+  p.textContent = text ? T(text) : "";
   // The key form shows for the soloist engine only: it is the one that
   // reports the key states. Remembered, so a green 'ok' keeps it reachable.
   if (state && state !== "ok" && state !== "offline") p.dataset.soloist = "1";
@@ -800,7 +849,7 @@ if ($("#btn-soloist-update")) {
   $("#btn-soloist-update").addEventListener("click", async () => {
     try {
       const r = await api("/soloist/update", { method: "POST" });
-      toast(r.kicked ? "Fetching the new Spotify build…" : "Already fetching — give it a minute", 6000);
+      toast(r.kicked ? T("Fetching the new Spotify build…") : T("Already fetching — give it a minute"), 6000);
     } catch (e) { toast(e.message, 8000); }
   });
 }
@@ -809,7 +858,7 @@ if ($("#btn-soloist-pair")) {
   $("#btn-soloist-pair").addEventListener("click", async () => {
     try {
       await api("/soloist/pair", { method: "POST" });
-      toast("Open the Spotify app on this Wi-Fi and pick the box under Devices", 10000);
+      toast(T("Open the Spotify app on this Wi-Fi and pick the box under Devices"), 10000);
     } catch (e) { toast(e.message, 8000); }
   });
 }
@@ -818,22 +867,22 @@ if ($("#soloist-key-form")) {
   $("#soloist-key-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const key = $("#soloist-key").value.trim();
-    if (!key) { toast("Paste the API key first"); return; }
+    if (!key) { toast(T("Paste the API key first")); return; }
     /* Shown ONCE, locally, before it leaves the phone: the box stores it
        0600 and never sends it back over the LAN (the backup page's rule). */
-    if (!confirm("Save this key in your password manager now:\n\n  " + key
-                 + "\n\nThe box keeps it but never shows it again. Use this key?")) return;
+    if (!confirm(T("Save this key in your password manager now:") + "\n\n  " + key
+                 + "\n\n" + T("The box keeps it but never shows it again. Use this key?"))) return;
     try {
       await api("/soloist/configure", { method: "POST", body: { api_key: key } });
       $("#soloist-key").value = "";
-      toast("Key saved — Spotify engine restarting");
+      toast(T("Key saved — Spotify engine restarting"));
     } catch (e) { toast(e.message, 8000); }
   });
   $("#btn-soloist-key-forget").addEventListener("click", async () => {
-    if (!confirm("Forget the Soloist API key? Spotify stops until a new one is saved.")) return;
+    if (!confirm(T("Forget the Soloist API key? Spotify stops until a new one is saved."))) return;
     try {
       await api("/soloist/configure", { method: "POST", body: { api_key: "" } });
-      toast("Key forgotten");
+      toast(T("Key forgotten"));
     } catch (e) { toast(e.message, 8000); }
   });
 }
@@ -843,12 +892,12 @@ if ($("#storytel-form")) {
     ev.preventDefault();
     const email = $("#storytel-email").value.trim();
     const password = $("#storytel-password").value;
-    if (!email || !password) { toast("E-mail and password, please"); return; }
+    if (!email || !password) { toast(T("E-mail and password, please")); return; }
     try {
       const r = await api("/storytel/credentials",
                           { method: "POST", body: { email, password } });
       $("#storytel-password").value = "";
-      toast(`Storytel connected — ${r.series} series on your shelf`);
+      toast(T("Storytel connected — {n} series on your shelf", { n: r.series }));
       loadStorytelStatus();
     } catch (e) { toast(e.message, 8000); }
   });
@@ -856,11 +905,10 @@ if ($("#storytel-form")) {
 
 if ($("#btn-storytel-logout")) {
   $("#btn-storytel-logout").addEventListener("click", async () => {
-    if (!confirm("Forget the Storytel account? Downloaded books stay on " +
-                 "the box until you remove their tiles.")) return;
+    if (!confirm(T("Forget the Storytel account? Downloaded books stay on the box until you remove their tiles."))) return;
     try {
       await api("/storytel/logout", { method: "POST" });
-      toast("Storytel account forgotten");
+      toast(T("Storytel account forgotten"));
       loadStorytelStatus();
     } catch (e) { toast(e.message); }
   });
@@ -871,8 +919,8 @@ if ($("#storytel-sync")) {
     try {
       await api("/settings",
                 { method: "PUT", body: { storytel_sync: ev.target.checked ? 1 : 0 } });
-      toast(ev.target.checked ? "Positions will back up to Storytel"
-                              : "Positions stay on the box");
+      toast(ev.target.checked ? T("Positions will back up to Storytel")
+                              : T("Positions stay on the box"));
     } catch (e) { toast(e.message); loadStorytelStatus(); }
   });
 }
@@ -903,8 +951,8 @@ function renderStorytelShelf() {
     const p = document.createElement("p");
     p.className = "dim small";
     p.textContent = STORYTEL_SHELF.length
-      ? "No kids' books on the shelf — untick the filter to see all."
-      : "Nothing on your Storytel shelf yet.";
+      ? T("No kids' books on the shelf — untick the filter to see all.")
+      : T("Nothing on your Storytel shelf yet.");
     box.append(p);
     return;
   }
@@ -932,27 +980,27 @@ function renderStorytelShelf() {
     name.textContent = g.name;
     const sub = document.createElement("small");
     let state = "";
-    if (complete) state = " · on the box";
-    else if (g.in_library) state = ` · downloading ${done}/${total}`;
-    sub.textContent = `${g.books.length} book(s)` + state;
+    if (complete) state = " · " + T("on the box");
+    else if (g.in_library) state = " · " + T("downloading {done}/{total}", { done, total });
+    sub.textContent = T("{n} book(s)", { n: g.books.length }) + state;
     info.append(name, sub);
     row.append(cb, info);
     box.append(row);
   }
   const add = document.createElement("button");
   add.type = "button";
-  add.textContent = "Add checked to the box";
+  add.textContent = T("Add checked to the box");
   add.addEventListener("click", addCheckedStorytel);
   box.append(add);
 }
 
 async function addCheckedStorytel() {
-  const section = $("#storytel-section").value.trim() || "Audiobooks";
+  const section = $("#storytel-section").value.trim() || T("Audiobooks");
   const picks = [...document.querySelectorAll("#storytel-shelf input:checked")]
     .filter((cb) => !cb.disabled)
     .map((cb) => STORYTEL_SHELF.find((g) => g.target === cb.dataset.target))
     .filter(Boolean);
-  if (!picks.length) { toast("Check a series first"); return; }
+  if (!picks.length) { toast(T("Check a series first")); return; }
   let added = 0;
   try {
     await saveLibrary((lib) => {
@@ -980,8 +1028,8 @@ async function addCheckedStorytel() {
       }
     });
     toast(added
-      ? `Added ${added} series — downloading to the box`
-      : "Already on the box — download nudged");
+      ? T("Added {n} series — downloading to the box", { n: added })
+      : T("Already on the box — download nudged"));
     await loadLibrary();
     renderStorytelShelf();
   } catch (e) { toast(e.message, 6000); }
@@ -1019,7 +1067,7 @@ for (const [id, key] of [["#set-screen", "screen_timeout_s"],
     try {
       await api("/settings", { method: "PUT",
         body: { [key]: Number($(id).value) } });
-      toast("Saved");
+      toast(T("Saved"));
     } catch (e) { toast(e.message); }
   });
 }
@@ -1039,39 +1087,40 @@ async function loadSystem() {
   // 60s older than the settings row and the two disagree
   renderBatteryPill(sys);
   const rows = [];
-  rows.push(["Battery", sys.battery == null ? "unknown"
-    : `${Math.round(sys.battery)}%${sys.plugged ? " (charging)" : ""}`]);
+  rows.push([T("Battery"), sys.battery == null ? T("unknown")
+    : `${Math.round(sys.battery)}%${sys.plugged ? ` (${T("charging")})` : ""}`]);
   if (sys.battery_v != null) {
-    rows.push(["Battery voltage", `${sys.battery_v.toFixed(2)} V`]);
+    rows.push([T("Battery voltage"), `${sys.battery_v.toFixed(2)} V`]);
   }
   if (sys.battery_i != null) {
     /* PiSugar signs the current by direction; the plugged flag names it
        so the row reads as a rate, not a mystery sign */
-    rows.push([sys.plugged ? "Charge current" : "Power draw",
+    rows.push([sys.plugged ? T("Charge current") : T("Power draw"),
       `${Math.abs(sys.battery_i).toFixed(2)} A`]);
   }
   if (sys.on_battery_s != null) {
     const h = Math.floor(sys.on_battery_s / 3600);
     const m = Math.floor((sys.on_battery_s % 3600) / 60);
-    rows.push(["On battery", h ? `${h} h ${m} min` : `${m} min`]);
+    rows.push([T("On battery"), h ? T("{h} h {m} min", { h, m }) : `${m} min`]);
   }
   if (sys.disk) {
-    rows.push(["SD card free", `${fmtBytes(sys.disk.free)} of ${fmtBytes(sys.disk.total)}`]);
+    rows.push([T("SD card free"), T("{free} of {total}",
+      { free: fmtBytes(sys.disk.free), total: fmtBytes(sys.disk.total) })]);
   }
   for (const [k, v] of Object.entries(sys.caches || {})) {
-    rows.push([k === "podcasts" ? "Podcast cache" : "Spotify cache", fmtBytes(v)]);
+    rows.push([k === "podcasts" ? T("Podcast cache") : T("Spotify cache"), fmtBytes(v)]);
   }
-  rows.push(["Wi-Fi", sys.wifi.enabled ? (sys.wifi.ssid || "on (not connected)") : "off"]);
+  rows.push(["Wi-Fi", sys.wifi.enabled ? (sys.wifi.ssid || T("on (not connected)")) : T("off")]);
   rows.push(["IP", sys.wifi.ip || "–"]);
-  if (sys.cpu_temp != null) rows.push(["CPU temp", `${sys.cpu_temp}°C`]);
+  if (sys.cpu_temp != null) rows.push([T("CPU temp"), `${sys.cpu_temp}°C`]);
   $("#spotify-current").textContent = sys.spotify_open
     ? (sys.spotify_user
-        ? `Open for login as ${sys.spotify_user} — locking shortly…`
-        : "Open — pick the box under Devices in the Spotify app")
+        ? T("Open for login as {user} — locking shortly…", { user: sys.spotify_user })
+        : T("Open — pick the box under Devices in the Spotify app"))
     : (sys.spotify_user
-        ? `Locked to ${sys.spotify_user} — no one else can take the box`
-        : "Not logged in — tap Switch account to open for login");
-  rows.push(["Box", sys.hostname]);
+        ? T("Locked to {user} — no one else can take the box", { user: sys.spotify_user })
+        : T("Not logged in — tap Switch account to open for login"));
+  rows.push([T("Box"), sys.hostname]);
   const dl = $("#sysinfo");
   dl.textContent = "";
   for (const [k, v] of rows) {
@@ -1079,34 +1128,33 @@ async function loadSystem() {
     const dd = document.createElement("dd"); dd.textContent = v;
     dl.append(dt, dd);
   }
-  $("#btn-wifi").textContent = sys.wifi.enabled ? "Turn Wi-Fi off" : "Turn Wi-Fi on";
+  $("#btn-wifi").textContent = sys.wifi.enabled ? T("Turn Wi-Fi off") : T("Turn Wi-Fi on");
   $("#btn-wifi").dataset.enabled = sys.wifi.enabled ? "1" : "";
   $("#wifi-current").textContent = sys.wifi.hotspot
-    ? `Setup hotspot active: ${sys.wifi.hotspot_ssid}`
+    ? T("Setup hotspot active: {ssid}", { ssid: sys.wifi.hotspot_ssid })
     : sys.wifi.enabled
-      ? (sys.wifi.ssid ? `Connected to ${sys.wifi.ssid} (${sys.wifi.ip || "no IP"})`
-                       : "On — not connected to any network")
-      : "Wi-Fi is off";
+      ? (sys.wifi.ssid ? T("Connected to {ssid} ({ip})",
+                           { ssid: sys.wifi.ssid, ip: sys.wifi.ip || T("no IP") })
+                       : T("On — not connected to any network"))
+      : T("Wi-Fi is off");
   $("#btn-hotspot").textContent = sys.wifi.hotspot
-    ? "Stop hotspot" : "Setup hotspot";
+    ? T("Stop hotspot") : T("Setup hotspot");
   $("#btn-hotspot").dataset.on = sys.wifi.hotspot ? "1" : "";
 }
 
 $("#btn-hotspot").addEventListener("click", async () => {
   const enable = !$("#btn-hotspot").dataset.on;
   if (enable && !confirm(
-    "Start the setup hotspot? The box LEAVES the current network — connect "
-    + "your phone to the hotspot (see the name/password in the next toast) "
-    + "to reach this page again.")) return;
+    T("Start the setup hotspot? The box LEAVES the current network — connect your phone to the hotspot (see the name/password in the next toast) to reach this page again."))) return;
   try {
     const r = await api("/wifi/hotspot", { method: "POST", body: { enabled: enable } });
     toast(enable && r.ok
-      ? `Hotspot: ${r.ssid} — password: ${r.password}` : enable
-        ? (r.output || "Hotspot failed") : "Hotspot stopped", 15000);
+      ? T("Hotspot: {ssid} — password: {password}", { ssid: r.ssid, password: r.password }) : enable
+        ? (r.output || T("Hotspot failed")) : T("Hotspot stopped"), 15000);
     loadSystem();
   } catch (e) {
     toast(enable
-      ? "Lost contact — the box is now the hotspot; join it and reload."
+      ? T("Lost contact — the box is now the hotspot; join it and reload.")
       : e.message, 10000);
   }
 });
@@ -1114,10 +1162,10 @@ $("#btn-hotspot").addEventListener("click", async () => {
 $("#btn-wifi").addEventListener("click", async () => {
   const enable = !$("#btn-wifi").dataset.enabled;
   if (!enable && !confirm(
-    "Turn Wi-Fi off? This page loses contact with the box until Wi-Fi is back on (via the screen or a reboot).")) return;
+    T("Turn Wi-Fi off? This page loses contact with the box until Wi-Fi is back on (via the screen or a reboot)."))) return;
   try {
     await api("/system/wifi", { method: "POST", body: { enabled: enable } });
-    toast(enable ? "Wi-Fi on" : "Wi-Fi off");
+    toast(enable ? T("Wi-Fi on") : T("Wi-Fi off"));
     loadSystem();
   } catch (e) { toast(e.message); }
 });
@@ -1127,12 +1175,12 @@ $("#wifi-add-form").addEventListener("submit", async (ev) => {
   const ssid = $("#wifi-add-ssid").value.trim();
   const pass = $("#wifi-add-pass").value;
   if (pass && (pass.length < 8 || pass.length > 63)) {
-    toast("WPA password must be 8-63 characters"); return;
+    toast(T("WPA password must be 8-63 characters")); return;
   }
   try {
     const r = await api("/wifi/add",
       { method: "POST", body: { ssid, password: pass || undefined } });
-    toast(r.output || (r.ok ? "Saved" : "Failed"), 6000);
+    toast(r.output || (r.ok ? T("Saved") : T("Failed")), 6000);
     if (r.ok) { $("#wifi-add-ssid").value = ""; $("#wifi-add-pass").value = ""; }
   } catch (e) { toast(e.message); }
 });
@@ -1140,31 +1188,30 @@ $("#wifi-add-form").addEventListener("submit", async (ev) => {
 $("#btn-wifi-reconnect").addEventListener("click", async () => {
   try {
     await api("/system/wifi", { method: "POST", body: { enabled: true } });
-    toast("Wi-Fi on — reconnecting…");
+    toast(T("Wi-Fi on — reconnecting…"));
     setTimeout(loadSystem, 4000);
   } catch (e) { toast(e.message); }
 });
 
 $("#btn-spotify-logout").addEventListener("click", async () => {
   if (!confirm(
-    "Log the box out of Spotify? Afterwards, pick the box under Devices " +
-    "in the Spotify app with the account you want.")) return;
+    T("Log the box out of Spotify? Afterwards, pick the box under Devices in the Spotify app with the account you want."))) return;
   try {
     await api("/spotify/logout", { method: "POST", body: {} });
-    toast("Logged out — pick the box in the Spotify app", 6000);
+    toast(T("Logged out — pick the box in the Spotify app"), 6000);
     setTimeout(loadSystem, 4000);
   } catch (e) { toast(e.message); }
 });
 
 $("#btn-shutdown").addEventListener("click", async () => {
-  if (!confirm("Shut down the box?")) return;
+  if (!confirm(T("Shut down the box?"))) return;
   await api("/system/shutdown", { method: "POST", body: {} }).catch(() => {});
-  toast("Shutting down …", 10000);
+  toast(T("Shutting down …"), 10000);
 });
 $("#btn-restart").addEventListener("click", async () => {
-  if (!confirm("Restart the box?")) return;
+  if (!confirm(T("Restart the box?"))) return;
   await api("/system/shutdown", { method: "POST", body: { restart: true } }).catch(() => {});
-  toast("Restarting …", 10000);
+  toast(T("Restarting …"), 10000);
 });
 
 /* --- bluetooth ------------------------------------------------------------- */
@@ -1174,9 +1221,11 @@ async function loadBt() {
   try { bt = await api("/bt"); } catch (e) { return; }
   const active = bt.devices.find((d) => d.mac === bt.configured);
   $("#bt-current").textContent = bt.configured
-    ? `Active: ${active ? active.name : bt.configured}` +
-      (active && active.connected ? " (connected)" : " (not connected now)")
-    : "No speaker selected yet.";
+    ? (active && active.connected
+        ? T("Active: {name} (connected)", { name: active.name })
+        : T("Active: {name} (not connected now)",
+            { name: active ? active.name : bt.configured }))
+    : T("No speaker selected yet.");
   const wrap = $("#bt-devices");
   wrap.textContent = "";
   for (const d of bt.devices) {
@@ -1194,47 +1243,47 @@ async function loadBt() {
     // connectable speaker).
     const isSpeaker = d.audio !== false;
     const mac = document.createElement("small");
-    mac.textContent = d.mac + (d.paired ? " · paired" : "")
-      + (isSpeaker ? "" : " · not a speaker");
+    mac.textContent = d.mac + (d.paired ? " · " + T("paired") : "")
+      + (isSpeaker ? "" : " · " + T("not a speaker"));
     info.append(name, mac);
     row.append(info);
 
     if (isSpeaker) {
       const isActive = d.connected && d.mac === bt.configured;
       const use = document.createElement("button");
-      use.textContent = isActive ? "Active" : "Connect";
+      use.textContent = isActive ? T("Active") : T("Connect");
       use.disabled = isActive;
       use.addEventListener("click", () => btAction("/bt/connect",
-        { mac: d.mac }, `Connecting to ${d.name} …`));
+        { mac: d.mac }, T("Connecting to {name} …", { name: d.name })));
       row.append(use);
     }
     if (d.connected && d.mac !== bt.configured) {
       // a device that connected on its own — hang up without forgetting
       const disc = document.createElement("button");
-      disc.textContent = "Disconnect";
+      disc.textContent = T("Disconnect");
       disc.addEventListener("click", () =>
-        btAction("/bt/disconnect", { mac: d.mac }, "Disconnecting …"));
+        btAction("/bt/disconnect", { mac: d.mac }, T("Disconnecting …")));
       row.append(disc);
     }
     const rename = document.createElement("button");
-    rename.textContent = "Rename";
+    rename.textContent = T("Rename");
     rename.addEventListener("click", () => {
       const next = prompt(
-        `Name for this ${isSpeaker ? "speaker" : "device"} `
-        + `(blank resets to the factory name):`,
+        isSpeaker ? T("Name for this speaker (blank resets to the factory name):")
+                  : T("Name for this device (blank resets to the factory name):"),
         d.name);
       if (next === null) return;             // cancelled
       btAction("/bt/rename", { mac: d.mac, name: next.trim() },
-        "Renaming …");
+        T("Renaming …"));
     });
     row.append(rename);
 
     const forget = document.createElement("button");
-    forget.textContent = "Forget";
+    forget.textContent = T("Forget");
     forget.className = "danger";
     forget.addEventListener("click", () => {
-      if (confirm(`Forget “${d.name}”? This removes the pairing.`)) {
-        btAction("/bt/forget", { mac: d.mac }, "Forgetting …");
+      if (confirm(T("Forget “{name}”? This removes the pairing.", { name: d.name }))) {
+        btAction("/bt/forget", { mac: d.mac }, T("Forgetting …"));
       }
     });
     row.append(forget);
@@ -1248,7 +1297,7 @@ async function btAction(path, body, busyMsg, busyMs = 60000) {
   toast(busyMsg, busyMs);
   try {
     const r = await api(path, { method: "POST", body });
-    toast(r.ok ? "OK" : (r.output || "Failed").split("\n").pop(), r.ok ? 2500 : 8000);
+    toast(r.ok ? "OK" : (r.output || T("Failed")).split("\n").pop(), r.ok ? 2500 : 8000);
   } catch (e) {
     toast(e.message, 6000);
   }
@@ -1258,35 +1307,35 @@ async function btAction(path, body, busyMsg, busyMs = 60000) {
 $("#btn-pair").addEventListener("click", async () => {
   const btn = $("#btn-pair");
   btn.disabled = true;
-  btn.textContent = "Pairing …";
-  await btAction("/bt/pair", {}, "Scanning and pairing the nearest speaker …");
+  btn.textContent = T("Pairing …");
+  await btAction("/bt/pair", {}, T("Scanning and pairing the nearest speaker …"));
   btn.disabled = false;
-  btn.textContent = "Pair nearest";
+  btn.textContent = T("Pair nearest");
 });
 
 $("#btn-visible").addEventListener("click", async () => {
   const btn = $("#btn-visible");
   btn.disabled = true;
-  btn.textContent = "Visible … (~2 min)";
+  btn.textContent = T("Visible … (~2 min)");
   const tick = setInterval(loadBt, 5000); // a new bond shows up live
   await btAction("/bt/visible", { secs: 120 },
-    "Box is visible — start the pairing from the car’s Bluetooth menu …",
+    T("Box is visible — start the pairing from the car’s Bluetooth menu …"),
     150000);
   clearInterval(tick);
   btn.disabled = false;
-  btn.textContent = "Pair from car";
+  btn.textContent = T("Pair from car");
 });
 
 $("#btn-scan").addEventListener("click", async () => {
   const btn = $("#btn-scan");
   btn.disabled = true;
-  btn.textContent = "Scanning … (~25 s)";
+  btn.textContent = T("Scanning … (~25 s)");
   const wrap = $("#bt-found");
   wrap.textContent = "";
   try {
     const r = await api("/bt/scan", { method: "POST", body: {} });
     if (!r.found.length) {
-      wrap.innerHTML = "<p class='dim'>No new devices found — is the speaker in pairing mode and nearby?</p>";
+      wrap.innerHTML = "<p class='dim'>" + T("No new devices found — is the speaker in pairing mode and nearby?") + "</p>";
     }
     for (const d of r.found) {
       const row = document.createElement("div");
@@ -1299,18 +1348,18 @@ $("#btn-scan").addEventListener("click", async () => {
       mac.textContent = d.mac;
       info.append(name, mac);
       const pick = document.createElement("button");
-      pick.textContent = "Pair and connect";
+      pick.textContent = T("Pair and connect");
       pick.addEventListener("click", async () => {
         wrap.textContent = "";
         await btAction("/bt/connect", { mac: d.mac },
-          `Pairing and connecting to ${d.name} …`);
+          T("Pairing and connecting to {name} …", { name: d.name }));
       });
       row.append(info, pick);
       wrap.appendChild(row);
     }
   } catch (e) { toast(e.message, 6000); }
   btn.disabled = false;
-  btn.textContent = "Scan for new";
+  btn.textContent = T("Scan for new");
 });
 
 /* --- wifi join ---------------------------------------------------------------- */
@@ -1322,15 +1371,15 @@ function signalBars(pct) {
 $("#btn-wifi-scan").addEventListener("click", async () => {
   const btn = $("#btn-wifi-scan");
   btn.disabled = true;
-  btn.textContent = "Scanning …";
+  btn.textContent = T("Scanning …");
   const wrap = $("#wifi-list");
   wrap.textContent = "";
   try {
     const r = await api("/wifi/scan", { method: "POST", body: {} });
     if (!r.ok) {
-      toast(r.output || "Scan failed", 6000);
+      toast(r.output || T("Scan failed"), 6000);
     } else if (!r.networks.length) {
-      wrap.innerHTML = "<p class='dim'>No networks found.</p>";
+      wrap.innerHTML = "<p class='dim'>" + T("No networks found.") + "</p>";
     }
     for (const n of r.networks) {
       const row = document.createElement("div");
@@ -1341,22 +1390,22 @@ $("#btn-wifi-scan").addEventListener("click", async () => {
       name.textContent = (n.in_use ? "✓ " : "") + n.ssid + (n.secured ? " 🔒" : "");
       const sub = document.createElement("small");
       sub.textContent = `${signalBars(n.signal)} ${n.signal}%` +
-        (n.known ? " · saved" : "");
+        (n.known ? " · " + T("saved") : "");
       info.append(name, sub);
       row.appendChild(info);
       if (!n.in_use) {
         const join = document.createElement("button");
-        join.textContent = n.known ? "Connect" : "Join";
+        join.textContent = n.known ? T("Connect") : T("Join");
         join.addEventListener("click", () => wifiJoin(n));
         row.appendChild(join);
         if (n.known) {
           const forget = document.createElement("button");
-          forget.textContent = "Forget";
+          forget.textContent = T("Forget");
           forget.className = "danger";
           forget.addEventListener("click", async () => {
-            if (!confirm(`Forget the saved network “${n.ssid}”?`)) return;
+            if (!confirm(T("Forget the saved network “{ssid}”?", { ssid: n.ssid }))) return;
             await api("/wifi/forget", { method: "POST", body: { ssid: n.ssid } })
-              .then((res) => toast(res.ok ? "Forgotten" : res.output, 4000))
+              .then((res) => toast(res.ok ? T("Forgotten") : res.output, 4000))
               .catch((e) => toast(e.message));
           });
           row.appendChild(forget);
@@ -1366,24 +1415,25 @@ $("#btn-wifi-scan").addEventListener("click", async () => {
     }
   } catch (e) { toast(e.message, 6000); }
   btn.disabled = false;
-  btn.textContent = "Scan for networks";
+  btn.textContent = T("Scan for networks");
 });
 
 async function wifiJoin(n) {
   let password;
   if (n.secured && !n.known) {
-    password = prompt(`Password for “${n.ssid}”:`);
+    password = prompt(T("Password for “{ssid}”:", { ssid: n.ssid }));
     if (!password) return;
   }
-  toast(`Joining ${n.ssid} … the box may move networks (reconnect your phone if this page stops responding)`, 60000);
+  toast(T("Joining {ssid} … the box may move networks (reconnect your phone if this page stops responding)",
+          { ssid: n.ssid }), 60000);
   try {
     const r = await api("/wifi/connect",
       { method: "POST", body: { ssid: n.ssid, password } });
-    toast(r.ok ? `Connected to ${r.ssid} (${r.ip || "getting IP …"})`
-               : (r.output || "Failed").split("\n").pop(), r.ok ? 4000 : 8000);
+    toast(r.ok ? T("Connected to {ssid} ({ip})", { ssid: r.ssid, ip: r.ip || T("getting IP …") })
+               : (r.output || T("Failed")).split("\n").pop(), r.ok ? 4000 : 8000);
     loadSystem();
   } catch (e) {
-    toast("Lost contact — if the box joined the new network, reconnect your phone to it and reload.", 10000);
+    toast(T("Lost contact — if the box joined the new network, reconnect your phone to it and reload."), 10000);
   }
 }
 
@@ -1459,20 +1509,20 @@ document.addEventListener("visibilitychange", () => {
   try {
     history.replaceState(null, "", location.pathname + location.search);
   } catch (e) { /* best effort — the token is already stored */ }
-  toast("This phone is now linked to the box");
+  toast(T("This phone is now linked to the box"));
 })();
 
 $("#btn-token-save")?.addEventListener("click", () => {
   const v = normToken($("#set-token").value);
-  if (!v) { toast("Enter the token shown on the box screen"); return; }
+  if (!v) { toast(T("Enter the token shown on the box screen")); return; }
   setToken(v);
   linkBanner(false);
-  toast("This phone is now linked to the box");
+  toast(T("This phone is now linked to the box"));
 });
 
 $("#btn-token-forget")?.addEventListener("click", () => {
   setToken("");
-  toast("Token removed from this phone");
+  toast(T("Token removed from this phone"));
 });
 
 /* ---- Your own audio: upload + manage ------------------------------- */
@@ -1498,7 +1548,7 @@ function uploadOne(collection, file, onProgress) {
       if (xhr.status === 401) { linkBanner(true); }
       reject(new Error(body.error || ("HTTP " + xhr.status)));
     };
-    xhr.onerror = () => reject(new Error("network error"));
+    xhr.onerror = () => reject(new Error(T("network error")));
     xhr.send(file);
   });
 }
@@ -1529,15 +1579,15 @@ async function loadMedia() {
     el.innerHTML = `<div class="entry-info"><b></b><small></small></div>`;
     el.querySelector("b").textContent = c.name;
     el.querySelector("small").textContent =
-      `${n} file${n === 1 ? "" : "s"} · ${(c.bytes / 1e6).toFixed(0)} MB · ${c.path}`;
+      `${n === 1 ? T("{n} file", { n }) : T("{n} files", { n })} · ${(c.bytes / 1e6).toFixed(0)} MB · ${c.path}`;
     const del = document.createElement("button");
-    del.textContent = "Delete";
+    del.textContent = T("Delete");
     del.className = "danger";
     del.onclick = async () => {
-      if (!confirm(`Delete the whole "${c.name}" collection from the box?`)) return;
+      if (!confirm(T("Delete the whole “{name}” collection from the box?", { name: c.name }))) return;
       try {
         await api("/media/delete", { method: "POST", body: { collection: c.name } });
-        toast("Deleted");
+        toast(T("Deleted"));
         loadMedia();
       } catch (e) { toast(e.message); }
     };
@@ -1547,7 +1597,7 @@ async function loadMedia() {
   if (typeof r.free === "number") {
     const p = document.createElement("p");
     p.className = "dim small";
-    p.textContent = `${gb(r.free)} free on the box`;
+    p.textContent = T("{free} free on the box", { free: gb(r.free) });
     box.appendChild(p);
   }
 }
@@ -1555,8 +1605,8 @@ async function loadMedia() {
 $("#btn-upload")?.addEventListener("click", async () => {
   const coll = ($("#up-collection").value || "").trim();
   const files = Array.from($("#up-files").files || []);
-  if (!coll) { toast("Give the collection a name first"); return; }
-  if (!files.length) { toast("Pick one or more files"); return; }
+  if (!coll) { toast(T("Give the collection a name first")); return; }
+  if (!files.length) { toast(T("Pick one or more files")); return; }
   const wrap = $("#up-progress"), bar = $("#up-bar"), status = $("#up-status");
   const btn = $("#btn-upload");
   btn.disabled = true;
@@ -1565,19 +1615,20 @@ $("#btn-upload")?.addEventListener("click", async () => {
   let done = 0;
   try {
     for (const [i, f] of files.entries()) {
-      status.textContent = `Uploading ${i + 1}/${files.length}: ${f.name}`;
+      status.textContent = T("Uploading {i}/{n}: {name}", { i: i + 1, n: files.length, name: f.name });
       await uploadOne(coll, f, (frac) => {
         bar.style.width = (100 * (done + f.size * frac) / total).toFixed(1) + "%";
       });
       done += f.size;
       bar.style.width = (100 * done / total).toFixed(1) + "%";
     }
-    status.textContent = "Done — add it as a library entry below.";
+    status.textContent = T("Done — add it as a library entry below.");
     $("#up-files").value = "";
-    toast(`Uploaded ${files.length} file${files.length === 1 ? "" : "s"}`);
+    toast(files.length === 1 ? T("Uploaded {n} file", { n: 1 })
+                            : T("Uploaded {n} files", { n: files.length }));
     loadMedia();
   } catch (e) {
-    status.textContent = "Failed: " + e.message;
+    status.textContent = T("Failed: {e}", { e: e.message });
     toast(e.message);
   } finally {
     btn.disabled = false;

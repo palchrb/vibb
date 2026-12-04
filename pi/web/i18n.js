@@ -1,0 +1,541 @@
+/* Vibb phone app — its words in Norwegian or English.
+
+   Like the box's own screen (pi/vibb/strings.py): the ENGLISH text is
+   the key, NO maps it to Norwegian, and a text with no entry shows in
+   English. T("Moved “{name}” to {dest}", {name, dest}) fills the holes.
+
+   Static HTML is marked instead of rewritten:
+     data-i18n              the element's text
+     data-i18n-html         its text with <strong>/<b>/<code> inside
+     data-i18n-placeholder  its placeholder
+     data-i18n-title        its title
+   The English in the page is the key; apply() remembers it in the
+   attribute the first time, so the page can change language again
+   without a reload.
+
+   The language belongs to the PHONE (localStorage "vibb.lang"), not the
+   box: Norwegian when the phone's own language is Norwegian, else
+   English, until someone picks under Settings. Names of music, books,
+   speakers and networks never come through here.
+
+   tests/pwa_i18n.py keeps NO complete: every text the app shows has an
+   entry, the holes match, and nothing in here is unused. */
+"use strict";
+
+(function (root) {
+  const NO = {
+    /* --- header, tabs, player ------------------------------------------ */
+    "Battery": "Batteri",
+    "Player": "Spiller",
+    "Library": "Bibliotek",
+    "Settings": "Innstillinger",
+    "Nothing playing": "Ingenting spiller",
+    "Previous": "Forrige",
+    "Play/pause": "Spill/pause",
+    "Next": "Neste",
+    "Shuffle": "Bland",
+    "Play from the beginning": "Spill fra begynnelsen",
+    "Stop": "Stopp",
+    "Volume": "Volum",
+    "Audio out:": "Lyd ut:",
+    "BT speaker": "BT-høyttaler",
+    "Built-in": "Boksen",
+    "Queue": "Kø",
+    "✓ offline": "✓ lastet ned",
+    "episode": "episode",
+    "Starting {name} …": "Starter {name} …",
+    "No internet — Spotify reconnects when it's back":
+      "Ingen internett — Spotify kobler til igjen når nettet er tilbake",
+    "source: {source}": "kilde: {source}",
+    "live": "direkte",
+    "Nothing to restart": "Ingenting å starte på nytt",
+    "Play from the beginning? The saved position is cleared.":
+      "Spille fra begynnelsen? Den lagrede plassen slettes.",
+    "Starting from the beginning …": "Starter fra begynnelsen …",
+    "Nothing to shuffle": "Ingenting å blande",
+    "Shuffle on": "Blanding på",
+    "Shuffle off": "Blanding av",
+    "Volume cap: {n}%": "Maks volum: {n}%",
+    "Switching output (Spotify restarts …)": "Bytter lydutgang (Spotify starter på nytt …)",
+    "Audio output switched": "Lydutgang byttet",
+
+    /* --- this phone and the box ---------------------------------------- */
+    "✓ Linked to the box": "✓ Koblet til boksen",
+    "Not linked — playback only": "Ikke koblet til — bare avspilling",
+    "This phone isn't linked to the box": "Telefonen er ikke koblet til boksen",
+    "This phone isn't linked to the box — on the box: Settings → Link phone":
+      "Telefonen er ikke koblet til boksen — på boksen: Innstillinger → Koble til telefon",
+    "This phone isn't linked to the box — open Vibb and link it first":
+      "Telefonen er ikke koblet til boksen — åpne Vibb og koble den til først",
+    "This phone is now linked to the box": "Telefonen er nå koblet til boksen",
+    "Enter the token shown on the box screen": "Skriv inn koden som vises på boksens skjerm",
+    "Token removed from this phone": "Koden er fjernet fra denne telefonen",
+    "This phone": "Denne telefonen",
+    "Settings, Wi-Fi, Bluetooth and shutdown need this phone to be linked to the box. On the box: <b>Settings → Link phone</b>, then scan the QR code. Playback works either way.":
+      "Innstillinger, Wi-Fi, Bluetooth og å slå av krever at telefonen er koblet til boksen. På boksen: <b>Innstillinger → Koble til telefon</b>, og skann QR-koden. Avspilling virker uansett.",
+    "Box token": "Boksens kode",
+    "Link this phone": "Koble til denne telefonen",
+    "Forget": "Glem",
+
+    /* --- language ------------------------------------------------------- */
+    "Remembered on this phone only. The box screen has its own language under Settings on the box.":
+      "Huskes bare på denne telefonen. Skjermen på boksen har sitt eget språkvalg under Innstillinger på boksen.",
+
+    /* --- library --------------------------------------------------------- */
+    "auto": "auto",
+    "newest first": "nyeste først",
+    "oldest first": "eldste først",
+    "follows @{user}": "følger @{user}",
+    "unfollow": "slutt å følge",
+    "Stop following @{user}? The section and its playlists leave the box.":
+      "Slutte å følge @{user}? Kategorien og spillelistene forsvinner fra boksen.",
+    "change logo": "bytt bilde",
+    "logo": "bilde",
+    "Category picture for the box's home screen": "Kategoribilde til boksens startskjerm",
+    "Remove the logo": "Fjern bildet",
+    "No public playlists on the profile yet — the box checks again on every sync.":
+      "Ingen offentlige spillelister på profilen ennå — boksen sjekker igjen ved hver synkronisering.",
+    "The library is empty — add the first link below.":
+      "Biblioteket er tomt — legg til den første lenken under.",
+    "{name}: logo updated": "{name}: bildet er oppdatert",
+    "Logo failed: {e}": "Bildet feilet: {e}",
+    "Could not read that image": "Kunne ikke lese bildet",
+    "Play now": "Spill nå",
+    "Playing: {name}": "Spiller: {name}",
+    "Pre-download tracks for instant playback": "Last ned sangene på forhånd, så de starter med en gang",
+    "Books downloaded to the box": "Bøker som lastes ned til boksen",
+    "Episodes kept offline": "Episoder som lagres på boksen",
+    "no pre-cache": "ikke last ned",
+    "pre-cache": "last ned",
+    "download all": "last ned alle",
+    "first {n}": "de første {n}",
+    "no offline": "ikke last ned",
+    "keep all": "behold alle",
+    "keep {n}": "behold {n}",
+    "{name}: pre-caching for instant playback": "{name}: lastes ned, så den starter med en gang",
+    "{name}: no pre-cache": "{name}: lastes ikke ned",
+    "{name}: downloading every book": "{name}: laster ned alle bøkene",
+    "{name}: downloading the first {n}": "{name}: laster ned de første {n}",
+    "{name}: keeps every episode offline": "{name}: beholder alle episodene på boksen",
+    "{name}: keeps the newest {n} offline": "{name}: beholder de {n} nyeste på boksen",
+    "{name}: no offline copies": "{name}: lagrer ingenting på boksen",
+    "Resume or always from the start": "Fortsett, eller alltid fra start",
+    "resume": "fortsett",
+    "from start": "fra start",
+    "{name}: resumes where you left off": "{name}: fortsetter der du slapp",
+    "{name}: always starts from the beginning": "{name}: starter alltid fra begynnelsen",
+    "Category": "Kategori",
+    "New category…": "Ny kategori…",
+    "New category name:": "Navn på ny kategori:",
+    "Moved “{name}” to {dest}": "Flyttet «{name}» til {dest}",
+    "Remove": "Fjern",
+    "Remove “{name}” from the library?": "Fjerne «{name}» fra biblioteket?",
+    "“{name}” follows @{user} — the box manages its contents. Pick another section.":
+      "«{name}» følger @{user} — boksen styrer innholdet. Velg en annen kategori.",
+    "Added “{name}”": "La til «{name}»",
+    "“{name}” already exists with its own content — pick a new section name for the follow.":
+      "«{name}» finnes allerede med eget innhold — velg et nytt kategorinavn.",
+    "Following @{user} — {n} public playlist(s) on the way to the box":
+      "Følger @{user} — offentlige spillelister på vei til boksen: {n}",
+
+    /* --- library: your own audio ---------------------------------------- */
+    "Your own audio": "Din egen lyd",
+    "Upload audiobooks, ripped CDs or the kids' own recordings straight to the box — no subscription, works offline. Group files into a collection, then add it below as a library entry using the folder path shown.":
+      "Last opp lydbøker, CD-er du har kopiert eller barnas egne opptak rett til boksen — uten abonnement, og det virker uten nett. Samle filene i en samling, og legg den til i biblioteket under med mappestien som vises.",
+    "Collection (e.g. Ronja)": "Samling (f.eks. Ronja)",
+    "Upload": "Last opp",
+    "network error": "nettverksfeil",
+    "{n} file": "{n} fil",
+    "{n} files": "{n} filer",
+    "Delete": "Slett",
+    "Delete the whole “{name}” collection from the box?": "Slette hele samlingen «{name}» fra boksen?",
+    "Deleted": "Slettet",
+    "{free} free on the box": "{free} ledig på boksen",
+    "Give the collection a name first": "Gi samlingen et navn først",
+    "Pick one or more files": "Velg én eller flere filer",
+    "Uploading {i}/{n}: {name}": "Laster opp {i}/{n}: {name}",
+    "Done — add it as a library entry below.": "Ferdig — legg den til i biblioteket under.",
+    "Uploaded {n} file": "Lastet opp {n} fil",
+    "Uploaded {n} files": "Lastet opp {n} filer",
+    "Failed: {e}": "Feilet: {e}",
+
+    /* --- library: add, follow -------------------------------------------- */
+    "Add": "Legg til",
+    "Section (e.g. Stories)": "Kategori (f.eks. Eventyr)",
+    "Name (what the kid sees)": "Navn (det barnet ser)",
+    "Link or folder (Spotify, NRK, RSS, /path)": "Lenke eller mappe (Spotify, NRK, RSS, /sti)",
+    "Order: automatic": "Rekkefølge: automatisk",
+    "Start at the oldest (bottom)": "Start med den eldste (nederst)",
+    "Start at the newest (top)": "Start med den nyeste (øverst)",
+    "Offline: don't download episodes": "Uten nett: ikke last ned episoder",
+    "Offline: keep newest 5": "Uten nett: behold de 5 nyeste",
+    "Offline: keep newest 10": "Uten nett: behold de 10 nyeste",
+    "Offline: keep newest 25": "Uten nett: behold de 25 nyeste",
+    "Offline: keep newest 50": "Uten nett: behold de 50 nyeste",
+    "Offline: keep all": "Uten nett: behold alle",
+    "Resume where you left off": "Fortsett der du slapp",
+    "Always start from the beginning": "Start alltid fra begynnelsen",
+    "Follow a Spotify profile": "Følg en Spotify-profil",
+    "Profile link or username": "Profillenke eller brukernavn",
+    "Section on the box (e.g. Dad's picks)": "Kategori på boksen (f.eks. Pappas favoritter)",
+    "Follow": "Følg",
+    "The section mirrors that profile's <strong>public</strong> playlists: make a playlist public in the Spotify app and it shows up on the box by itself; make it private and it disappears. Private playlists, Liked Songs and Spotify-made editorial lists are never visible. Needs the one-time Spotify API setup in install.sh.":
+      "Kategorien speiler profilens <strong>offentlige</strong> spillelister: gjør en spilleliste offentlig i Spotify-appen, så dukker den opp på boksen av seg selv; gjør den privat, så forsvinner den. Private spillelister, Likte sanger og Spotifys egne lister vises aldri. Krever Spotify API-oppsettet som gjøres én gang i install.sh.",
+
+    /* --- Storytel --------------------------------------------------------- */
+    "Storytel audiobooks": "Lydbøker fra Storytel",
+    "Add your Storytel account under Settings first.": "Legg inn Storytel-kontoen din under Innstillinger først.",
+    "Tap “Show my audiobooks” to pick what goes on the box.":
+      "Trykk «Vis lydbøkene mine» for å velge hva som skal på boksen.",
+    "Show my audiobooks": "Vis lydbøkene mine",
+    "Kids' books only": "Bare barnebøker",
+    "Section on the box (e.g. Audiobooks)": "Kategori på boksen (f.eks. Lydbøker)",
+    "One tile per series. Books download to the box and play offline — the phone only fetches them. Add a book to your shelf in the Storytel app, then check it here to send it to the box.":
+      "Én flis per serie. Bøkene lastes ned til boksen og spilles uten nett — på telefonen velger du dem bare. Legg en bok i bokhylla i Storytel-appen, og kryss den av her for å sende den til boksen.",
+    "No kids' books on the shelf — untick the filter to see all.":
+      "Ingen barnebøker i bokhylla — fjern haken for å se alle.",
+    "Nothing on your Storytel shelf yet.": "Ingenting i Storytel-bokhylla di ennå.",
+    "on the box": "på boksen",
+    "downloading {done}/{total}": "laster ned {done}/{total}",
+    "{n} book(s)": "Bøker: {n}",
+    "Add checked to the box": "Legg de avkryssede på boksen",
+    "Audiobooks": "Lydbøker",
+    "Check a series first": "Kryss av en serie først",
+    "Added {n} series — downloading to the box": "La til {n} serie(r) — lastes ned til boksen",
+    "Already on the box — download nudged": "Allerede på boksen — nedlastingen er satt i gang igjen",
+    "Connected — {n} position(s) waiting to sync": "Tilkoblet — {n} lytteposisjon(er) venter på synkronisering",
+    "Connected": "Tilkoblet",
+    "No account yet": "Ingen konto ennå",
+    "Storytel e-mail": "E-post hos Storytel",
+    "Password": "Passord",
+    "Save account": "Lagre konto",
+    "Back up listening positions to Storytel": "Sikkerhetskopier lytteposisjoner til Storytel",
+    "Forget account": "Glem konto",
+    "Stored only on the box, to download the audiobooks you pick. Positions can sync back as a backup; the box never reads them back, so a book heard on your phone won't move the box. Google/Apple sign-in accounts don't work here — use e-mail and password.":
+      "Lagres bare på boksen, for å laste ned lydbøkene du velger. Lytteposisjoner kan sendes til Storytel som sikkerhetskopi; boksen leser dem aldri tilbake, så en bok du hører på telefonen flytter ikke plassen på boksen. Kontoer med Google- eller Apple-innlogging virker ikke her — bruk e-post og passord.",
+    "E-mail and password, please": "Skriv inn e-post og passord",
+    "Storytel connected — {n} series on your shelf": "Storytel koblet til — {n} serie(r) i bokhylla di",
+    "Forget the Storytel account? Downloaded books stay on the box until you remove their tiles.":
+      "Glemme Storytel-kontoen? Nedlastede bøker blir på boksen til du fjerner dem fra biblioteket.",
+    "Storytel account forgotten": "Storytel-kontoen er glemt",
+    "Positions will back up to Storytel": "Lytteposisjoner sikkerhetskopieres til Storytel",
+    "Positions stay on the box": "Lytteposisjoner blir bare på boksen",
+
+    /* --- settings ---------------------------------------------------------- */
+    "Screen off after": "Skjerm av etter",
+    "never": "aldri",
+    "Screen brightness": "Lysstyrke på skjermen",
+    "Volume cap (child safety, every output)": "Maks volum (barnesikring, alle utganger)",
+    "Auto-off when idle": "Slå av selv når den står stille",
+    "Continue after power-on": "Fortsett etter påslag",
+    "always": "alltid",
+    "if switched off < 24 hours ago": "hvis slått av for under 24 timer siden",
+    "if switched off < 12 hours ago": "hvis slått av for under 12 timer siden",
+    "if switched off < 8 hours ago": "hvis slått av for under 8 timer siden",
+    "if switched off < 4 hours ago": "hvis slått av for under 4 timer siden",
+    "if switched off < 2 hours ago": "hvis slått av for under 2 timer siden",
+    "if switched off < 1 hour ago": "hvis slått av for under 1 time siden",
+    "never — always start in the menu": "aldri — start alltid i menyen",
+    "Browsing style (on the box screen)": "Visning (på boksens skjerm)",
+    "text menus": "tekstmenyer",
+    "one big carousel (all)": "én stor karusell (alt)",
+    "category carousel": "kategorikarusell",
+    "Wi-Fi off when no known network": "Wi-Fi av uten kjent nett",
+    "after 5 min": "etter 5 min",
+    "after 15 min": "etter 15 min",
+    "after 30 min": "etter 30 min",
+    "after 60 min": "etter 60 min",
+    "Keep Wi-Fi awake while Bluetooth plays": "Hold Wi-Fi våken når Bluetooth spiller",
+    "off (longer battery)": "av (batteriet varer lenger)",
+    "on (steadier Bluetooth)": "på (stødigere Bluetooth)",
+    "On: Wi-Fi skips its power-save naps during Bluetooth playback — fewer radio handovers that can glitch the Bluetooth chip, at the cost of roughly 15–20% shorter listening time on battery. Irrelevant when Wi-Fi is off entirely.":
+      "På: Wi-Fi tar ikke strømsparepauser mens Bluetooth spiller — færre radiobytter som kan gi hakk i Bluetooth-lyden, men omtrent 15–20 % kortere spilletid på batteri. Har ingen betydning når Wi-Fi er helt av.",
+    "Look for known Wi-Fi while off": "Let etter kjent Wi-Fi mens det er av",
+    "every 10 min": "hvert 10. min",
+    "only when I reconnect": "bare når jeg kobler til igjen",
+    "Spotify cache size": "Plass til Spotify-lagring",
+    "Spotify sound quality": "Lydkvalitet i Spotify",
+    "96 kbps (saver data)": "96 kbps (sparer data)",
+    "160 kbps (normal)": "160 kbps (normal)",
+    "320 kbps (best)": "320 kbps (best)",
+    "Changing quality restarts Spotify on the box — if music is playing it stops and resumes from the same spot on the next play. Best quality streams about twice the data of normal; already cached songs are unaffected.":
+      "Når du bytter kvalitet, starter Spotify på boksen på nytt — spiller det musikk, stopper den og fortsetter fra samme sted neste gang du trykker spill. Beste kvalitet bruker omtrent dobbelt så mye data som normal; sanger som allerede er lagret, endres ikke.",
+    "Saved": "Lagret",
+
+    /* --- settings: Spotify -------------------------------------------------- */
+    "Switch account": "Bytt konto",
+    "Soloist API key": "Soloist API-nøkkel",
+    "Save key": "Lagre nøkkel",
+    "Forget key": "Glem nøkkel",
+    "Pair with the Spotify app": "Koble til Spotify-appen",
+    "Update Spotify now": "Oppdater Spotify nå",
+    "Generated on Spotify's developer dashboard by the account this box should play for (Premium). Saved on the box only; the engine restarts with it.":
+      "Lages på Spotifys utviklersider av kontoen boksen skal spille for (Premium). Lagres bare på boksen; Spotify på boksen starter på nytt med den.",
+    "The box locks to one account so no passing phone can take it over. Switch account opens it briefly: pick the box under Devices in the Spotify app (same Wi-Fi) with the account you want — it logs in, stays remembered, and re-locks on its own.":
+      "Boksen låser seg til én konto, så ingen telefon som er innom kan ta den over. Bytt konto åpner den en kort stund: velg boksen under Enheter i Spotify-appen (samme Wi-Fi) med kontoen du vil bruke — den logger inn, huskes, og låser seg igjen av seg selv.",
+    "Needs a Soloist API key — paste it below.": "Trenger en Soloist API-nøkkel — lim den inn under.",
+    "Spotify rejected the API key — paste a new one.": "Spotify godtok ikke API-nøkkelen — lim inn en ny.",
+    "Key saved. Pick the box under Devices in the Spotify app to pair.":
+      "Nøkkelen er lagret. Velg boksen under Enheter i Spotify-appen for å koble til.",
+    "Spotify's build has expired — the box is fetching a new one.":
+      "Spotify-versjonen er utløpt — boksen henter en ny.",
+    "Spotify could not bind its audio output — check the audio stack.":
+      "Spotify fikk ikke tak i lydutgangen — sjekk lydoppsettet.",
+    "No internet — Spotify reconnects when it's back.":
+      "Ingen internett — Spotify kobler til igjen når nettet er tilbake.",
+    "Fetching the new Spotify build…": "Henter ny Spotify-versjon…",
+    "Already fetching — give it a minute": "Henter allerede — vent et minutt",
+    "Open the Spotify app on this Wi-Fi and pick the box under Devices":
+      "Åpne Spotify-appen på dette Wi-Fi-nettet og velg boksen under Enheter",
+    "Paste the API key first": "Lim inn API-nøkkelen først",
+    "Save this key in your password manager now:": "Lagre denne nøkkelen i passordbehandleren din nå:",
+    "The box keeps it but never shows it again. Use this key?":
+      "Boksen beholder den, men viser den aldri igjen. Bruke denne nøkkelen?",
+    "Key saved — Spotify engine restarting": "Nøkkelen er lagret — Spotify starter på nytt",
+    "Forget the Soloist API key? Spotify stops until a new one is saved.":
+      "Glemme Soloist API-nøkkelen? Spotify stopper til en ny er lagret.",
+    "Key forgotten": "Nøkkelen er glemt",
+    "Open for login as {user} — locking shortly…": "Åpen for innlogging som {user} — låses snart…",
+    "Open — pick the box under Devices in the Spotify app": "Åpen — velg boksen under Enheter i Spotify-appen",
+    "Locked to {user} — no one else can take the box": "Låst til {user} — ingen andre kan ta over boksen",
+    "Not logged in — tap Switch account to open for login":
+      "Ikke logget inn — trykk Bytt konto for å åpne for innlogging",
+    "Log the box out of Spotify? Afterwards, pick the box under Devices in the Spotify app with the account you want.":
+      "Logge boksen ut av Spotify? Etterpå velger du boksen under Enheter i Spotify-appen med kontoen du vil bruke.",
+    "Logged out — pick the box in the Spotify app": "Logget ut — velg boksen i Spotify-appen",
+
+    /* --- settings: Bluetooth -------------------------------------------------- */
+    "Bluetooth speaker": "Bluetooth-høyttaler",
+    "Scan for new": "Søk etter nye",
+    "Pair nearest": "Koble til nærmeste",
+    "Pair from car": "Koble til fra bilen",
+    "Put the speaker in pairing mode first. “Scan” lists nearby devices so you can pick one; “Pair nearest” automatically connects to the single audio device in pairing mode (~30–60 s). “Pair from car” makes the box visible for ~2 minutes — start the pairing from the car’s Bluetooth menu, then pick the car as speaker when it appears above.":
+      "Sett høyttaleren i paringsmodus først. «Søk etter nye» viser enheter i nærheten, så du kan velge en; «Koble til nærmeste» kobler automatisk til den ene lydenheten som står i paringsmodus (~30–60 s). «Koble til fra bilen» gjør boksen synlig i ~2 minutter — start tilkoblingen fra Bluetooth-menyen i bilen, og velg bilen som høyttaler når den dukker opp over.",
+    "Active: {name} (connected)": "Aktiv: {name} (tilkoblet)",
+    "Active: {name} (not connected now)": "Aktiv: {name} (ikke tilkoblet nå)",
+    "No speaker selected yet.": "Ingen høyttaler valgt ennå.",
+    "paired": "paret",
+    "not a speaker": "ikke en høyttaler",
+    "Active": "Aktiv",
+    "Connect": "Koble til",
+    "Connecting to {name} …": "Kobler til {name} …",
+    "Disconnect": "Koble fra",
+    "Disconnecting …": "Kobler fra …",
+    "Rename": "Gi nytt navn",
+    "Name for this speaker (blank resets to the factory name):":
+      "Navn på denne høyttaleren (tomt felt gir fabrikknavnet tilbake):",
+    "Name for this device (blank resets to the factory name):":
+      "Navn på denne enheten (tomt felt gir fabrikknavnet tilbake):",
+    "Renaming …": "Gir nytt navn …",
+    "Forget “{name}”? This removes the pairing.": "Glemme «{name}»? Da fjernes paringen.",
+    "Forgetting …": "Glemmer …",
+    "Failed": "Feilet",
+    "Pairing …": "Kobler til …",
+    "Scanning and pairing the nearest speaker …": "Søker og kobler til nærmeste høyttaler …",
+    "Visible … (~2 min)": "Synlig … (~2 min)",
+    "Box is visible — start the pairing from the car’s Bluetooth menu …":
+      "Boksen er synlig — start tilkoblingen fra Bluetooth-menyen i bilen …",
+    "Scanning … (~25 s)": "Søker … (~25 s)",
+    "No new devices found — is the speaker in pairing mode and nearby?":
+      "Fant ingen nye enheter — står høyttaleren i paringsmodus og i nærheten?",
+    "Pair and connect": "Koble til",
+    "Pairing and connecting to {name} …": "Kobler til {name} …",
+
+    /* --- settings: Wi-Fi ---------------------------------------------------- */
+    "Scan for networks": "Søk etter nett",
+    "Reconnect": "Koble til igjen",
+    "Setup hotspot": "Oppsett-hotspot",
+    "Stop hotspot": "Stopp hotspot",
+    "Add network by name (SSID)": "Legg til nett med navn (SSID)",
+    "Password (blank = open network)": "Passord (tomt = åpent nett)",
+    "Save network": "Lagre nett",
+    "“Save network” stores it without needing it in range — pre-add the cabin or grandparent Wi-Fi before travelling, and the box joins it by itself on arrival. Joining another network moves the box: reconnect your phone to that network and reopen this page (vibb.local or the new IP). “Reconnect” turns the radio back on and restarts the auto-off timer — same as toggling Wi-Fi on from the box’s screen.":
+      "«Lagre nett» lagrer nettet uten at det må være i nærheten — legg inn Wi-Fi på hytta eller hos besteforeldrene før dere reiser, så kobler boksen seg til selv når dere kommer fram. Når boksen kobler til et annet nett, flytter den seg dit: koble telefonen til det samme nettet og åpne siden på nytt (vibb.local eller den nye IP-adressen). «Koble til igjen» slår radioen på igjen og starter tiden til Wi-Fi slår seg av på nytt — det samme som å slå på Wi-Fi fra skjermen på boksen.",
+    "Setup hotspot active: {ssid}": "Oppsett-hotspot aktiv: {ssid}",
+    "Connected to {ssid} ({ip})": "Koblet til {ssid} ({ip})",
+    "no IP": "ingen IP",
+    "getting IP …": "henter IP …",
+    "On — not connected to any network": "På — ikke koblet til noe nett",
+    "Wi-Fi is off": "Wi-Fi er av",
+    "Start the setup hotspot? The box LEAVES the current network — connect your phone to the hotspot (see the name/password in the next toast) to reach this page again.":
+      "Starte oppsett-hotspot? Boksen FORLATER nettet den er på — koble telefonen til hotspoten (navn og passord står i neste melding) for å nå denne siden igjen.",
+    "Hotspot: {ssid} — password: {password}": "Hotspot: {ssid} — passord: {password}",
+    "Hotspot failed": "Hotspot feilet",
+    "Hotspot stopped": "Hotspot stoppet",
+    "Lost contact — the box is now the hotspot; join it and reload.":
+      "Mistet kontakten — boksen er nå hotspoten; koble til den og last siden på nytt.",
+    "Turn Wi-Fi off? This page loses contact with the box until Wi-Fi is back on (via the screen or a reboot).":
+      "Slå av Wi-Fi? Denne siden mister kontakten med boksen til Wi-Fi er på igjen (fra skjermen eller etter en omstart).",
+    "Turn Wi-Fi off": "Slå av Wi-Fi",
+    "Turn Wi-Fi on": "Slå på Wi-Fi",
+    "Wi-Fi on": "Wi-Fi på",
+    "Wi-Fi off": "Wi-Fi av",
+    "WPA password must be 8-63 characters": "WPA-passord må ha 8–63 tegn",
+    "Wi-Fi on — reconnecting…": "Wi-Fi på — kobler til igjen…",
+    "Scanning …": "Søker …",
+    "Scan failed": "Søket feilet",
+    "No networks found.": "Fant ingen nett.",
+    "saved": "lagret",
+    "Join": "Koble til",
+    "Forget the saved network “{ssid}”?": "Glemme det lagrede nettet «{ssid}»?",
+    "Forgotten": "Glemt",
+    "Password for “{ssid}”:": "Passord for «{ssid}»:",
+    "Joining {ssid} … the box may move networks (reconnect your phone if this page stops responding)":
+      "Kobler til {ssid} … boksen kan bytte nett (koble telefonen til det samme nettet hvis siden slutter å svare)",
+    "Lost contact — if the box joined the new network, reconnect your phone to it and reload.":
+      "Mistet kontakten — hvis boksen byttet til det nye nettet, koble telefonen til det og last siden på nytt.",
+
+    /* --- settings: system ------------------------------------------------------ */
+    "System": "System",
+    "Restart": "Start på nytt",
+    "Shut down": "Slå av",
+    "Shut down the box?": "Slå av boksen?",
+    "Shutting down …": "Slår av …",
+    "Restart the box?": "Starte boksen på nytt?",
+    "Restarting …": "Starter på nytt …",
+    "unknown": "ukjent",
+    "charging": "lader",
+    "Battery voltage": "Batterispenning",
+    "Charge current": "Ladestrøm",
+    "Power draw": "Strømforbruk",
+    "On battery": "På batteri",
+    "{h} h {m} min": "{h} t {m} min",
+    "SD card free": "Ledig på SD-kort",
+    "{free} of {total}": "{free} av {total}",
+    "Podcast cache": "Podkast lagret",
+    "Spotify cache": "Spotify lagret",
+    "on (not connected)": "på (ikke tilkoblet)",
+    "off": "av",
+    "CPU temp": "CPU-temp",
+    "Box": "Boks",
+
+    /* --- backup (the card in Settings, and backup.html) ---------------------- */
+    "Backup": "Sikkerhetskopi",
+    "Keep a copy of the library, settings, logins and every child’s place in every book — so a dead SD card costs an evening, not the whole box.":
+      "Ta vare på en kopi av biblioteket, innstillingene, innloggingene og hvor hvert barn er i hver bok — så et ødelagt SD-kort koster en kveld, ikke hele boksen.",
+    "Backup & restore …": "Sikkerhetskopi og gjenoppretting …",
+    "Vibb — Backup": "Vibb — Sikkerhetskopi",
+    "Backs up the library, settings, RFID cards, the Storytel and Spotify logins, and every child's place in every book. Downloaded audio is left out — it can be fetched again.":
+      "Tar kopi av biblioteket, innstillingene, RFID-kortene, innloggingene til Storytel og Spotify, og hvor hvert barn er i hver bok. Nedlastet lyd tas ikke med — den kan hentes på nytt.",
+    "Status": "Status",
+    "Checking…": "Sjekker…",
+    "Where backups go": "Hvor kopiene lagres",
+    "Backups are stored with <strong>restic</strong>, which encrypts them before they leave the box. restic reaches your storage through <strong>rclone</strong>, so any provider rclone supports works — S3, Backblaze B2, Nextcloud/WebDAV, Jottacloud, Drive, Dropbox, SFTP.":
+      "Kopiene lagres med <strong>restic</strong>, som krypterer dem før de forlater boksen. restic når lagringen din gjennom <strong>rclone</strong>, så alle leverandører rclone støtter virker — S3, Backblaze B2, Nextcloud/WebDAV, Jottacloud, Drive, Dropbox, SFTP.",
+    "On your own computer run <code>rclone config</code> to create a remote (that step also handles providers that need a browser login), then paste the resulting block from <code>rclone.conf</code> below.":
+      "Kjør <code>rclone config</code> på din egen datamaskin for å lage et lagringssted («remote») — der ordnes også leverandører som krever innlogging i nettleser. Lim så inn blokken du får i <code>rclone.conf</code> under.",
+    "rclone remote config": "rclone-oppsett for lagringsstedet",
+    "Folder in that remote": "Mappe på lagringsstedet",
+    "Repository password": "Passord for kopiene",
+    "encrypts the backup": "krypterer sikkerhetskopien",
+    "This password encrypts the repository. <strong>Write it down.</strong> Without it the backup cannot be read — not by us, not by anyone. It is stored on the box so backups can run unattended.":
+      "Dette passordet krypterer kopiene. <strong>Skriv det ned.</strong> Uten det kan sikkerhetskopien ikke leses — ikke av oss, ikke av noen. Det lagres på boksen, så kopieringen kan gå av seg selv.",
+    "Save and connect": "Lagre og koble til",
+    "Back up now": "Ta kopi nå",
+    "Backups also run on their own a few times a day.": "Boksen tar også kopi av seg selv noen ganger om dagen.",
+    "Restore": "Gjenopprett",
+    "Replaces this box's library, settings, logins and bookmarks with a saved copy, then <strong>reboots</strong>. The box keeps its own QR code — restoring never brings back an old one — and a Bluetooth speaker has to be paired again.":
+      "Erstatter bibliotek, innstillinger, innlogginger og bokmerker på denne boksen med en lagret kopi, og <strong>starter boksen på nytt</strong>. Boksen beholder sin egen QR-kode — en gjenoppretting henter aldri tilbake en gammel — og Bluetooth-høyttaleren må kobles til på nytt.",
+    "Backup to restore": "Kopi som skal gjenopprettes",
+    "Show backups": "Vis kopier",
+    "Press “Show backups”": "Trykk «Vis kopier»",
+    "Restore and reboot": "Gjenopprett og start på nytt",
+    "No storage connected yet — set one up below.": "Ingen lagring koblet til ennå — sett den opp under.",
+    "Connected to {repo}": "Koblet til {repo}",
+    "last backup {when}": "siste kopi {when}",
+    "no successful backup yet": "ingen vellykket kopi ennå",
+    "last attempt failed: {e}": "siste forsøk feilet: {e}",
+    "No backups yet": "Ingen kopier ennå",
+    "Enter a repository password": "Skriv inn et passord for kopiene",
+    "your remote": "ditt lagringssted",
+    "Save this in your password manager now:": "Lagre dette i passordbehandleren din nå:",
+    "Repository password:": "Passord for kopiene:",
+    "Backup location:": "Lagringssted:",
+    "Without this password the backup cannot be read — not by us, not by anyone. It is the one thing that is not in the backup itself.":
+      "Uten dette passordet kan sikkerhetskopien ikke leses — ikke av oss, ikke av noen. Det er det eneste som ikke ligger i selve kopien.",
+    "Use this password?": "Bruke dette passordet?",
+    "Storage connected": "Lagring koblet til",
+    "Backing up…": "Tar kopi…",
+    "Backed up {n} files.": "Tok kopi av {n} filer.",
+    "No backup selected": "Ingen kopi valgt",
+    "Replace this box's library, settings, logins and bookmarks with the selected backup, then reboot?":
+      "Erstatte bibliotek, innstillinger, innlogginger og bokmerker på denne boksen med den valgte kopien, og starte på nytt?",
+    "Restoring…": "Gjenoppretter…",
+    "Restored {n} files — the box is rebooting.": "Gjenopprettet {n} filer — boksen starter på nytt.",
+    "Loading…": "Laster…",
+  };
+
+  const LANGS = ["no", "en"];
+  const LANG_KEY = "vibb.lang";
+
+  /* localStorage can be absent or throw (Safari private browsing) — the
+     page must still come up, in the phone's own language. Only the READ
+     lives here (backup.html has no app.js); app.js stores the choice
+     through its own storeSet(). */
+  function stored() {
+    try { return root.localStorage.getItem(LANG_KEY) || ""; }
+    catch (e) { return ""; }
+  }
+
+  function phoneLang() {
+    let l = "";
+    try { l = String(root.navigator.language || "").toLowerCase(); }
+    catch (e) { /* no navigator */ }
+    return /^(nb|nn|no)(-|$)/.test(l) ? "no" : "en";
+  }
+
+  let LANG = LANGS.includes(stored()) ? stored() : phoneLang();
+
+  function T(text, holes) {
+    let out = text;
+    if (LANG === "no" && Object.prototype.hasOwnProperty.call(NO, text)) {
+      out = NO[text];
+    }
+    if (!holes) return out;
+    return out.replace(/\{(\w+)\}/g,
+      (m, k) => (k in holes ? String(holes[k]) : m));
+  }
+
+  const squash = (s) => String(s || "").replace(/\s+/g, " ").trim();
+
+  /* One kind of mark: read the English (once), write the translation. */
+  function each(doc, attr, read, write) {
+    doc.querySelectorAll("[" + attr + "]").forEach((el) => {
+      let key = el.getAttribute(attr);
+      if (!key) {
+        key = squash(read(el));
+        el.setAttribute(attr, key);
+      }
+      if (key) write(el, T(key));
+    });
+  }
+
+  function apply() {
+    const doc = root.document;
+    if (!doc) return;
+    doc.documentElement.lang = LANG === "no" ? "nb" : "en";
+    each(doc, "data-i18n",
+      (el) => el.textContent, (el, s) => { el.textContent = s; });
+    each(doc, "data-i18n-html",
+      (el) => el.innerHTML, (el, s) => { el.innerHTML = s; });
+    each(doc, "data-i18n-placeholder",
+      (el) => el.getAttribute("placeholder"),
+      (el, s) => el.setAttribute("placeholder", s));
+    each(doc, "data-i18n-title",
+      (el) => el.getAttribute("title"),
+      (el, s) => el.setAttribute("title", s));
+  }
+
+  function setLang(lang) {
+    LANG = LANGS.includes(lang) ? lang : "en";
+    apply();
+    return LANG;
+  }
+
+  const api = { T, apply, setLang, lang: () => LANG, LANG_KEY, LANGS, NO };
+  root.VIBB_I18N = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+
+  /* Loaded at the end of <body>, so the page is already there. */
+  apply();
+})(typeof window !== "undefined" ? window : globalThis);
