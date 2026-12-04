@@ -1633,6 +1633,7 @@ class EventSocket:
                 fails = 0
                 continue
             uid = self.s.uid
+            got, up = 0, time.monotonic()
             try:
                 with _cache_lock:
                     rec = _load_cache()["players"].get(uid)
@@ -1641,7 +1642,7 @@ class EventSocket:
                 self.uid, self.ip = uid, rec["ip"]
                 self._setup(rec["ip"], uid)
                 fails = 0
-                quiet = time.monotonic()
+                quiet = up = time.monotonic()
                 asked = False
                 while self._want() and self.s.uid == uid:
                     try:
@@ -1656,11 +1657,23 @@ class EventSocket:
                             asked = True
                         continue
                     quiet, asked = time.monotonic(), False
+                    # AM-141: a healthy socket used to be silent in the
+                    # journal — "subscribed", then nothing, whether events
+                    # flowed or not. One line for the first, one at the end.
+                    got += 1
+                    if got == 1:
+                        log(f"events: first event "
+                            f"({self._hdr(m).get('type') or self._hdr(m).get('response') or '?'}) "
+                            f"{time.monotonic() - up:.0f}s after subscribing")
                     self._on_message(m)
+                log(f"events: closed — the session is over "
+                    f"({got} events in {time.monotonic() - up:.0f}s)")
             except Exception as e:
                 if self.healthy or fails == 0:
                     log(f"events: off ({e.__class__.__name__}: "
-                        f"{str(e)[:60]}) — polling carries on")
+                        f"{str(e)[:60]}) — polling carries on"
+                        + (f" ({got} events in {time.monotonic() - up:.0f}s)"
+                           if self.healthy else ""))
                 fails += 1
             self._close()
             if self._want():
