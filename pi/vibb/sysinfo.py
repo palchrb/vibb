@@ -374,6 +374,27 @@ def _battery_runtime_tracker(ledger=None):
             log(f"battery runtime tracker error: {e!r}")
 
 
+def flush_runtime(ledger=None):
+    """On the way down (SIGTERM): the counter's minutes since its last
+    write, and the ledger's with them (AM-153). The flush window exists to
+    spare the SD card while the box runs; a box that is switched off
+    several times per charge lost up to five minutes of it each time, and
+    a session shorter than the window was never counted at all — for a
+    ledger whose whole point is hours per charge, a steady undercount.
+    One write, when the box is going off anyway."""
+    mem = _RUNTIME_MEM
+    try:
+        if mem is not None and mem[0] is not None:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            tmp = BATT_RUNTIME_FILE + ".term"   # not the tracker's own .tmp:
+            with open(tmp, "w") as f:           # it may be mid-write
+                json.dump({"accum": int(mem[0]), "last_pct": mem[1]}, f)
+            os.replace(tmp, BATT_RUNTIME_FILE)
+    except Exception as e:
+        log(f"battery runtime flush error: {e!r}")
+    _ledger(ledger, "flush")
+
+
 def spotify_cache_dir():
     """Where the Spotify engine keeps its audio cache: go-librespot's dir, or
     soloistd's CacheDirectory under soloist (owner 2026-09-06: the PWA showed

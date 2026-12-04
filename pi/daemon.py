@@ -6322,6 +6322,7 @@ def _on_term(*_args):
     _sonos_on_term()
     if _BTCRASH[0] is not None:
         _BTCRASH[0].flush()        # the Bluetooth minutes since the last write
+    _sysinfo.flush_runtime(_BATTLEDGER[0])   # and the battery's (AM-153)
     os._exit(0)
 
 

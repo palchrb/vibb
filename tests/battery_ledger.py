@@ -442,4 +442,45 @@ assert en["new"] == [["This charge", "0 min on"]], en["new"]
 assert en["off"] == [] and no["off"] == []
 print("11. the System card: this charge and the last one, in both languages OK")
 
+# --- 12. switched off properly: the unflushed minutes are written ---------
+os.replace = replace
+s.pisugar_get = lambda prop: READ[0][prop]
+led = new_ledger("boot-9")
+run(led, [(True, 100.0, "idle"), (True, 100.0, "idle"),   # a clean slate
+          (False, 100.0, "bt"),      # flushed
+          (False, 99.8, "bt"),
+          (False, 99.7, "bt")])      # two minutes still only in memory
+assert counter() == 60 and disk()["current"]["on_s"] == 60
+del WRITES[:]
+s.flush_runtime(led)                 # what SIGTERM does
+assert WRITES == [RT, LG], WRITES
+assert counter() == 180 == disk()["current"]["on_s"], (counter(), disk())
+assert disk()["current"]["last_pct"] == 99.7
+del WRITES[:]
+s.flush_runtime(led)
+assert WRITES == [RT], "nothing new: the ledger is not written twice"
+# on the charger there is no counter to write, and none is made
+run(led, [(True, 99.9, "idle"), (True, 100.0, "idle")])
+assert counter() is None
+del WRITES[:]
+s.flush_runtime(led)
+assert RT not in WRITES and counter() is None, WRITES
+# a ledger that fails does not stop the counter's own write, and nothing
+# escapes into the signal handler
+run(led, [(False, 100.0, "bt"), (False, 99.9, "bt")])
+
+
+class Broken:
+    def flush(self):
+        raise RuntimeError("no")
+
+
+s.flush_runtime(Broken())
+assert counter() == 120, counter()
+s.flush_runtime(None)                # switched off: only the counter
+import inspect  # noqa: E402
+term = inspect.getsource(daemon._on_term)
+assert "flush_runtime(_BATTLEDGER[0])" in term, "SIGTERM must flush both"
+print("12. a clean shutdown writes the minutes since the last flush OK")
+
 print("\nall battery_ledger checks passed")
