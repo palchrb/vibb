@@ -14,7 +14,7 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.environ["VIBB_STATE"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(REPO, "pi"))
-from vibb import backup, soloist_update  # noqa: E402
+from vibb import backup  # noqa: E402
 
 ST = {}
 
@@ -39,8 +39,7 @@ def busy(**st):
 
 
 assert busy(playing=True, source="sonos", output="hat") is False
-assert soloist_update._busy() is False, "the updater borrows the same predicate"
-print("1. playing on Sonos: not busy (backup and updater may run) OK")
+print("1. playing on Sonos: not busy (the backup may run) OK")
 assert busy(playing=True, source="spotify", output="hat") is True
 assert busy(playing=True, source="mpv", output="hat") is True
 print("2. the box's own playback still holds them OK")

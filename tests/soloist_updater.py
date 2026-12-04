@@ -169,6 +169,8 @@ U.clock_trusted = lambda: False
 assert U.update(URL, BIN)["why"] == "clock" and CDN["hits"] == []
 U.clock_trusted = lambda: True
 U._busy = lambda: True
+U.WAIT_BUSY_S = 0
+U._urgent = lambda dest: False
 assert U.update(URL, BIN)["why"] == "busy" and CDN["hits"] == []
 U._busy = lambda: False
 U.update(URL, BIN, budget_s=30)

@@ -228,12 +228,64 @@ def install(archive, dest=BIN):
     return version
 
 
+# AM-143 (owner 2026-12-04): the DOWNLOAD only stays off the air while a
+# Bluetooth speaker is actually playing (wifi load next to a live A2DP
+# stream is the stutter/firmware-crash class) or a warm pass owns the
+# engine. It borrowed the backup's wider predicate before — any playback,
+# a silent BT link, a button press two minutes ago — and a box that is
+# mostly in use when its timer fires skipped run after run. The SWAP was
+# never the problem: the binary is replaced on disk under the running
+# engine, and the sidecar restarts the child at its next idle moment or
+# the next boot (AM-52).
+WAIT_BUSY_S = float(os.environ.get("VIBB_SOLOIST_UPDATE_WAIT_S", "900"))
+WAIT_POLL_S = float(os.environ.get("VIBB_SOLOIST_UPDATE_WAIT_POLL_S", "30"))
+# this close to the expiry nothing holds the download: a minute of
+# possible stutter beats a box with no Spotify at all
+URGENT_DAYS_LEFT = int(os.environ.get("VIBB_SOLOIST_UPDATE_URGENT_DAYS", "7"))
+DAEMON_URL = os.environ.get("VIBB_DAEMON_URL", "http://127.0.0.1:3679")
+
+
 def _busy():
+    """"a2dp" | "warming" | None. Fails open, like every busy check here."""
     try:
-        from vibb.backup import _box_busy
-        return _box_busy()
+        with urllib.request.urlopen(DAEMON_URL + "/status", timeout=5) as r:
+            st = json.loads(r.read() or b"{}")
     except Exception:
-        return False
+        return None
+    if st.get("warming"):
+        return "warming"
+    if st.get("playing") and st.get("output") == "bt":
+        return "a2dp"
+    return None
+
+
+def _urgent(dest):
+    if not os.path.exists(dest):
+        return True
+    days = _installed_days_left()
+    return days is not None and days <= URGENT_DAYS_LEFT
+
+
+def _wait_not_busy(dest):
+    """True when the download may go ahead. Waits out a Bluetooth session
+    for up to WAIT_BUSY_S instead of giving the whole 6 h slot away."""
+    t0 = time.monotonic()
+    said = False
+    while True:
+        why = _busy()
+        if not why:
+            return True
+        if _urgent(dest):
+            log(f"box is busy ({why}) but the installed build is about to "
+                "expire — going ahead")
+            return True
+        if time.monotonic() - t0 >= WAIT_BUSY_S:
+            log(f"box is busy ({why}) — skipping this run")
+            return False
+        if not said:
+            log(f"box is busy ({why}) — waiting up to {WAIT_BUSY_S:.0f}s for it to end")
+            said = True
+        time.sleep(WAIT_POLL_S)
 
 
 def _installed_days_left():
@@ -282,8 +334,7 @@ def update(url=URL, dest=BIN, budget_s=BUDGET_S, force=False):
     if not clock_trusted():
         log("clock not trusted yet (no RTC) — skipping this run")
         return {"result": "skipped", "why": "clock"}
-    if not force and _busy():
-        log("box is busy (audio or hands on it) — skipping this run")
+    if not force and not _wait_not_busy(dest):
         return {"result": "skipped", "why": "busy"}
     # ONE updater at a time. install.sh enables the timer (which fires at
     # once when the box has been up > OnBootSec) and then runs the forced
