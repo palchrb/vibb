@@ -162,6 +162,11 @@ LISTING_TRUST_S = float(os.environ.get("VIBB_LISTING_TRUST_S", str(24 * 3600)))
 WARM_LEDGER_TTL_S = 30 * 24 * 3600     # Soloist's own eviction is invisible: re-walk after this
 WARM_MAX_STALLS = 3
 LEDGER_V = 2                           # AM-85: v1 rows called a one-window order 'complete'
+# AM-157: rows BEHIND the row a context landed on are walked back to, one
+# `seek 0` + `skip_prev` a step. Bounded twice over, on top of the pass's own
+# budget: so many steps, so many seconds of stepping (dwells not counted)
+WARM_BACK_MAX_SKIPS = WALK_MAX_SKIPS
+WARM_BACK_MAX_S = float(os.environ.get("VIBB_WARM_BACK_MAX_S", "60"))
 PREFETCH_BLOCK_B = 131168              # one 128 KiB block + 96 B header: the next item's prefetch
 TAIL_MAX_B = 64 * 1024                 # growth below this on an OLD file is a late tail, not a fetch (AM-81: 17 KB)
 
@@ -1385,6 +1390,130 @@ class Engine:
         e["warmed"] = [u for u in e["warmed"] if u not in gone]
         log(f"warm: {uri}: {len(gone)} trailing rows gone from the list")
 
+    def _rows_before(self, uri, e, order):
+        """AM-157: standing on the FIRST remembered row — does the list begin
+        earlier? A context that lands late is remembered from a window, and
+        `previous` shows 10 rows at most (AM-59). Rows the queue shows before
+        the first remembered one go in FRONT of the order (never appended:
+        _remember's window rule would put them after the last row), and the
+        order is not 'complete' until a pass has warmed them. Returns how
+        many; 0 when nothing lies before it — or Soloist did not answer."""
+        try:
+            tracks, _fresh = self._step(self._queue_rows)
+        except OSError:
+            return 0
+        seen = [t["uri"] for t in (tracks or [])]
+        if not order or order[0] not in seen:
+            return 0
+        add = []
+        for u in seen[:seen.index(order[0])]:
+            if u not in order and u not in add:
+                add.append(u)
+        if not add:
+            return 0
+        for t in tracks:
+            if t["uri"] in add:
+                self.meta[t["uri"]] = t["track"]
+        order[:0] = add
+        e["complete"] = False
+        rec = self.orders.get(uri)
+        if rec:
+            rec["tracks"] = list(order)
+            rec["remembered_at"] = time.time()
+            rec["complete"] = False
+            try:
+                _save_json(_order_path(uri), rec)
+                _save_json(os.path.join(STORE_DIR, "meta.json"), self.meta)
+            except OSError as ex:
+                log(f"store: {ex!r}")
+        log(f"warm: {uri}: {len(add)} rows before the first remembered row")
+        return len(add)
+
+    def _warm_back(self, uri, e, gen, order, land, items, stalls):
+        """AM-157: the rows BEHIND the row the context landed on. `play
+        uri=<show>` does not start a show at its first row (the Zero,
+        2026-12-04: both shows landed on their LAST row, 2 and 1 rows behind
+        unwarmed, every pass "partial"), and the forward walk cannot reach
+        what lies before. Called where that walk met the context's end:
+        from the row it stands on, one `seek 0` + `skip_prev` a step (the
+        seek so that prev means "previous", not "restart this one" —
+        _walk_to's rule, sent before EVERY step here because the pass plays
+        while it walks), a dwell on every wanted row, on to the earliest
+        one. Backwards only: a step that does not land on an earlier row of
+        the remembered order ends it (the first row, a skip nobody answers,
+        or the end of what `skip_prev` can reach — Soloist shows 10 rows of
+        history, how far it can step back is not measured). No restart of
+        the context either: for a show that lands on the same late row.
+        One journal line says how it went. Returns (items, verdict):
+        "stalled" after WARM_MAX_STALLS as in the forward walk, else None —
+        the caller's `left` decides between "done" and "partial"."""
+        def wanted(i):
+            return [u for u in order[:i] if u not in e["warmed"] and u not in e["unavailable"]]
+        cur = self._current_uri()
+        if cur not in order or land not in order or not wanted(order.index(land)):
+            return items, None               # a list that began at its first row: nothing new
+        start, steps, got, spent, looked, why = cur, 0, 0, 0.0, None, None
+        while True:
+            self._check(gen)
+            i = order.index(cur)
+            want = wanted(min(i, order.index(land)))
+            if not want and i == 0 and looked != cur:
+                looked = cur
+                n = self._rows_before(uri, e, order)
+                if n:
+                    self.warm["n"] = (self.warm.get("n") or 0) + n
+                    continue
+            if not want:
+                break
+            if items >= WARM_PASS_MAX_ITEMS:
+                why = "the pass's item budget is spent"
+            elif steps >= WARM_BACK_MAX_SKIPS:
+                why = f"{WARM_BACK_MAX_SKIPS} steps is the cap"
+            elif spent >= WARM_BACK_MAX_S:
+                why = f"{WARM_BACK_MAX_S:.0f}s of stepping is the cap"
+            if why:
+                break
+            t0 = time.monotonic()
+            since = self.mark()
+            before = self._cache_files()
+            self._step(self.cmd, "seek", position_ms=0)
+            ok, _r = self._step(self.cmd, "skip_prev")
+            if not ok:
+                why = "skip_prev was not answered"
+                break
+            self.wait_event("track_changed", WALK_STEP_WAIT_S, since)
+            spent += time.monotonic() - t0
+            now = self._current_uri()
+            if now == cur:
+                why = "skip_prev did not move"
+                break
+            if now not in order or order.index(now) >= i:
+                why = f"skip_prev landed on {now}, not on an earlier row"
+                break
+            cur = now
+            steps += 1
+            if cur not in want:
+                continue                      # a warm row on the way: no dwell
+            verdict = self._dwell(gen, self._current_duration(), before)
+            items += 1
+            self.warm["idx"] = items
+            log(f"warm: {cur}: {verdict}")
+            if verdict in ("fetched", "cached"):
+                if cur not in e["warmed"]:
+                    e["warmed"].append(cur)
+                stalls = 0
+                got += 1
+            else:
+                stalls += 1
+                log(f"warm: {cur} stalled ({stalls}/{WARM_MAX_STALLS})")
+                if stalls >= WARM_MAX_STALLS:
+                    self._ledger_save()
+                    return items, "stalled"
+            self._ledger_save()
+        log(warm_back_line(uri, order, start, cur, steps, got,
+                           len(wanted(order.index(cur))), why))
+        return items, None
+
     def _warm_one(self, uri):
         """One context: decide from the ledger, own the child if needed, play
         it on the null sink and dwell per track (AM-71). Returns the result."""
@@ -1418,6 +1547,10 @@ class Engine:
         self._check(gen)
         # the whole list at its start (AM-60) — order + meta + fingerprint
         rows = self._snapshot_listing(uri)
+        # AM-157: the row the context LANDED on. A playlist starts at its
+        # first row; a show starts wherever Spotify resumes it, and what lies
+        # before that row is out of the forward walk's reach
+        land = self._current_uri()
         rec = self.orders.get(uri) or {}
         order = list(rec.get("tracks") or [])
         if rows is not None:
@@ -1457,6 +1590,8 @@ class Engine:
             return "done"
         items = 0
         stalls = 0
+        at_end = False                        # the forward walk met the context's end
+        ends = None                           # ... on a row it did not want (AM-148)
         while targets and items < WARM_PASS_MAX_ITEMS:
             self._check(gen)
             cur = self._current_uri()
@@ -1464,12 +1599,14 @@ class Engine:
                 # walk to the next wanted item; a whole file is skipped through
                 # in a beat, and a skip lands the prefetch block only
                 if self._queue_ends():
-                    # AM-148: say where the walk met the end, BEFORE the
-                    # trim rewrites the order (one line, this break only)
-                    line = warm_ends_line(uri, order, e["warmed"], e["unavailable"], cur)
-                    if line:
-                        log(line)
+                    # AM-148: where the walk met the end, as the order and
+                    # the ledger stood BEFORE the trim rewrites them. The
+                    # line is logged after the walk back (AM-157), and only
+                    # for what is still unwarmed then (this break only)
+                    tail = order[order.index(cur) + 1:] if cur in order else []
+                    ends = (cur, tail, [u for u in tail if u in e["warmed"]])
                     self._trim_after(uri, e, order, cur)
+                    at_end = True
                     break
                 since = self.mark()
                 before = self._cache_files()
@@ -1507,6 +1644,7 @@ class Engine:
                     log(f"warm: {uri}: list grew to {len(order)} rows")
             if self._queue_ends():
                 self._trim_after(uri, e, order, cur)
+                at_end = True
                 break
             since = self.mark()
             before = self._cache_files()
@@ -1514,11 +1652,26 @@ class Engine:
             if not ok:
                 break
             self.wait_event("track_changed", 10, since)
+        if at_end:
+            # AM-157: the end is behind us — now the rows before the landing
+            # row, backwards. After the trim, and never forward again: the
+            # trim only ever sees the row the FORWARD walk ended on
+            items, verdict = self._warm_back(uri, e, gen, order, land, items, stalls)
+            if verdict:
+                return verdict
+        if ends:
+            line = warm_ends_line(uri, order + ends[1], e["warmed"] + ends[2],
+                                  e["unavailable"], ends[0])
+            if line:
+                log(line)
         self._step(self.cmd, "pause")
         left = [u for u in order if u not in e["warmed"] and u not in e["unavailable"]]
         if not left:
             # the walk reached the context's end with every row warmed: the
-            # remembered order IS the list
+            # remembered order IS the list. (After a walk back too: the end
+            # was met before it began, and where it stood on the first
+            # remembered row it asked what lies before — rows found there
+            # are in the order now, unwarmed ones keep the pass off "done".)
             e["complete"] = True
             rec = self.orders.get(uri)
             if rec:
@@ -1917,16 +2070,35 @@ def play_timing_line(uri, target, order, warmed, ctx_s, walk, total_s, go_s=None
     return ", ".join(out)
 
 
+def warm_back_line(uri, order, start, cur, steps, got, behind, why):
+    """AM-157 — the one journal line of a walk back (Engine._warm_back):
+    from which row to which, in how many steps, how many rows it warmed;
+    or, when it had to stop with wanted rows still behind it, where it
+    stopped, why, and how many those are. Rows are counted in the
+    remembered order as it stands when the walk ends."""
+    def row(u):
+        return f"row {order.index(u) + 1}/{len(order)}" if u in order else f"row ?/{len(order)}"
+    if why is None:
+        return (f"warm: {uri}: walked back {steps} steps from {row(start)} to {row(cur)}, "
+                f"{got} rows warmed")
+    return (f"warm: {uri}: walk back stopped at {cur} ({row(cur)}) after {steps} steps: "
+            f"{why} — {behind} rows behind unwarmed")
+
+
 def warm_ends_line(uri, order, warmed, unavailable, cur):
-    """AM-148, CAPTURE ONLY — the one journal line for a pass whose
-    forward-only walk meets the context's end with rows still unwarmed.
-    Two Spotify shows end every pass as "partial"; this settles why:
+    """AM-148 — the one journal line for a pass whose forward walk met the
+    context's end on a row it did not want, with rows STILL unwarmed when
+    the pass ends. It settled why two Spotify shows ended every pass as
+    "partial":
       - the last row with rows BEHIND it unwarmed: `play uri=<show>`
-        lands late in the list and the walk can never reach what lies
-        before it;
+        lands late in the list and a forward walk can never reach what
+        lies before it (the Zero, 2026-12-04 — AM-157 walks back to
+        them now, so the line is logged AFTER that walk and counts only
+        what it could not warm);
       - a row that is NOT the last: _queue_ends misreads a show's
         upcoming entries (and the trim that follows cuts live rows).
-    None when nothing is left unwarmed (a verify walk that simply ended).
+    None when nothing is left unwarmed (a verify walk that simply ended,
+    or a walk back that reached every row).
     Rows are counted in the remembered order as it stood BEFORE the
     trim; "?" when the current item is not in it at all."""
     left = [u for u in order if u not in warmed and u not in unavailable]

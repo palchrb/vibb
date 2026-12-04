@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""AM-148 — CAPTURE ONLY: one journal line that settles why two Spotify
-SHOWS end every warm pass as "partial".
+"""AM-148: one journal line that settled why two Spotify SHOWS ended every
+warm pass as "partial".
 
-The pass walks forward only. When the item it stands on is not wanted and
-the context ends there (_queue_ends), it stops — and whatever is still
-unwarmed stays unwarmed, pass after pass. The line says where that was:
+The forward walk knows `skip_next` only. When the item it stands on is not
+wanted and the context ends there (_queue_ends), it stops — and whatever
+is still unwarmed behind it stayed unwarmed, pass after pass. The line
+says where that was:
 
     warm: <uri>: ends at <cur> (row i/N), k rows behind unwarmed, m ahead
 
@@ -12,12 +13,17 @@ unwarmed stays unwarmed, pass after pass. The line says where that was:
                           rows before it are out of a forward walk's reach
   a row that is NOT last  _queue_ends misreads a show's upcoming entries
 
-Nothing is fixed here, and the test says so: the result is still "partial".
+The Zero answered (2026-12-04): the first reading, both shows. AM-157
+walks back to those rows now (tests/soloist_warm_back.py), so the line is
+logged after that walk and only for rows it could NOT warm — here the
+fake's skip_prev does not move (FAKE.prev_floor), which is as far as the
+box's own skip_prev is known to reach until it is measured.
 
   E1 the line's numbers, straight from soloistd.warm_ends_line
   E2 the pass against the shared fake Soloist with `play` landing on the
-     last row (FAKE.play_lands): the line appears once per pass with the
-     right numbers, the result stays "partial", nothing new is warmed
+     last row (FAKE.play_lands) and a skip_prev that goes nowhere: the
+     line appears once per pass with the right numbers, the result stays
+     "partial", nothing new is warmed
 """
 import json
 import os
@@ -76,6 +82,7 @@ FAKE.received.clear()
 install_pw_dump("follow", null=True)
 LAST = TRACKS[-1]
 FAKE.play_lands = len(TRACKS) - 1         # `play uri=` starts on the LAST row
+FAKE.prev_floor = len(TRACKS) - 1         # ... and skip_prev does not move from it (AM-157)
 p, base, data = start_sidecar()
 FAKE.cached_uris = {LAST}                 # (start_sidecar resets the fake's cache view)
 wait_state(base, "ok")
@@ -94,7 +101,8 @@ try:
     first, log1 = h["warm_last"]["started"], open(p.logpath).read()
 
     # every pass after it: the landing row is warm, so it is not wanted; the
-    # context ends there and the two rows behind it are never reached
+    # context ends there and the two rows behind it are not reached (the
+    # walk back stops at its first step)
     for n in (2, 3):
         code, r = post(base, "/cache/download", {"uri": CTX})
         assert code == 202, (code, r)
@@ -104,14 +112,15 @@ try:
         want = f"warm: {CTX}: ends at {LAST} (row 3/3), 2 rows behind unwarmed, 0 ahead"
         assert log2.count(want) == 1, log2[-2000:]
         assert log2.count(": ends at ") == 1, f"one line per uri per pass: {log2[-2000:]}"
-        assert h["warm_last"]["result"] == "partial", f"capture only — nothing is fixed: {h['warm_last']}"
+        assert log2.count("walk back stopped at") == 1, log2[-2000:]
+        assert h["warm_last"]["result"] == "partial", f"rows it cannot reach stay unwarmed: {h['warm_last']}"
         ledger = json.load(open(os.path.join(data, "vibb", "ledger.json")))
         assert ledger[CTX]["warmed"] == [LAST] and not ledger[CTX].get("complete"), ledger[CTX]
         first, log1 = h["warm_last"]["started"], open(p.logpath).read()
 except AssertionError:
     print("--- sidecar log ---"); print(open(p.logpath).read()[-3000:]); raise
 finally:
-    FAKE.play_lands = 0
+    FAKE.play_lands = FAKE.prev_floor = 0
     p.terminate(); p.wait(5)
 print("E2. play lands on the last row: 'ends at … (row 3/3), 2 rows behind unwarmed, 0 ahead' "
       "once per pass, still partial OK")

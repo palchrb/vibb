@@ -59,6 +59,8 @@ class FakeSoloist:
         self.fetch_mode = "fast"         # fast | slow | stall | none
         self.window = None               # upcoming rows per get_queue (the Zero: 10; None = all)
         self.play_lands = 0              # `play uri=` starts the context at this row (AM-148: a show lands late)
+        self.prev_floor = 0              # skip_prev goes no further back than this row (AM-157: its reach on the box is not measured)
+        self.mute_prev = False           # ... or skip_prev is never answered at all
         self.skip_delay_s = 0.0          # the Zero: ~0.15 s per skip (AM-90)
         self.tail_b = 0                  # the Zero: a ~17 KB tail lands ~3 s after the whole file
         self.tail_delay_s = 1.0          # ... whatever the player does meanwhile (skip included)
@@ -215,6 +217,8 @@ class FakeSoloist:
                 return                               # a Soloist that does not answer
             self._answer_queue(limit=msg.get("limit"))
             return
+        if cmd == "skip_prev" and self.mute_prev:
+            return                                   # no ack, no event
         self.send({"type": "command_result", "command": cmd})
         if cmd == "play":
             if msg.get("uri"):
@@ -234,7 +238,8 @@ class FakeSoloist:
         elif cmd in ("skip_next", "skip_prev"):
             if self.skip_delay_s:
                 time.sleep(self.skip_delay_s)
-            self.idx = min(len(TRACKS) - 1, self.idx + 1) if cmd == "skip_next" else max(0, self.idx - 1)
+            self.idx = (min(len(TRACKS) - 1, self.idx + 1) if cmd == "skip_next"
+                        else max(min(self.prev_floor, self.idx), self.idx - 1))
             self.send({"type": "track_changed", "item": self.item(self.idx)})
             if self.status == "playing":
                 self._start_fetch(TRACKS[self.idx], 180000)
