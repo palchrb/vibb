@@ -3785,6 +3785,13 @@ class Orchestrator:
             # the field's presence, so this is a clean no-op there. The
             # bt_lost/bt_waiting resume path below is untouched (QA).
             out["bt_connected"] = _bt_transport_ready()
+        elif _spk:
+            # AM-166: on the built-in speaker the mark waited for
+            # /system's 30 s poll. One look per BT_ICON_IDLE_S instead —
+            # and only where a look is a D-Bus read (see _bt_icon_idle).
+            _seen = _bt_icon_idle()
+            if _seen is not None:
+                out["bt_connected"] = _seen
         if _audio.stack() == "pipewire":
             # the policy self-test's verdict (ok | fail-safety | fail-rf |
             # down | pending) — key-guarded like bt_connected, so bluealsa
@@ -5714,6 +5721,34 @@ def _bt_transport_ready():
     """Does the configured speaker have a live A2DP PCM right now?"""
     mac = _speaker_mac()
     return bool(mac) and btbus.a2dp_pcm_present(mac)
+
+
+BT_ICON_IDLE_S = float(os.environ.get("VIBB_BT_ICON_IDLE_S", "5"))
+_BT_ICON = {"at": 0.0, "val": None}
+
+
+def _bt_icon_idle():
+    """AM-166: the speaker's link for the status-bar mark while the
+    speaker is NOT the active output (the kid listens on the built-in
+    speaker and switches the headphones on: the mark took up to 30 s).
+    The 1/s probe was removed there on purpose — it forked
+    bluealsa-aplay every second against a controller that might be
+    wedged (tests/status_bt_probe_local.py). So this one is cheap by
+    construction: at most one look per BT_ICON_IDLE_S, only while
+    somebody polls /status (a lit screen), and only on the D-Bus backend,
+    where a look is one read from bluetoothd — no fork, nothing on the
+    air. On the cli backend it stays None: the mark keeps following
+    /system. 0 switches it off."""
+    if BT_ICON_IDLE_S <= 0 or btbus.backend() != "dbus":
+        return None
+    now = time.monotonic()
+    if now - _BT_ICON["at"] >= BT_ICON_IDLE_S:
+        _BT_ICON["at"] = now
+        try:
+            _BT_ICON["val"] = bool(_bt_transport_ready())
+        except Exception:
+            _BT_ICON["val"] = None
+    return _BT_ICON["val"]
 
 
 def _bt_output_ready():
