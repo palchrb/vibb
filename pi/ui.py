@@ -1084,6 +1084,7 @@ class LgpioInput(GpioInput):
         self.wake = threading.Event()  # set by inherited handlers; unused
         self._level = {n: 1 for n in self.PINS}   # pull-up: 1 = released
         self._edge_at = {n: 0.0 for n in self.PINS}
+        self._held_back = set()   # edges seen inside the bounce window
         log("lgpio buttons ready (BCM 5/6/16/24, 20Hz sampled)")
 
     def _sample(self):
@@ -1092,9 +1093,27 @@ class LgpioInput(GpioInput):
             lvl = self._lg.gpio_read(self._h, pin)
             if lvl == self._level[name]:
                 continue
-            self._level[name] = lvl
             if now - self._edge_at[name] < 0.05:
-                continue  # contact bounce — swallow the phantom edge
+                # Inside the bounce window: do NOT believe the level yet
+                # — and do not REMEMBER it either (AM-137). Remembering
+                # it made a real release that came <50ms after its press
+                # was first sampled (a quick tap that landed during a
+                # repaint, when nobody samples) vanish for good: the
+                # button stayed in `down`, and from then on every A or B
+                # release looked like a failed A+B combo and was
+                # swallowed — "B does nothing, Y works". Left unlearnt,
+                # a bounce reads equal again next sample and a real edge
+                # is taken then.
+                if not hasattr(self, "_held_back"):
+                    self._held_back = set()
+                self._held_back.add(name)
+                continue
+            if name in getattr(self, "_held_back", ()):
+                self._held_back.discard(name)
+                if lvl != 0:
+                    log(f"buttons: {name} release taken late (it came "
+                        "inside the debounce window)")
+            self._level[name] = lvl
             self._edge_at[name] = now
             if lvl == 0:  # active low
                 self._pressed(name)
