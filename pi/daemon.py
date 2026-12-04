@@ -3957,6 +3957,12 @@ class Handler(BaseHTTPRequestHandler):
                        else {"events": [], "count": 0, "bt_play_s": 0,
                              "since": None, "per_100h": None,
                              "disabled": True})
+        elif url.path == "/battery/ledger":
+            # AM-153: how long each charge lasted and what it went to
+            led = _BATTLEDGER[0]
+            self._send(200, led.summary() if led is not None
+                       else {"current": None, "history": [],
+                             "disabled": True})
         elif url.path == "/system":
             st = system_status()
             try:
@@ -6835,6 +6841,32 @@ def _btcrash_start():
                      args=(rec, _btcrash_on_bt), daemon=True).start()
 
 
+# --- AM-153: the per-charge battery ledger ---------------------------------
+_BATTLEDGER = [None]
+
+
+def _battery_activity():
+    """What the charge is being spent on this minute: playing over a
+    Bluetooth speaker ("bt"), on the box's own speaker ("local"), on Sonos
+    where the box is only the remote ("sonos") — or on, with nothing
+    playing ("idle")."""
+    if not _audible_now():
+        return "idle"
+    if ORCH.source == "sonos":
+        return "sonos"
+    return "bt" if current_output()["output"] == "bt" else "local"
+
+
+def _battledger_start():
+    """The ledger the runtime tracker carries along (it has no thread and
+    no timer of its own). None = switched off."""
+    if os.environ.get("VIBB_BATT_LEDGER", "1") == "0":
+        return None
+    from vibb import battledger
+    _BATTLEDGER[0] = battledger.Ledger(activity=_battery_activity, log=log)
+    return _BATTLEDGER[0]
+
+
 def main():
     try:
         signal.signal(signal.SIGTERM, _on_term)
@@ -6867,7 +6899,8 @@ def main():
     # splash waiting for /system until the server is up
     threading.Thread(target=_wifi_boot_reenable, daemon=True).start()
     threading.Thread(target=_wifi_watchdog, daemon=True).start()
-    threading.Thread(target=_battery_runtime_tracker, daemon=True).start()
+    threading.Thread(target=_battery_runtime_tracker,
+                     args=(_battledger_start(),), daemon=True).start()
     threading.Thread(target=_spotify_supervisor, daemon=True).start()
     threading.Thread(target=_ip_watchdog, daemon=True).start()
     threading.Thread(target=_portal_server, daemon=True).start()

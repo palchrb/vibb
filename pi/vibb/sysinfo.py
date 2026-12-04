@@ -294,7 +294,19 @@ def plugged_cached(max_age_s=180.0):
     return val
 
 
-def _battery_runtime_tracker():
+def _ledger(ledger, what, *args):
+    """Tell the per-charge ledger (AM-153, vibb/battledger.py) what the
+    tracker just did. It rides along: nothing it does, or fails to do,
+    may reach the counter."""
+    if ledger is None:
+        return
+    try:
+        getattr(ledger, what)(*args)
+    except Exception as e:
+        log(f"battery ledger error ({what}): {e!r}")
+
+
+def _battery_runtime_tracker(ledger=None):
     """60s ticks: while on battery, add the elapsed powered-on time to the
     persisted counter; reset it whenever the box is (or was) charging.
 
@@ -303,7 +315,10 @@ def _battery_runtime_tracker():
     level has risen since we last looked. That last signal is what catches
     a charge that happened while the box was switched OFF (this thread
     wasn't running to see 'plugged'), which otherwise let the counter add
-    session onto session into implausible totals."""
+    session onto session into implausible totals.
+
+    `ledger` follows the counter step for step: the same seconds, closed
+    on the same reset, written on the same flush."""
     last = time.monotonic()
     first_tick = True  # the boot-vs-last-session comparison happens once
     charge_ticks = 0   # consecutive ticks reading plugged/charging
@@ -338,9 +353,11 @@ def _battery_runtime_tracker():
                     os.remove(BATT_RUNTIME_FILE)
                 except OSError:
                     pass
+                _ledger(ledger, "charged")
                 continue
             accum, last_pct = step
             _RUNTIME_MEM = (int(accum), last_pct)
+            _ledger(ledger, "tick", delta, pct, prev_accum)
             # flush to disk only every BATT_FLUSH_S or on a >=1% battery
             # move — not every tick (SD wear + sleep, review P4)
             pct_moved = (last_pct is not None and _flushed_pct is not None
@@ -352,6 +369,7 @@ def _battery_runtime_tracker():
                 json.dump({"accum": int(accum), "last_pct": last_pct}, f)
             os.replace(BATT_RUNTIME_FILE + ".tmp", BATT_RUNTIME_FILE)
             _flushed_at, _flushed_pct = now, last_pct
+            _ledger(ledger, "flush")
         except Exception as e:
             log(f"battery runtime tracker error: {e!r}")
 

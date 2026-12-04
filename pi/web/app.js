@@ -1122,6 +1122,32 @@ async function loadSystem() {
     const m = Math.floor((sys.on_battery_s % 3600) / 60);
     rows.push([T("On battery"), h ? T("{h} h {m} min", { h, m }) : `${m} min`]);
   }
+  try {
+    /* AM-153: the box's own ledger of what each charge lasted — the only
+       battery measurement there is (the PiSugar has no current sensor) */
+    const bl = await api("/battery/ledger");
+    const dur = (s) => {
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+      return h ? T("{h} h {m} min", { h, m }) : `${m} min`;
+    };
+    const span = (a, b) => (a == null || b == null) ? ""
+      : `, ${Math.round(a)} → ${Math.round(b)} %`;
+    const cur = bl.current, hist = bl.history || [];
+    if (cur) {
+      rows.push([T("This charge"),
+        T("{t} on", { t: dur(cur.on_s) }) + span(cur.start_pct, cur.last_pct)]);
+    }
+    if (hist.length) {
+      const last = hist[hist.length - 1];
+      /* what it went to: the playing kinds that got a minute or more */
+      const by = [["bt", "Bluetooth"], ["local", T("Built-in")], ["sonos", "Sonos"]]
+        .filter(([k]) => last.by[k] >= 60)
+        .map(([k, name]) => `${name} ${dur(last.by[k])}`);
+      rows.push([T("Last charge"), dur(last.on_s)
+        + (by.length ? ` (${by.join(", ")})` : "")
+        + span(last.start_pct, last.end_pct)]);
+    }
+  } catch (e) { /* an older daemon has no such endpoint */ }
   if (sys.disk) {
     rows.push([T("SD card free"), T("{free} of {total}",
       { free: fmtBytes(sys.disk.free), total: fmtBytes(sys.disk.total) })]);
