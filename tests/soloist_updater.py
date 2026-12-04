@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         inm = self.headers.get("If-None-Match")
         rng = self.headers.get("Range")
         CDN["hits"].append((inm, rng))
-        if inm and inm == CDN["etag"]:
+        if inm and inm == CDN["etag"] and not CDN.get("no_304"):
             self.send_response(304); self.end_headers(); return
         start, end = 0, len(body) - 1
         code = 200
@@ -240,6 +240,29 @@ r = U.update(URL, BIN, budget_s=30)
 assert r["result"] == "not-yet" and "9.0" in open(BIN).read(), r
 print("7b. a wish from the app downloads whatever is left; Bluetooth still "
       "outranks it; kept until done OK")
+
+# 7c. AM-170: a CDN that sends the object for our own ETag instead of a
+#     304 (the Zero 2026-12-04 21:12: "new build" for the build installed
+#     sixteen minutes earlier). Same ETag = same build: current, nothing
+#     fetched, a wish ends there — and --force still fetches.
+U._busy = lambda: False
+HEALTH.update(state="ok", days_left=10)             # would download at once
+U.update(URL, BIN, budget_s=30)                     # bring the box up to date
+have = U.state()["etag"]
+assert have == CDN["etag"], (have, CDN["etag"])
+CDN["no_304"] = True
+CDN["hits"].clear()
+U.ask()
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "current", r
+assert [h[1] for h in CDN["hits"]] == ["bytes=0-0"], f"only the 1-byte check: {CDN['hits']}"
+assert not U.asked(), "nothing newer: the wish ends"
+assert U.state()["etag"] == have
+r = U.update(URL, BIN, budget_s=30, force=True)
+assert r["result"] == "updated", "--force is still a real download"
+CDN["no_304"] = False
+HEALTH.update(days_left=82)
+print("7c. the box's own ETag without a 304 is still 'current' OK")
 
 # 8. one updater at a time: a timer run while another holds the lock skips
 #    (two runs shared the download tmp and soloist.new — ETXTBSY on the

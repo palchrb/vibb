@@ -720,12 +720,24 @@ def _update_locked(url, dest, budget_s, force, st):
         log(f"check failed: {e!r}")
         _save({**st, "last_error": repr(e), "at": time.time()})
         return {"result": "skipped", "why": "check-failed", "error": repr(e)}
+    if new is not None and not force and new.get("etag") \
+            and new["etag"] == st.get("etag") and os.path.exists(dest):
+        # AM-170: the same ETag IS the same build, whatever the status code
+        # says. The Zero, 2026-12-04: 2.0.0.5 installed at 20:56 (etag
+        # "ae7e..."), and the 21:12 run logged "new build: etag ae7e..." —
+        # the CDN sent the object instead of a 304 (or this file had lost
+        # the etag; the line below now names both). Harmless that night
+        # (89 days left: skipped), but with staging it is 13 MB a week
+        # for the build the box already runs.
+        log("the CDN sent the build this box already has, not a 304 — current")
+        new = None
     if new is None:
         log(f"current (etag {st.get('etag')})")
         _ask_done()                      # asked for, and there is nothing newer
         _save({**st, "checked_at": time.time()})
         return {"result": "current", "etag": st.get("etag")}
-    log(f"new build: etag {new['etag']} {new['length']} bytes crc32c={new['crc32c']}")
+    log(f"new build: etag {new['etag']} {new['length']} bytes crc32c={new['crc32c']}"
+        f" (installed: {st.get('etag') or 'unknown'})")
     if not force:
         want, why = ((True, "asked for in the phone app") if asked()
                      else _needs_download(new, st, dest))
