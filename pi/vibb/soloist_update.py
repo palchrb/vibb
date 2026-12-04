@@ -434,6 +434,8 @@ def _stage(url, dest, new, st, deadline):
     at a time — a new one replaces the old."""
     if STAGE_DAYS <= 0:
         return None
+    if any(r.get("etag") == new["etag"] for r in _rejected(st)):
+        return None      # AM-164: this box gave up on that build — not worth 13 MB
     sg = st.get("staged")
     if isinstance(sg, dict) and sg.get("etag") == new["etag"] and _staged_on_disk(dest, sg):
         return None                                   # this very build is staged
@@ -536,6 +538,15 @@ def _install_staged(dest):
             return None
         path = _staged_path(dest)
         rest = {k: v for k, v in st.items() if k != "staged"}
+        if any(r.get("etag") == sg.get("etag") for r in _rejected(st)):
+            # AM-164: a build this box rolled back stays rejected, also for
+            # the button (the gate's rule) — the wish goes on to the CDN's
+            # newest instead
+            log(f"the staged build ({sg.get('version')}) was rejected on this box "
+                "— not installing it")
+            _drop_staged(dest)
+            _save(rest)
+            return None
         try:
             if not _staged_on_disk(dest, sg):
                 raise RuntimeError("the staged archive is gone or cut short")
@@ -552,9 +563,10 @@ def _install_staged(dest):
             return None
         _drop_staged(dest)
         _save(_after_install(rest, sg, version, dest))
+        log(f"installed {version}")
+        _trial_begin(rest, sg, version, dest)     # AM-164: on trial like any install
     finally:
         lock.close()
-    log(f"installed {version}")
     _ask_done()
     _notify_sidecar()
     return {"result": "updated", "etag": sg["etag"], "version": version, "from": "staged"}
@@ -659,6 +671,280 @@ def _notify_sidecar():
         return None
 
 
+# --- AM-164: a new build is on trial, and one that fails goes back ------------
+#
+# The CRC and `--version` say the download is whole and the file runs. They
+# do not say it PLAYS: 2.0.0.x logged in, said "playing" and sat in
+# `buffering` at 0 (upstream issue, 2026-12-04; 1.4.0.33 put back fixed it).
+# So an installed build is ON TRIAL until the box has heard it play once.
+#
+# Who does what — by privilege, not by taste:
+#   the sidecar   (an ordinary user) is the only one who SEES the evidence:
+#                 the child's exits, the session, a start that stays silent.
+#                 It gives the verdict, in /soloist/health -> "trial". It
+#                 cannot write /usr/local/bin.
+#   the daemon    (root) sees the verdict in the sidecar's /status and starts
+#                 this unit — the kick it already has for an expired build.
+#   this module   (root, the unit) is the only one that SWAPS: it reads the
+#                 verdict, puts `soloist.prev` back, records it here and
+#                 tells the sidecar to restart the child. Every run settles
+#                 a waiting verdict first — the 6 h timer and the shutdown
+#                 hook carry it too, should the daemon's kick be lost.
+# What the unprivileged side can make root do is exactly one thing: go back
+# to the binary root itself installed before this one. Its `why` is text for
+# the journal and the state file, cut and cleaned here.
+#
+# State (the phone app reads these two; shapes are frozen):
+#   trial:    {etag, version, prev_version, since}
+#   rejected: [{etag, version, at, why}]          newest last, the last 5
+# and, for this module and the sidecar only:
+#   prev:     {etag, version, length, crc32c, expires_at, session}
+#             what a rollback restores, when the old build runs out, and
+#             whether it had a session when it was replaced (without one a
+#             new build that does not log in proves nothing)
+#   trial_failed: {etag, version, at, why}   a build that failed with nothing
+#             to go back to — it stays, and the next build is fetched at once
+ROLLBACK_HOLD_DAYS = float(os.environ.get("VIBB_SOLOIST_ROLLBACK_HOLD_DAYS", "7"))
+REJECTED_KEEP = 5
+
+
+def _sidecar_health():
+    try:
+        with urllib.request.urlopen(SIDECAR + "/soloist/health", timeout=5) as r:
+            h = json.loads(r.read() or b"{}")
+        return h if isinstance(h, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _notify_trial():
+    """The state file changed under the sidecar: read it again (and, after
+    a rollback, restart the child at once — the sidecar sees that in the
+    file, not in this request)."""
+    try:
+        req = urllib.request.Request(SIDECAR + "/soloist/trial", data=b"{}",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status
+    except OSError:
+        return None
+
+
+def _version_of(path):
+    try:
+        r = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return (r.stdout.strip().splitlines() or ["?"])[0]
+
+
+def _day(ts):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+
+
+def _rejected(st):
+    return [r for r in (st.get("rejected") or []) if isinstance(r, dict)]
+
+
+def hold_until(st):
+    """Automatic installs wait this long after the last rollback (epoch),
+    or None. A week: Spotify rebuilds about daily, so a fix can be out the
+    next morning — but each try costs the kids two silent starts before it
+    is taken back, and once a week is what that is worth."""
+    rej = _rejected(st)
+    if not rej:
+        return None
+    try:
+        return float(rej[-1].get("at") or 0) + ROLLBACK_HOLD_DAYS * 86400
+    except (TypeError, ValueError):
+        return None
+
+
+def _trial_begin(st, new, version, dest):
+    """Right after an install (`st` = the state BEFORE it): the build is on
+    trial if there is a previous binary to go back to. A first install has
+    none — nothing to compare with, nothing to restore, no trial."""
+    cur = state()
+    for k in ("trial", "prev", "trial_failed"):
+        cur.pop(k, None)
+    if _rejected(st):
+        cur["rejected"] = _rejected(st)[-REJECTED_KEEP:]   # the install's save starts clean
+    prev_bin = dest + ".prev"
+    if not os.path.exists(prev_bin):
+        _save(cur)
+        return None
+    h = _sidecar_health()            # still the OLD child: the sidecar restarts it after this
+    days = _installed_days_left()
+    prev_version = st.get("version") or _version_of(prev_bin) or "?"
+    cur["prev"] = {"etag": st.get("etag"), "version": prev_version,
+                   "length": st.get("length"), "crc32c": st.get("crc32c"),
+                   "expires_at": (time.time() + days * 86400) if days is not None else None,
+                   "session": h.get("state") in ("ok", "audio-unbound")}
+    cur["trial"] = {"etag": new["etag"], "version": version,
+                    "prev_version": prev_version, "since": time.time()}
+    _save(cur)
+    log(f"trial begins: {version} (etag {new['etag']}) is on trial until it has "
+        f"played once — {prev_version} is kept to go back to")
+    return cur["trial"]
+
+
+def _rollback_gate(new, st, dest, want, why):
+    """The download decision after a rollback: (want, why) again.
+
+      the SAME etag  is not installed again. Two exceptions, both when the
+                     installed build is running out, and neither can loop:
+                     with <= URGENT_DAYS_LEFT days left it gets ONE more
+                     try (the verdict may have been the network's); with
+                     nothing left — expired, or no binary — it is installed
+                     whatever its record, because a build that may not play
+                     beats one that cannot start (and there is then nothing
+                     to roll back to, so that is the end of it).
+      ANOTHER etag   waits out the hold — unless the installed build is
+                     urgent, or the owner pressed the button.
+      a build that failed with nothing to go back to is replaced by the
+      next one the CDN has, whatever it has left."""
+    rej = _rejected(st)
+    stuck = st.get("trial_failed") if isinstance(st.get("trial_failed"), dict) else None
+    if stuck and stuck.get("etag") != st.get("etag"):
+        stuck = None
+    if not rej and not stuck:
+        return want, why
+    days = _installed_days_left()
+    gone = not os.path.exists(dest) or days == 0
+    urgent = gone or _urgent(dest)
+    mine = [r for r in rej if r.get("etag") == new["etag"]]
+    if mine:
+        if gone:
+            return True, ("this build was rejected here, but the installed one "
+                          "has nothing left — trying it again")
+        if urgent and len(mine) < 2:
+            return True, (f"this build was rejected here once, but the installed "
+                          f"one expires in {days} days — one more try")
+        return False, (f"build {new['etag']} was rejected on this box "
+                       f"({_day(mine[-1].get('at') or 0)}: {mine[-1].get('why')}) "
+                       "— waiting for a newer one")
+    until = hold_until(st)
+    if until and time.time() < until:
+        if urgent:
+            return True, f"{why} — the hold after the rollback does not apply"
+        if asked():
+            return True, "asked for in the phone app (the hold after the rollback does not apply)"
+        if want:
+            return False, (f"install held until {_day(until)} after the rollback "
+                           f"of {rej[-1].get('version')}")
+    if stuck and not want:
+        return True, "the installed build failed its trial and there was nothing to go back to"
+    return want, why
+
+
+def _rollback(st, dest, why):
+    """Put soloist.prev back. Under the update lock. Returns "rolled-back"
+    or "kept" (nothing to go back to — said once, and the trial is over
+    either way: a build is rolled back at most once, and the build that
+    comes back is not on trial, so a rollback is never rolled back)."""
+    trial, prev = st["trial"], (st.get("prev") if isinstance(st.get("prev"), dict) else {})
+    prev_bin = dest + ".prev"
+    now = time.time()
+    entry = {"etag": trial.get("etag"), "version": trial.get("version"),
+             "at": now, "why": why}
+    nothing = None
+    if not os.path.exists(prev_bin):
+        nothing = "no previous binary"
+    elif prev.get("expires_at") is not None and prev["expires_at"] <= now:
+        nothing = f"the previous build {trial.get('prev_version')} has expired"
+    elif _version_of(prev_bin) is None:
+        nothing = f"the previous binary {trial.get('prev_version')} does not run"
+    out = {k: v for k, v in st.items() if k not in ("trial", "prev", "trial_failed")}
+    if nothing:
+        out["trial_failed"] = entry
+        _save(out)
+        log(f"nothing to go back to ({nothing}): {trial.get('version')} failed its "
+            f"trial ({why}) and stays installed — the next build is fetched as "
+            "soon as the CDN has one")
+        return "kept"
+    # The rejected binary is KEPT, as soloist.rejected (one file, replaced by
+    # the next rejection): it is what a report to Spotify needs, and what
+    # `soloist.rejected --version` answers on a box nobody can ask later.
+    # A hard link first, then ONE rename over the installed name — there is
+    # no moment without a binary, whatever the power does.
+    aside = dest + ".rejected"
+    try:
+        if os.path.exists(aside):
+            os.remove(aside)
+        os.link(dest, aside)
+    except OSError:
+        pass                                   # no link: the swap matters more
+    os.replace(prev_bin, dest)
+    for k in ("etag", "version", "length", "crc32c"):
+        if prev.get(k) is not None:
+            out[k] = prev[k]
+        else:
+            out.pop(k, None)                   # unknown: never the rejected build's
+    out["version"] = out.get("version") or trial.get("prev_version")
+    out["rejected"] = (_rejected(st) + [entry])[-REJECTED_KEEP:]
+    out["at"] = now
+    _save(out)
+    log(f"rolled back to {trial.get('prev_version')}: {trial.get('version')} "
+        f"failed its trial ({why}) — kept as {os.path.basename(aside)}; "
+        f"automatic installs held until {_day(hold_until(out))}")
+    return "rolled-back"
+
+
+def settle_trial(dest=BIN):
+    """Carry out the sidecar's verdict on the build on trial: "passed" (the
+    trial is over, the build stays), "rolled-back", "kept" (failed, nothing
+    to go back to) or None (no trial, no verdict yet, sidecar not there).
+    Local files only — no clock gate, no busy gate, no network: a box whose
+    new build does not play is not busy, and must not wait for one."""
+    st = state()
+    trial = st.get("trial") if isinstance(st.get("trial"), dict) else None
+    h = _sidecar_health()
+    seen = h.get("trial") if isinstance(h.get("trial"), dict) else {}
+    if trial is None:
+        if seen.get("etag"):
+            _notify_trial()          # it still holds a trial that is settled here
+        return None
+    if not h:
+        return None
+    if seen.get("etag") != trial.get("etag"):
+        _notify_trial()              # it has not read this trial yet
+        return None
+    verdict = seen.get("verdict")
+    if verdict not in ("passed", "failed"):
+        return None
+    why = "".join(c for c in str(seen.get("why") or "")[:200] if c.isprintable())
+    import fcntl
+    lock = open(dest + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)       # a download in flight ends first
+        st = state()
+        if not isinstance(st.get("trial"), dict) or st["trial"].get("etag") != seen.get("etag"):
+            return None                        # settled while this run waited
+        if verdict == "passed":
+            _save({k: v for k, v in st.items() if k not in ("trial", "prev", "trial_failed")})
+            result = "passed"
+        else:
+            result = _rollback(st, dest, why or "no reason given")
+    finally:
+        lock.close()
+    _notify_trial()
+    return result
+
+
+def _settle_first():
+    """main()'s first step. A swap that cannot be made (a full disk, a
+    read-only root) must not take the check for a newer build down with
+    it: said, and tried again at the next run."""
+    try:
+        return settle_trial()
+    except OSError as e:
+        log(f"trial: the verdict could not be carried out ({e.__class__.__name__}: "
+            f"{e.strerror or e}) — the next run tries again")
+        return None
+
+
 def update(url=URL, dest=BIN, budget_s=BUDGET_S, force=False):
     """The whole ladder. Returns a dict: {"result": current|updated|deferred|
     skipped|not-yet|staged|failed, ...}. Never raises for the timer's sake;
@@ -741,6 +1027,7 @@ def _update_locked(url, dest, budget_s, force, st):
     if not force:
         want, why = ((True, "asked for in the phone app") if asked()
                      else _needs_download(new, st, dest))
+        want, why = _rollback_gate(new, st, dest, want, why)    # AM-164
         if not want:
             log(f"skipping the download: {why}")
             staged = _stage(url, dest, new, st, deadline)       # AM-163
@@ -766,6 +1053,7 @@ def _update_locked(url, dest, budget_s, force, st):
     _drop_staged(dest)                 # AM-163: an install ends what was staged
     _save({**_after_install(st, new, version, dest), "checked_at": time.time()})
     log(f"installed {version}")
+    _trial_begin(st, new, version, dest)                        # AM-164
     _ask_done()
     _notify_sidecar()
     return {"result": "updated", "etag": new["etag"], "version": version}
@@ -773,6 +1061,8 @@ def _update_locked(url, dest, budget_s, force, st):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if _settle_first() == "rolled-back":                        # AM-164
+        return 0          # this run's work; the hold decides about the next
     r = update(force="--force" in argv)
     return 0 if r["result"] in ("current", "updated", "deferred", "skipped", "not-yet",
                                 "staged") else 1

@@ -286,6 +286,38 @@ def _kick_soloist_update(why, asked=False):
         return False
 
 
+_TRIAL_KICK = {"at": float("-inf")}     # (0.0 would swallow every kick in the first minute of uptime)
+TRIAL_KICK_COOLDOWN_S = float(os.environ.get("VIBB_SOLOIST_TRIAL_KICK_S", "60"))
+
+
+def _kick_soloist_trial(verdict):
+    """AM-164: the sidecar has a verdict on the Soloist build on trial
+    ("passed" | "failed", in its /status) and no way to act on it — it is
+    an ordinary user, the binary is root's. Start the updater unit: its
+    first step carries the verdict out (a failed build goes back to
+    soloist.prev). The sidecar shows the verdict until that is done, so a
+    kick that got lost is simply made again after the cooldown; nothing is
+    remembered here, and a restart of this daemon changes nothing. Off the
+    caller's thread: /status asks for the engine's state every second."""
+    if paths.GO_UNIT != "vibb-soloistd":
+        return False
+    now = time.monotonic()
+    if now - _TRIAL_KICK["at"] < TRIAL_KICK_COOLDOWN_S:
+        return False
+    _TRIAL_KICK["at"] = now
+
+    def go():
+        try:
+            subprocess.run(["systemctl", "start", "--no-block",
+                            "vibb-soloist-update.service"], timeout=10)
+            log(f"soloist build on trial: the sidecar says {verdict} — updater kicked"
+                + (" (it puts the previous build back)" if verdict == "failed" else ""))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log(f"soloist trial kick failed: {e!r}")
+    threading.Thread(target=go, daemon=True).start()
+    return True
+
+
 _WARM = {"at": 0.0, "val": None}
 
 
@@ -375,6 +407,8 @@ def _engine_state():
     except OSError:
         st = {}
     s = st.get("spotify_state") if isinstance(st, dict) else None
+    if s and st.get("spotify_trial"):
+        _kick_soloist_trial(st["spotify_trial"])       # AM-164
     if s:
         return s
     return "offline" if _SPOT_OFFLINE[0] else "ok"

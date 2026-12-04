@@ -119,6 +119,44 @@ NET_ROUTE_FILE = os.environ.get("VIBB_NET_ROUTE", "/proc/net/route")
 # the box did not ask for is put back at once.
 VOL_HOLD_TAIL_S = float(os.environ.get("VIBB_SOLOIST_VOL_HOLD_S", "4"))
 VOL_HOLD_MAX = 6      # re-asserts per hold: never a ping-pong with the engine
+# AM-164: a build the updater just installed is ON TRIAL until the box has
+# heard it play (vibb/soloist_update.py tells the whole story). This process
+# is the witness: it cannot swap a binary, it can only say what it saw — in
+# /soloist/health ("trial") and, while a verdict waits for root, in /status
+# ("spotify_trial"). It only ever speaks on EVIDENCE; everything it cannot
+# tell apart from a bad network, a missing speaker or a kid's own press is
+# "proves nothing", and the build simply stays on trial.
+UPDATE_STATE_FILE = os.environ.get("VIBB_SOLOIST_UPDATE_STATE",
+                                   os.path.join(STATE_DIR, "soloist-update.json"))
+TRIAL_FILE = os.path.join(DATA_DIR, "vibb", "trial.json")   # this witness's own notes
+# A start "sounds" when the engine says playing, its position moves and its
+# stream sits on the node it was given. On the Zero that is there within a
+# second or two of play() coming back (the walk to a bookmark is INSIDE
+# play(), up to 25 s, and not counted here); a cold fetch on the cabin
+# hotspot is "seconds" (player.py), the screen's own loading cap is 25 s.
+# 30 s after the start with the engine still buffering, or "playing" at 0,
+# is a start that did not sound.
+TRIAL_START_S = float(os.environ.get("VIBB_SOLOIST_TRIAL_START_S", "30"))
+TRIAL_POLL_S = float(os.environ.get("VIBB_SOLOIST_TRIAL_POLL_S", "2"))
+# ... and ONE of those is a bad evening on the Wi-Fi. Two in a row, each
+# with the network proven up at its end and no start that sounded between
+# them, is the build. (Any start that sounds ends the trial for good.)
+TRIAL_SILENT_STARTS = 2
+# "Cannot be brought up": no session for this long, across this many child
+# restarts, every network probe in between answered — and the build it
+# replaced HAD a session when it was replaced. A healthy child logs in 1-3 s
+# after the network is there (field, AM-111); the relogin ladder restarts
+# it at about 23 s, 61 s, 129 s and 257 s, a crashing child four times in
+# the first 80 s. Five minutes and three restarts is past all of that.
+TRIAL_DOWN_S = float(os.environ.get("VIBB_SOLOIST_TRIAL_DOWN_S", "300"))
+TRIAL_DOWN_RESTARTS = int(os.environ.get("VIBB_SOLOIST_TRIAL_DOWN_RESTARTS", "3"))
+TRIAL_TICK_S = float(os.environ.get("VIBB_SOLOIST_TRIAL_TICK_S", "5"))
+TRIAL_PROBE_EVERY_S = float(os.environ.get("VIBB_SOLOIST_TRIAL_PROBE_EVERY_S", "30"))
+# "the network is up" = a default route AND a TCP connect to a Spotify
+# host by NAME (a Wi-Fi with a dead WAN or a dead resolver has a route too).
+# If the name ever goes away the probe fails and nothing is ever condemned
+# on it — the safe side.
+TRIAL_PROBE = os.environ.get("VIBB_SOLOIST_TRIAL_PROBE", "apresolve.spotify.com:443")
 
 
 def _has_default_route():
@@ -129,6 +167,28 @@ def _has_default_route():
     except OSError:
         return None
     return any(len(r.split()) > 2 and r.split()[1] == "00000000" for r in rows)
+def _trial_net_up():
+    if _has_default_route() is not True:
+        return False
+    host, _, port = TRIAL_PROBE.rpartition(":")
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _bin_id(path):
+    """Which FILE this is — a swap (os.replace) is a new inode. Tells a
+    child started before the updater's swap from one started after it,
+    without asking a clock (the box has no RTC)."""
+    try:
+        st = os.stat(path)
+        return (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return None
+
+
 LISTING_WAIT_S = 2.0   # for queue_changed after get_queue (Zero: 40 ms); below the daemon's 5 s
 QUERY_COMMANDS = {"get_auth_state", "get_state", "get_queue"}   # answered by an event, never acked
 RESTART_BACKOFF_S = tuple(float(x) for x in os.environ.get(
@@ -434,6 +494,13 @@ class Engine:
         self._vol_hold = None                  # AM-134: [value, until, re-asserts left]
         self._relogin_kick = threading.Event() # AM-131: retry NOW (a tap)
         self.bound = None                      # AM-16: None unknown, True/False
+        self.trial = None                      # AM-164: the build on trial + what was seen
+        self._trial_lock = threading.Lock()
+        self._trial_seq = 0                    # the start being watched (a newer one supersedes)
+        self._trial_touch = 0.0                # the last skip/seek: the watch starts over
+        self._child_bin = None                 # the file the running child was started from
+        self._died = None                      # (gen, rc): the child that exited by itself
+        self._down = None                      # no session since / from which gen / last probe
         self._binding = False                  # one authoritative check in flight
         self.stop = threading.Event()
         # every WS event lands in a bounded log with a sequence number;
@@ -459,7 +526,8 @@ class Engine:
                 "device_name": DEVICE_NAME, "warming": dict(self.warm) if self.warm else None,
                 "warm_done": dict(self.warm_done),
                 "warm_new": dict(self.warm_new),
-                "warm_last": self.warm_last, "gen": self.gen}
+                "warm_last": self.warm_last, "gen": self.gen,
+                "trial": self.trial_view()}
 
     # ----- the child -----
     def _node_for(self, pcm):
@@ -515,6 +583,8 @@ class Engine:
             argv += ["-d", self.node]
         else:
             log("no sink node for the current output yet — starting unbound (audio-unbound)")
+        self._child_bin = _bin_id(SOLOIST)     # AM-164: which file this child runs
+        self._trial_load()
         self._skip_to = None                   # a new process may be a new build
         try:
             self.child = subprocess.Popen(argv, stdout=subprocess.PIPE,
@@ -576,6 +646,7 @@ class Engine:
             self.set_state("bad-key")
             log("soloist rejected the API key — waiting for a new one")
             return
+        self._died = (self.gen, rc)            # AM-164: by itself, not stopped by us
         self.set_state("offline")
         delay = RESTART_BACKOFF_S[min(self.restarts, len(RESTART_BACKOFF_S) - 1)]
         self.restarts += 1
@@ -770,6 +841,271 @@ class Engine:
                     and not self._poweroff_imminent():
                 self.pending_restart = None
                 self.restart_child("updated, box idle")
+
+    # ----- AM-164: the build on trial -----
+    def _trial_load(self):
+        """The trial root recorded (the updater's state file, read-only
+        here) joined with this witness's own notes on it (TRIAL_FILE: the
+        verdict, the silent starts — they outlive this process). Returns
+        the updater's state."""
+        st = _load_json(UPDATE_STATE_FILE, {})
+        t = st.get("trial")
+        with self._trial_lock:
+            if not isinstance(t, dict) or not t.get("etag"):
+                self.trial = None
+                try:
+                    os.remove(TRIAL_FILE)
+                except OSError:
+                    pass
+                return st
+            cur = self.trial
+            if cur is None or cur.get("etag") != t["etag"]:
+                note = _load_json(TRIAL_FILE, {})
+                if note.get("etag") != t["etag"]:
+                    note = {}
+                cur = {"etag": t["etag"], "version": t.get("version"),
+                       "prev_version": t.get("prev_version"), "since": t.get("since"),
+                       "verdict": note.get("verdict"), "why": note.get("why"),
+                       "at": note.get("at"), "silent": int(note.get("silent") or 0)}
+                log(f"trial: {cur['version']} is on trial (previous: {cur['prev_version']})"
+                    + (f" — verdict so far: {cur['verdict']}" if cur["verdict"] else
+                       f" — {cur['silent']} silent start(s) so far" if cur["silent"] else
+                       " — it has to play once"))
+            prev = st.get("prev") if isinstance(st.get("prev"), dict) else {}
+            cur["session"] = bool(prev.get("session"))
+            self.trial = cur
+        return st
+
+    def _trial_save(self):
+        t = self.trial
+        if t is not None:
+            try:
+                _save_json(TRIAL_FILE, {k: t.get(k) for k in ("etag", "verdict", "why", "at", "silent")})
+            except OSError as e:
+                log(f"trial: could not write {TRIAL_FILE}: {e.strerror or e}")
+
+    def _trial_on(self):
+        """A trial without a verdict, AND the running child is the build on
+        trial: the updater swaps the file under a playing child (AM-52), and
+        what THAT child does says nothing about the new build. Never the
+        pass's child either — it plays into the null sink."""
+        t = self.trial
+        return (t is not None and not t.get("verdict")
+                and self._child_bin is not None and self._child_bin == _bin_id(SOLOIST)
+                and not self._warm_owned and self.node_override is None)
+
+    def trial_view(self):
+        t = self.trial
+        if t is None:
+            return None
+        out = {k: t.get(k) for k in ("etag", "version", "prev_version", "since",
+                                     "verdict", "why", "at", "silent")}
+        out["active"] = self._trial_on()
+        return out
+
+    def trial_pending(self):
+        """ "passed" | "failed" while root has not carried it out, else None."""
+        t = self.trial
+        return (t or {}).get("verdict") or None
+
+    def _trial_verdict(self, verdict, why):
+        with self._trial_lock:
+            t = self.trial
+            if t is None or t.get("verdict"):
+                return False
+            t.update(verdict=verdict, why=why, at=time.time())
+            self._trial_save()
+        if verdict == "passed":
+            log(f"trial: PASSED — {t['version']} plays ({why}); the build stays")
+        else:
+            log(f"trial: FAILED — {t['version']}: {why}; asking for {t['prev_version']} back")
+        return True
+
+    def trial_settled(self):
+        """The updater changed its state file (POST /soloist/trial): read it
+        again. A build this witness failed that is now in `rejected` has been
+        swapped away under the running child — restart on the previous build
+        AT ONCE (it does not play; there is no idle moment to wait for)."""
+        old = self.trial
+        st = self._trial_load()
+        new = self.trial
+        gone = old is not None and (new is None or new.get("etag") != old.get("etag"))
+        if gone and old.get("verdict") == "failed" and any(
+                isinstance(r, dict) and r.get("etag") == old.get("etag")
+                for r in (st.get("rejected") or [])):
+            if self._poweroff_imminent() or self.pairing:
+                log(f"trial: {old['version']} was rolled back — the next child "
+                    f"start runs {old['prev_version']}")
+            else:
+                log(f"trial: {old['version']} was rolled back — restarting on "
+                    f"{old['prev_version']} now")
+                threading.Thread(target=self._restart_for,
+                                 args=(f"rolled back to {old['prev_version']}",),
+                                 daemon=True).start()
+        return self.trial_view()
+
+    def trial_saw(self, path, body):
+        """Every /player/* command, BEFORE it runs. A new start, a pause or a
+        resume ends the watch on the start before it — what sounds from here
+        on is no longer that start's doing. A skip or a seek starts its 30 s
+        over: the engine may honestly buffer again."""
+        if self.trial is None:
+            return
+        if path in ("/player/next", "/player/prev", "/player/seek"):
+            self._trial_touch = time.monotonic()
+        elif path in ("/player/play", "/player/pause", "/player/resume", "/player/playpause"):
+            self._trial_seq += 1
+
+    def trial_start(self, what):
+        """The box asked the engine to play — a list (play() came back) or
+        its own resume: watch whether it sounds. The resume counts because
+        a second tap on a card that is "loaded" sends no new play at all
+        (the daemon's already-loaded shortcut): what a kid in front of a
+        silent box presses next is the play button. (The pass never comes
+        this way — it talks to the child directly, into the null sink, and
+        proves nothing either way.)"""
+        if not self._trial_on():
+            return
+        self._trial_seq += 1
+        self._trial_touch = time.monotonic()
+        threading.Thread(target=self._trial_observe,
+                         args=(self._trial_seq, self.gen, what or "a resume"),
+                         daemon=True).start()
+
+    def _trial_sample(self):
+        """Ask the engine where it is (get_state is answered by a fresh
+        playback_state) and read it: status, the position NOW, the binding."""
+        ws = self.ws
+        if ws is not None:
+            since = self.mark()
+            try:
+                ws.send_json({"type": "command", "command": "get_state"})
+                self.wait_event("playback_state", 1.0, since)
+            except OSError:
+                pass
+        with self.mirror_lock:
+            status = self.pb.get("status")
+            pos = dict(self.pb.get("position") or {})
+        ms = pos.get("position_ms") or 0
+        if status == "playing" and pos.get("timestamp_ms"):
+            ms += (time.time() * 1000 - pos["timestamp_ms"]) * (pos.get("speed") or 1.0)
+        return {"status": status, "pos": ms, "at": time.monotonic(), "bound": self.bound}
+
+    def _trial_sounds(self, a, b):
+        """Two looks in a row: playing both times, the position moved at
+        least half as fast as the clock, the stream proven on our node."""
+        return (a["status"] == "playing" and b["status"] == "playing"
+                and b["pos"] - a["pos"] >= 500 * (b["at"] - a["at"])
+                and self.bound is True and bool(self.node)
+                and not self._warm_owned and self.node_override is None)
+
+    def _trial_sink_there(self):
+        from vibb import audio
+        return any(obj.get("type") == "PipeWire:Interface:Node"
+                   and ((obj.get("info") or {}).get("props") or {}).get("node.name") == self.node
+                   for obj in audio.pw_dump()) if self.node else False
+
+    def _trial_observe(self, seq, gen, uri):
+        t0 = time.monotonic()
+        last, what, nothing = None, None, None
+        while True:
+            if self.stop.wait(TRIAL_POLL_S):
+                return
+            t = self.trial
+            if seq != self._trial_seq or t is None or t.get("verdict"):
+                return                         # superseded: this start proves nothing
+            if self._poweroff_imminent():
+                return
+            after = time.monotonic() - t0
+            died = self._died
+            if died is not None and died[0] == gen:
+                what = f"the child exited rc={died[1]} {after:.0f} s after the start"
+                break
+            if self.gen != gen or self.child is None:
+                if self.gen == gen and self.bound is False and self.state == "audio-unbound":
+                    # AM-16 found the stream somewhere else and stopped the
+                    # child. The build's doing only if the sink was THERE.
+                    if self._trial_sink_there():
+                        what = f"its stream was not on {self.node}, which is there"
+                    else:
+                        nothing = f"the sink {self.node} is gone"
+                else:
+                    nothing = "the child was restarted"
+                break
+            cur = self._trial_sample()
+            if last is not None and self._trial_sounds(last, cur):
+                self._trial_verdict("passed", f"{uri} sounded {after:.0f} s after its "
+                                              f"start, stream on {self.node}")
+                return
+            last = cur
+            if time.monotonic() >= max(t0, self._trial_touch) + TRIAL_START_S:
+                if cur["status"] == "buffering":
+                    what = (f"still buffering at {int(cur['pos'])} ms "
+                            f"{after:.0f} s after the start")
+                elif cur["status"] == "playing" and cur["pos"] < 1000:
+                    what = (f"says playing, but the position stands at {int(cur['pos'])} ms "
+                            f"{after:.0f} s after the start")
+                else:
+                    nothing = (f"status {cur['status']}, position {int(cur['pos'])} ms, "
+                               f"stream bound: {cur['bound']}")
+                break
+        if what is None:
+            log(f"trial: the start of {uri} proves nothing ({nothing})")
+            return
+        if not _trial_net_up():
+            log(f"trial: the start of {uri} did not sound ({what}) — but the network "
+                "is not up: proves nothing")
+            return
+        with self._trial_lock:
+            t = self.trial
+            if t is None or t.get("verdict") or seq != self._trial_seq:
+                return
+            t["silent"] = n = int(t.get("silent") or 0) + 1
+            self._trial_save()
+        if n >= TRIAL_SILENT_STARTS:
+            self._trial_verdict("failed", f"{n} starts in a row did not sound, the "
+                                          f"network up — the last: {what}")
+        else:
+            log(f"trial: the start of {uri} did not sound ({what}) — {n} of "
+                f"{TRIAL_SILENT_STARTS}, {t['version']} stays for now")
+
+    def _trial_watch(self):
+        """The other way to fail: the build cannot be brought up at all.
+        Counted only while every piece of the evidence holds — see
+        TRIAL_DOWN_S; anything else starts the count over."""
+        hold = float("-inf")
+        while not self.stop.wait(TRIAL_TICK_S):
+            t = self.trial
+            if t is None:
+                continue
+            state = self.state
+            if (not self._trial_on() or not t.get("session") or self.pairing
+                    or state not in ("offline", "starting", "needs-pair")
+                    or self._poweroff_imminent()):
+                # ok / audio-unbound: there IS a session. needs-key, bad-key,
+                # expired, pairing: not this build's doing. No session before
+                # the swap: a box that was not logged in proves nothing.
+                self._down = None
+                continue
+            now = time.monotonic()
+            if now < hold:
+                continue
+            d = self._down
+            if d is None:
+                d = self._down = {"since": now, "gen": self.gen, "probe": float("-inf")}
+            if now - d["probe"] >= TRIAL_PROBE_EVERY_S:
+                if not _trial_net_up():
+                    self._down = None          # offline proves nothing: start over
+                    hold = now + TRIAL_PROBE_EVERY_S
+                    continue
+                d["probe"] = now
+            restarts = self.gen - d["gen"]
+            if now - d["since"] >= TRIAL_DOWN_S and restarts >= TRIAL_DOWN_RESTARTS:
+                self._down = None
+                self._trial_verdict(
+                    "failed", f"no session in {now - d['since']:.0f} s and {restarts} "
+                              f"restarts of the child, the network up all the while "
+                              f"(state {state}) — {t['prev_version']} had one")
 
     # ----- 5b: pairing -----
     def pair(self):
@@ -2235,7 +2571,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/status":
-            self._send(200, ENGINE.status())
+            st = ENGINE.status()
+            verdict = ENGINE.trial_pending()
+            if verdict:
+                # AM-164: a verdict waits for root — the daemon reads this
+                # and starts the updater unit, which carries it out
+                st["spotify_trial"] = verdict
+            self._send(200, st)
         elif path == "/soloist/health":
             self._send(200, ENGINE.health())
         elif path == "/context/tracks":
@@ -2269,8 +2611,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/soloist/relogin":
             self._send(200, {"kicked": ENGINE.relogin_kick()})
             return
+        if path == "/soloist/trial":
+            self._send(200, {"trial": ENGINE.trial_settled()})
+            return
         try:
             with ENGINE.lock:
+                ENGINE.trial_saw(path, body)       # AM-164
                 warming = ENGINE.warm is not None or ENGINE._warm_owned
                 if warming and path in ("/player/play", "/player/resume", "/player/playpause",
                                         "/player/next", "/player/prev", "/player/seek"):
@@ -2305,14 +2651,18 @@ class Handler(BaseHTTPRequestHandler):
                     ENGINE._boot_blank = False     # AM-125: the box's own play
                 if path == "/player/play":
                     ok, r = ENGINE.play(body)
+                    ENGINE.trial_start(body.get("uri"))    # AM-164: does it sound?
                 elif path == "/player/pause":
                     ok, r = ENGINE.cmd("pause")
                 elif path == "/player/resume":
                     ok, r = ENGINE.cmd("play")
+                    ENGINE.trial_start(None)               # AM-164
                 elif path == "/player/playpause":
                     with ENGINE.mirror_lock:
                         playing = ENGINE.pb.get("status") == "playing"
                     ok, r = ENGINE.cmd("pause" if playing else "play")
+                    if not playing:
+                        ENGINE.trial_start(None)           # AM-164
                 elif path in ("/player/next", "/player/prev"):
                     with ENGINE.mirror_lock:
                         ENGINE.pending_uri = None
@@ -2358,6 +2708,7 @@ def main():
     signal.signal(signal.SIGTERM, _on_term)
     ENGINE.start_child()
     threading.Thread(target=ENGINE._idle_restart_watch, daemon=True).start()
+    threading.Thread(target=ENGINE._trial_watch, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     assert srv.server_address[0] == "127.0.0.1"
     log(f"up on 127.0.0.1:{PORT} state={ENGINE.state} node={ENGINE.node}")

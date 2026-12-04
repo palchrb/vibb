@@ -54,6 +54,15 @@ class FakeSoloist:
         self.logged_in = True
         self.is_active = True
         self.login_delay_s = 0.6         # the Zero: 'restoring session' -> 'logged in' ~1 s
+        # AM-164: a build on trial. `clock`: get_state reports a position that
+        # runs while playing (off: 0, as every older test expects). `stuck`:
+        # "buffering" = a `play` is acked and the engine then sits in
+        # buffering at 0 (the 2.0.0.x report); "zero" = it says playing and
+        # its position never leaves 0. A session that is not restored is
+        # `logged_in = False`; a child that exits is FAKE_MODE=crash or a kill.
+        self.clock = False
+        self.stuck = None
+        self._play_at = 0.0
         self._conn_at = 0.0
         # 4d: the audio cache the sidecar watches
         self.cache_dir = None            # set by start_sidecar (CACHE_DIRECTORY)
@@ -189,8 +198,13 @@ class FakeSoloist:
                                        item=self.item(self.idx) if self.context else None,
                                        context={"uri": self.context, "entity_type": "playlist",
                                                 "decorations": {"identity": {"name": "P"}}} if self.context else None,
-                                       position={"position_ms": 0, "timestamp_ms": time.time() * 1000, "speed": 1.0},
+                                       position={"position_ms": self._position_ms(), "timestamp_ms": time.time() * 1000, "speed": 1.0},
                                        volume=self.volume)
+
+    def _position_ms(self):
+        if not self.clock or self.status != "playing" or self.stuck == "zero":
+            return 0
+        return int((time.monotonic() - self._play_at) * 1000)
 
     def _handle(self, msg):
         cmd = msg.get("command"); self.received.append(msg)
@@ -231,6 +245,11 @@ class FakeSoloist:
                     self.volume, j = self.jump_volume, self.jump_volume
                     self.jump_volume = None          # once: the first context only
                     self.send({"type": "volume_changed", "volume": j})
+            if self.stuck == "buffering":            # acked, and then nothing ever plays
+                self.status = "buffering"; self.send({"type": "playback_changed", "status": "buffering"})
+                return
+            if self.status != "playing":
+                self._play_at = time.monotonic()
             self.status = "playing"; self.send({"type": "playback_changed", "status": "playing"})
             self._start_fetch(TRACKS[self.idx], 180000)
         elif cmd == "pause":

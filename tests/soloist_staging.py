@@ -402,4 +402,45 @@ assert U.main([]) == 0
 U.update = _update
 print("9. VIBB_SOLOIST_STAGE_DAYS=0 turns the staging off OK")
 
+# 10. AM-164 meets AM-163: a staged build is an install like any other —
+#     on trial when it goes in, never if this box has rejected it
+st = U.state()
+assert st.get("staged") and os.path.exists(STAGED), "section 9 left a build staged"
+sg = dict(st["staged"])
+for k in ("trial", "prev", "trial_failed"):
+    st.pop(k, None)
+U._save(st)
+U.ask()
+r = U.update(URL, BIN, budget_s=30)
+assert r.get("from") == "staged" and r["result"] == "updated", r
+st = U.state()
+assert st.get("trial") and st["trial"]["etag"] == sg["etag"], \
+    f"the button's install begins a trial too: {st.get('trial')}"
+assert st["trial"]["prev_version"] and st.get("prev"), st
+# ...a rejected build is not staged again, and one staged before it was
+# rejected is dropped, not installed — the wish goes on to the CDN
+HEALTH.update(build=sg["version"], days_left=82)
+CDN["body"], CDN["etag"] = make_archive("2.0.1.1"), '"bad"'
+U._save({k: v for k, v in U.state().items() if k not in ("stage_at", "trial", "prev")})
+assert U.update(URL, BIN, budget_s=30)["result"] == "staged"
+assert U.state()["staged"]["etag"] == '"bad"'
+U._save({**U.state(), "rejected": [{"etag": '"bad"', "version": line("2.0.1.1"),
+                                    "at": time.time(), "why": "no sound"}]})
+U.ask()
+CDN["hits"].clear()
+before_bin = open(BIN).read()
+r = U.update(URL, BIN, budget_s=30)
+assert r.get("from") != "staged" and open(BIN).read() == before_bin, \
+    f"a build this box rolled back must not come in through the button: {r}"
+assert not os.path.exists(STAGED) and "staged" not in U.state()
+assert U.asked(), "the wish is kept for the next build"
+U._save({k: v for k, v in U.state().items() if k != "stage_at"})
+U._ask_done()
+CDN["hits"].clear()
+r = U.update(URL, BIN, budget_s=30)
+assert r["result"] == "not-yet" and full_gets() == [], \
+    f"a rejected build is not fetched again just to read its version: {r}"
+print("10. a staged install is on trial; a rejected build is neither staged "
+      "nor installed by the button OK")
+
 print("\nall soloist_staging checks passed")
