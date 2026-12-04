@@ -51,6 +51,28 @@ assert line == ("play: spotify:playlist:p: 14.6s, context 0.9s, no walk "
 print("2. a plain start and a start already on its row OK")
 
 
+# 2b. AM-167: did the OLD list's item play before the new list's first
+#     track? (owner 2026-12-04: half a second of the paused list came out)
+EV = [(5, {"type": "command_result", "command": "play"}),
+      (6, {"type": "playback_changed", "status": "playing"}),
+      (7, {"type": "position_sync"}),
+      (8, {"type": "track_changed", "item": {"uri": "new"}}),
+      (9, {"type": "playback_changed", "status": "playing"})]
+T = {5: 100.0, 6: 100.05, 7: 100.2, 8: 100.5, 9: 100.6}
+assert abs(s.old_item_played(EV, T, 4) - 0.45) < 1e-6, "playing 0.45 s before the change"
+assert s.old_item_played(EV, T, 6) is None, "nothing before the change after this mark"
+assert s.old_item_played(EV[3:], T, 4) is None, "the track changed first: the old item never played"
+assert s.old_item_played(EV[:3], T, 4) is None, "no track change yet: no verdict"
+assert s.old_item_played(EV, {}, 4) == 0.0, "no stamps: it played, for an unknown time"
+paused = [(5, {"type": "playback_changed", "status": "paused"}), EV[3]]
+assert s.old_item_played(paused, T, 4) is None, "only 'playing' counts"
+line = s.play_timing_line(URI, None, ORDER, [], 0.6, None, 0.7, 0.0, 0.45, False)
+assert line.endswith("the OLD item played 0.45s first (AUDIBLE: no shroud)"), line
+line = s.play_timing_line(URI, "t4", ORDER, ["t4"], 0.6, None, 0.7, 0.0, 0.3, True)
+assert "the OLD item played 0.30s first (silent: shrouded)" in line, line
+assert "OLD item" not in s.play_timing_line(URI, None, ORDER, [], 0.6, None, 0.7, 0.0)
+print("2b. the old item playing before the new list's first track is timed OK")
+
 # 3. the walk itself: same commands as before, and the count
 class Eng(s.Engine):
     def __init__(self):                    # no child, no socket

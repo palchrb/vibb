@@ -443,6 +443,7 @@ class Engine:
         self.events = threading.Condition()
         self.evseq = 0
         self.evlog = []
+        self.evtimes = {}                      # AM-167: seq -> monotonic arrival
 
     # ----- state -----
     def set_state(self, s):
@@ -717,6 +718,10 @@ class Engine:
         with self.events:
             self.evseq += 1
             self.evlog.append((self.evseq, msg))
+            self.evtimes[self.evseq] = time.monotonic()   # AM-167: when it came
+            if len(self.evtimes) > 400:
+                for k in sorted(self.evtimes)[:-200]:
+                    del self.evtimes[k]
             del self.evlog[:-200]
             self.events.notify_all()
 
@@ -1779,7 +1784,7 @@ class Engine:
         # the list a second time on top of it.
         same = bool(target) and active == uri and cur is not None
         t0 = time.monotonic()                        # AM-155: where the wait goes
-        ctx_s, walk, go_s = None, None, None
+        ctx_s, walk, go_s, old_s = None, None, None, None
         shroud = None
         with self.mirror_lock:
             level = self.pb.get("volume")            # what the box last set
@@ -1820,6 +1825,13 @@ class Engine:
                 # nothing: a short wait then, the full one for a new context
                 self.wait_event("track_changed", 15 if active != uri else 3, since)
                 ctx_s = time.monotonic() - t0
+                if cur and active and active != uri:
+                    try:                         # a capture never breaks a play
+                        with self.events:
+                            old_s = old_item_played(list(self.evlog),
+                                                    dict(self.evtimes), since)
+                    except Exception:
+                        old_s = None
                 if probe and self._skip_to is None:
                     verdict = skip_to_verdict(
                         self._current_uri(), target,
@@ -1856,7 +1868,8 @@ class Engine:
                     uri, target,
                     list((self.orders.get(uri) or {}).get("tracks") or []),
                     (self.ledger.get(uri) or {}).get("warmed") or [],
-                    ctx_s, walk, time.monotonic() - t0, go_s))
+                    ctx_s, walk, time.monotonic() - t0, go_s,
+                    old_s, shroud is not None))
             except Exception as e:                   # a capture never breaks a play
                 log(f"play: timing line failed: {e!r}")
 
@@ -2051,7 +2064,35 @@ def skip_to_verdict(cur, target, order):
     return True
 
 
-def play_timing_line(uri, target, order, warmed, ctx_s, walk, total_s, go_s=None):
+def old_item_played(evlog, evtimes, since):
+    """AM-167, CAPTURE ONLY: the kid paused one list and started another,
+    and half a second of the OLD one came out first (owner 2026-12-04).
+    Between our `play uri=<new>` (the mark `since`) and the new list's
+    first track_changed: did Soloist report the item it still held as
+    PLAYING? Returns the seconds between that report and the track
+    change (0.0 or more) — or None when it never did, i.e. the old sound,
+    if any, came from somewhere this log cannot see (a buffer played out
+    below Soloist). Only `playback_changed`/`playback_state` with status
+    "playing" count; events without a stamp count as 0.0."""
+    started = None
+    for seq, m in evlog:
+        if seq <= since:
+            continue
+        t = m.get("type")
+        if t == "track_changed":
+            if started is None:
+                return None
+            return max(0.0, evtimes.get(seq, started) - started)
+        if started is None and t in ("playback_changed", "playback_state") \
+                and m.get("status") == "playing":
+            started = evtimes.get(seq)
+            if started is None:
+                return 0.0
+    return None
+
+
+def play_timing_line(uri, target, order, warmed, ctx_s, walk, total_s, go_s=None,
+                     old_s=None, shrouded=None):
     """AM-155, CAPTURE ONLY — one journal line per started list: where the
     seconds between the press and the sound went. A list resumed at its
     bookmark is started at row 0 and walked to the bookmarked row one skip
@@ -2079,6 +2120,12 @@ def play_timing_line(uri, target, order, warmed, ctx_s, walk, total_s, go_s=None
         # the seek and the final `play`: a command Soloist never answers
         # costs CMD_TIMEOUT_S each
         out.append(f"seek+play {go_s:.1f}s")
+    if old_s is not None:
+        # AM-167: another list's item was loaded, and Soloist said it was
+        # PLAYING before the new list's first track arrived
+        out.append(f"the OLD item played {old_s:.2f}s first"
+                   + ("" if shrouded is None else
+                      " (silent: shrouded)" if shrouded else " (AUDIBLE: no shroud)"))
     if target:
         row = (f"row {order.index(target) + 1}/{len(order)}" if target in order
                else f"row ?/{len(order)}")
