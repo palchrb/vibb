@@ -58,6 +58,7 @@ class FakeSoloist:
         self.cache_dir = None            # set by start_sidecar (CACHE_DIRECTORY)
         self.fetch_mode = "fast"         # fast | slow | stall | none
         self.window = None               # upcoming rows per get_queue (the Zero: 10; None = all)
+        self.play_lands = 0              # `play uri=` starts the context at this row (AM-148: a show lands late)
         self.skip_delay_s = 0.0          # the Zero: ~0.15 s per skip (AM-90)
         self.tail_b = 0                  # the Zero: a ~17 KB tail lands ~3 s after the whole file
         self.tail_delay_s = 1.0          # ... whatever the player does meanwhile (skip included)
@@ -217,10 +218,10 @@ class FakeSoloist:
         self.send({"type": "command_result", "command": cmd})
         if cmd == "play":
             if msg.get("uri"):
-                self.context, self.idx = msg["uri"], 0
+                self.context, self.idx = msg["uri"], min(self.play_lands, len(TRACKS) - 1)
                 self.send({"type": "context_changed", "context": {"uri": self.context, "entity_type": "playlist",
                                                                    "decorations": {"identity": {"name": "P"}}}})
-                self.send({"type": "track_changed", "item": self.item(0)})
+                self.send({"type": "track_changed", "item": self.item(self.idx)})
                 if self.jump_volume is not None:
                     self.volume, j = self.jump_volume, self.jump_volume
                     self.jump_volume = None          # once: the first context only

@@ -1458,6 +1458,11 @@ class Engine:
                 # walk to the next wanted item; a whole file is skipped through
                 # in a beat, and a skip lands the prefetch block only
                 if self._queue_ends():
+                    # AM-148: say where the walk met the end, BEFORE the
+                    # trim rewrites the order (one line, this break only)
+                    line = warm_ends_line(uri, order, e["warmed"], e["unavailable"], cur)
+                    if line:
+                        log(line)
                     self._trim_after(uri, e, order, cur)
                     break
                 since = self.mark()
@@ -1788,6 +1793,32 @@ class Engine:
         # only then may a bookmark be judged against it (AM-95 (6))
         return {"ready": True, "cached": len(out), "length": len(out), "tracks": out,
                 "complete": bool((self.orders.get(uri) or {}).get("complete"))}
+
+def warm_ends_line(uri, order, warmed, unavailable, cur):
+    """AM-148, CAPTURE ONLY — the one journal line for a pass whose
+    forward-only walk meets the context's end with rows still unwarmed.
+    Two Spotify shows end every pass as "partial"; this settles why:
+      - the last row with rows BEHIND it unwarmed: `play uri=<show>`
+        lands late in the list and the walk can never reach what lies
+        before it;
+      - a row that is NOT the last: _queue_ends misreads a show's
+        upcoming entries (and the trim that follows cuts live rows).
+    None when nothing is left unwarmed (a verify walk that simply ended).
+    Rows are counted in the remembered order as it stood BEFORE the
+    trim; "?" when the current item is not in it at all."""
+    left = [u for u in order if u not in warmed and u not in unavailable]
+    if not left:
+        return None
+    if cur not in order:
+        return (f"warm: {uri}: ends at {cur} (row ?/{len(order)}), ? rows behind "
+                f"unwarmed, ? ahead ({len(left)} unwarmed)")
+    i = order.index(cur)
+    pos = {u: n for n, u in enumerate(order)}
+    behind = sum(1 for u in left if pos[u] < i)
+    ahead = sum(1 for u in left if pos[u] > i)
+    return (f"warm: {uri}: ends at {cur} (row {i + 1}/{len(order)}), {behind} rows "
+            f"behind unwarmed, {ahead} ahead")
+
 
 def listing_stale(rec, entry, now=None):
     """AM-102: is a remembered order too uncertain to index into? Fresh =
