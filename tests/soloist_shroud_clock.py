@@ -48,6 +48,7 @@ class Eng(s.Engine):
         self._frozen = None
         self._boot_blank = False
         self._shrouded = False
+        self._skip_to = None
 
     def mark(self):
         return 0

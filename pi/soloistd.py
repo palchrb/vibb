@@ -73,6 +73,9 @@ WALK_STEP_WAIT_S = 3.0               # per skip: the Zero answers in 0.15 s (AM-
 # (after a seek to 0, so 'prev' means previous, not restart); farther back the
 # context is restarted at row 0 and walked forward
 WALK_BACK_MAX = int(os.environ.get("VIBB_WALK_BACK_MAX", "10"))
+# AM-161: ask every build for what issue #9 asks Spotify for — `skip_to` on
+# `play` — and see whether the list starts there. 0 switches the asking off.
+SKIP_TO_PROBE = os.environ.get("VIBB_SOLOIST_SKIP_TO", "1") != "0"
 # Below the daemon's 5 s per request (vibb.spotify.go): a command that Soloist
 # does not ack in time must come back as an error, never as a socket
 # timeout the daemon reads as "engine down" (Zero 2026-09-05: the Sonos
@@ -409,6 +412,7 @@ class Engine:
                    "volume": None, "options": {"shuffle": False}}
         self.pending_uri = None
         self._shrouded = False                 # AM-158: a start is still silent
+        self._skip_to = None                   # AM-161: None unknown / True / False, per child
         self.box_context = None                # last context the BOX started
         self.days_left = None
         self.build = None
@@ -505,6 +509,7 @@ class Engine:
             argv += ["-d", self.node]
         else:
             log("no sink node for the current output yet — starting unbound (audio-unbound)")
+        self._skip_to = None                   # a new process may be a new build
         try:
             self.child = subprocess.Popen(argv, stdout=subprocess.PIPE,
                                           stderr=subprocess.STDOUT, text=True,
@@ -1619,14 +1624,42 @@ class Engine:
         try:
             self.pending_uri = target or None
             if not same:
+                # AM-161: the documented `play` takes a uri and nothing else
+                # (2026-12-04), which is why a resume is a walk. The field
+                # issue #9 proposes is sent along anyway: a build that
+                # starts the list there saves the whole walk, one that
+                # ignores it costs nothing, and one that refuses it is
+                # asked again without — once per Soloist process.
+                probe = bool(target) and SKIP_TO_PROBE and self._skip_to is not False
                 since = self.mark()
-                ok, r = self.cmd("play", uri=uri)
+                if probe:
+                    ok, r = self.cmd("play", uri=uri, skip_to=target)
+                    if not ok and r.get("message") != "timeout":
+                        refused = r.get("message")
+                        since = self.mark()
+                        ok, r = self.cmd("play", uri=uri)
+                        if ok:               # it was the field, not the play
+                            self._skip_to = False
+                            log(f"play: this Soloist build refuses skip_to ({refused}) "
+                                "— walking, and not asking again")
+                        probe = False
+                else:
+                    ok, r = self.cmd("play", uri=uri)
                 if not ok:
                     return ok, r
                 # a restart of the active context at its first row may change
                 # nothing: a short wait then, the full one for a new context
                 self.wait_event("track_changed", 15 if active != uri else 3, since)
                 ctx_s = time.monotonic() - t0
+                if probe and self._skip_to is None:
+                    verdict = skip_to_verdict(
+                        self._current_uri(), target,
+                        list((self.orders.get(uri) or {}).get("tracks") or []))
+                    if verdict is not None:
+                        self._skip_to = verdict
+                        log("play: this Soloist build STARTS a list at skip_to — "
+                            "no walk needed" if verdict else
+                            "play: this Soloist build ignores skip_to — walking as before")
                 # the whole list is visible NOW (previous empty, upcoming = the
                 # rest): remember it before the walk's skips push the first
                 # tracks out of Soloist's 10-deep history (AM-60)
@@ -1832,6 +1865,22 @@ class Engine:
         # only then may a bookmark be judged against it (AM-95 (6))
         return {"ready": True, "cached": len(out), "length": len(out), "tracks": out,
                 "complete": bool((self.orders.get(uri) or {}).get("complete"))}
+
+def skip_to_verdict(cur, target, order):
+    """AM-161: did the context start at `skip_to`? True/False, or None when
+    this start cannot tell: the target IS the list's first row (it starts
+    there with or without the field), or nothing is current yet. A list
+    whose order is not remembered counts as "cannot tell" when it happens
+    to stand on the target. (Under shuffle a True may be luck — harmless:
+    the walk still runs whenever the current row is not the target.)"""
+    if not cur or not target:
+        return None
+    if cur != target:
+        return False
+    if not order or order[0] == target:
+        return None
+    return True
+
 
 def play_timing_line(uri, target, order, warmed, ctx_s, walk, total_s, go_s=None):
     """AM-155, CAPTURE ONLY — one journal line per started list: where the
