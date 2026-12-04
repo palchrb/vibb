@@ -408,6 +408,7 @@ class Engine:
                    "position": {"position_ms": 0, "timestamp_ms": 0.0, "speed": 1.0},
                    "volume": None, "options": {"shuffle": False}}
         self.pending_uri = None
+        self._shrouded = False                 # AM-158: a start is still silent
         self.box_context = None                # last context the BOX started
         self.days_left = None
         self.build = None
@@ -1556,6 +1557,16 @@ class Engine:
             # first second, never a row it merely passes
             track = dict(self.meta[pending])
             track["position"] = 0
+        if self._shrouded and track:
+            # AM-158: nothing has SOUNDED yet. The start plays row 1 with the
+            # volume at 0 and skips to the bookmarked row (0.3 s a row: 14 s
+            # for row 44, field 2026-12-04 19:27) — and reported "playing,
+            # clock running" all the while, which is the screen's sign that
+            # the pick sounds: the loading box left after two seconds and
+            # the card sat there mute. A clock that stands at 0 until the
+            # shroud is lifted keeps the box up exactly as long as it is true.
+            track = dict(track)
+            track["position"] = 0
         ctx = (pb.get("context") or {}).get("uri")
         origin = BOX_ORIGIN if (ctx and ctx == self.box_context) or not track else "remote"
         st = {"username": auth["device_name"] or DEVICE_NAME if auth["logged_in"] else None,
@@ -1600,6 +1611,7 @@ class Engine:
             level = self.pb.get("volume")            # what the box last set
         if target or position:
             shroud = level
+            self._shrouded = True                    # AM-158: /status says so
             self.cmd("set_volume", volume=0)
             self._hold_volume(0)                     # AM-134: silent means silent
         else:
@@ -1633,6 +1645,7 @@ class Engine:
             # own volume event must not read as the engine acting up
             self._hold_volume(shroud if shroud is not None else level,
                               VOL_HOLD_TAIL_S)
+            self._shrouded = False
             if shroud is not None:
                 log(f"play: volume shroud lifted — back to {int(shroud)}")
                 self.cmd("set_volume", volume=int(shroud))
