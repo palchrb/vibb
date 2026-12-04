@@ -17,7 +17,9 @@ from PIL import Image, ImageDraw
 
 SS = 4          # drawn this many times too big
 KINDS = ("vol", "sound", "mute", "seek", "rewind", "shuf", "wait", "wifi",
-         "nowifi", "ok", "oops", "minus", "plus")
+         "nowifi", "ok", "oops", "minus", "plus",
+         # AM-138: the status bar and the corner markers
+         "bt", "nobt", "play", "pause", "next", "prev")
 
 
 @lru_cache(maxsize=128)
@@ -26,6 +28,8 @@ def mask(kind, size):
         raise ValueError(f"no icon {kind!r}")
     if kind == "rewind":
         return mask("seek", size).transpose(Image.FLIP_LEFT_RIGHT)
+    if kind == "prev":
+        return mask("next", size).transpose(Image.FLIP_LEFT_RIGHT)
     s = size * SS
     m = Image.new("L", (s, s), 0)
     d = ImageDraw.Draw(m)
@@ -81,6 +85,21 @@ def mask(kind, size):
         line([(0, -10), (10.5, 8.5), (-10.5, 8.5), (0, -10)], 2)
         line([(0, -3.5), (0, 3)], 2.4)
         dot(0, 6, 1.3)
+    elif kind in ("bt", "nobt"):
+        line([(-5.5, -5), (5.5, 5), (0, 10.5), (0, -10.5), (5.5, -5),
+              (-5.5, 5)])
+        if kind == "nobt":
+            line([(-9, 10), (9, -10)], 2.4)
+    elif kind == "play":
+        poly([(-7, -9), (-7, 9), (9, 0)])
+    elif kind == "pause":
+        for x in (-8, 2.5):
+            d.rounded_rectangle([c + x * u, c - 9 * u, c + (x + 5.5) * u,
+                                 c + 9 * u], radius=u, fill=255)
+    elif kind == "next":
+        poly([(-8, -8), (-8, 8), (4, 0)])
+        d.rounded_rectangle([c + 5 * u, c - 8 * u, c + 8 * u, c + 8 * u],
+                            radius=u, fill=255)
     elif kind == "minus":
         line([(-7, 0), (7, 0)], 3)
     elif kind == "plus":

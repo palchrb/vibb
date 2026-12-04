@@ -1167,48 +1167,6 @@ def _batt_color(pct, plugged):
     return color
 
 
-def _wifi_glyph(draw, cx, cy, color):
-    """A wifi fan — dot + two arcs rising up-left/up-right — anchored at
-    its base dot (cx, cy). ~13px wide, ~9px tall."""
-    draw.ellipse([cx - 1, cy - 1, cx + 1, cy + 1], fill=color)
-    draw.arc([cx - 3, cy - 4, cx + 3, cy + 2], 200, 340, fill=color)
-    draw.arc([cx - 6, cy - 7, cx + 6, cy + 5], 205, 335, fill=color)
-
-
-def _bt_glyph(draw, cx, top, bot, color):
-    """The Bluetooth rune around the spine x=cx. dx sets the width."""
-    dx = 4
-    q, tq = top + (bot - top) // 4, bot - (bot - top) // 4
-    tp, bp, mid = (cx, top), (cx, bot), (cx, (top + bot) // 2)
-    ur, lr = (cx + dx, q), (cx + dx, tq)
-    ul, ll = (cx - dx, q), (cx - dx, tq)
-    # spine + right zigzag (the two triangles) + the left crossing stubs
-    for a, b in ((tp, bp), (tp, ur), (ur, mid), (mid, lr), (lr, bp),
-                 (ul, mid), (mid, ll)):
-        draw.line([a, b], fill=color)
-
-
-def _shuffle_glyph(draw, cx, top, bot, color):
-    """Two paths swapping places, around the spine x=cx. Only ever drawn
-    when shuffle is ON — its absence is the 'off' state, so the top bar
-    stays quiet for the ordinary case (owner 2026-08-14).
-
-    The heads are four pixels each, and WHERE they sit is the whole
-    trick: a head on a horizontal exit stub reads as a plus sign, so
-    the stub is gone and the diagonal runs all the way to the tip. Four
-    pixels then form an L-corner pointing the way the path travels,
-    which is enough to read as an arrow at eleven pixels tall. Bigger
-    heads were tried first — filled triangles, line barbs, flat wedges —
-    and every one of them landed as a blob."""
-    dx = 9
-    for y0, y1 in ((top, bot), (bot, top)):
-        ty = 1 if y1 > y0 else -1
-        draw.line([(cx - dx, y0), (cx - dx + 3, y0), (cx + dx, y1)],
-                  fill=color, joint="curve")
-        draw.point([(cx + dx - 1, y1), (cx + dx - 2, y1),
-                    (cx + dx, y1 - ty), (cx + dx, y1 - 2 * ty)], fill=color)
-
-
 def _seek_arrows(draw, x, cy, color, back=False):
     """The double triangle every player uses for rewind/fast-forward,
     ten pixels wide from x. Drawn, not typed — DejaVu has no media
@@ -1236,26 +1194,26 @@ def _conn_icons(draw, system, right_x, y, h):
     bt_key = "bt_ready" in (system or {})
     bt_on = bool((system or {}).get("bt_ready"))
 
-    cy = y + h - 2
+    # AM-138: the same icon set as the notice box and the card — one
+    # family on the whole screen. Gone = DIM with a slash through it.
+    cy, sz = y + h // 2, 15
     x = right_x
     if bt_key:
+        x -= 8
+        _icons.put(draw, "bt" if bt_on else "nobt", x, cy, sz,
+                   GOOD if bt_on else DIM)
         x -= 9
-        _bt_glyph(draw, x, y + 1, y + h - 1, GOOD if bt_on else DIM)
-        if not bt_on:
-            draw.line([x - 5, y + h + 1, x + 5, y - 1], fill=DIM)
-        x -= 12
-    x -= 4
-    _wifi_glyph(draw, x, cy, GOOD if wifi_on else DIM)
-    if not wifi_on:
-        draw.line([x - 7, y + h + 1, x + 7, y - 1], fill=DIM)
     x -= 8
+    _icons.put(draw, "wifi" if wifi_on else "nowifi", x, cy - 1, sz + 1,
+               GOOD if wifi_on else DIM)
+    x -= 9
     # Shuffle rides in on the /status fold (see App._set) so the icon
     # row still reads nothing but self.system. Present = on; there is
     # no 'off' glyph, by design.
     if (system or {}).get("shuffle"):
-        x -= 11
-        _shuffle_glyph(draw, x, y + 2, y + h - 2, HILITE)
-        x -= 11
+        x -= 10
+        _icons.put(draw, "shuf", x, cy, sz + 1, HILITE)
+        x -= 9
     return x
 
 
@@ -3613,20 +3571,13 @@ class App:
         # spots the carousel uses (A/X centers ~y=55, B/Y ~y=185, hugging
         # the screen edges). Drawn shapes: DejaVu has no media glyphs.
         # A (top left): play/pause — THE action, in the highlight color
-        if st.get("playing"):
-            d.rectangle([6, 47, 10, 63], fill=HILITE)
-            d.rectangle([14, 47, 18, 63], fill=HILITE)
-        else:
-            d.polygon([(5, 47), (5, 63), (19, 55)], fill=HILITE)
+        _icons.put(d, "pause" if st.get("playing") else "play", 13, 55, 20,
+                   HILITE)
         # X (top right): volume
-        d.polygon([(W - 19, 52), (W - 13, 52), (W - 6, 46),
-                   (W - 6, 64), (W - 13, 58), (W - 19, 58)], fill=DIM)
-        # B (bottom left): previous |<
-        d.rectangle([5, 178, 7, 192], fill=DIM)
-        d.polygon([(19, 178), (19, 192), (9, 185)], fill=DIM)
-        # Y (bottom right): next >|
-        d.polygon([(W - 19, 178), (W - 19, 192), (W - 9, 185)], fill=DIM)
-        d.rectangle([W - 7, 178, W - 5, 192], fill=DIM)
+        _icons.put(d, "vol", W - 14, 55, 20, DIM)
+        # B (bottom left): previous   Y (bottom right): next
+        _icons.put(d, "prev", 13, 185, 18, DIM)
+        _icons.put(d, "next", W - 13, 185, 18, DIM)
         self._volume_overlay(d)
         if not self._bt_overlay(d):  # speaker trouble outranks net trouble
             if not self._net_overlay(d):
@@ -4007,7 +3958,7 @@ class App:
                width=3, joint="curve")
         # A (top left): the action here (open / play), so it gets the
         # highlight color; hugs the edge like the chevrons
-        d.polygon([(5, 47), (5, 63), (19, 55)], fill=HILITE)
+        _icons.put(d, "play", 13, 55, 20, HILITE)
 
     def _cover_tile(self, d, img, art, name, new=False):
         """The shared big-tile layout: the cover face (_cover_surface),

@@ -299,4 +299,16 @@ ren = src[src.index("    def render(self):"):src.index("    def render_link")]
 assert ren.count("self._tr_rows(") >= 7 and 'hint="' not in ren, "a list paints untranslated"
 print("11. menus, hints and messages in both languages; names untouched; all fit OK")
 
+# 12. AM-138: the status bar and the corner markers come from the icon set
+for kind in ("bt", "nobt", "play", "pause", "next", "prev"):
+    assert kind in icons.KINDS and icons.mask(kind, 18).getbbox()
+assert icons.mask("prev", 18).tobytes() == icons.mask("next", 18).transpose(Image.FLIP_LEFT_RIGHT).tobytes()
+assert icons.mask("bt", 15).tobytes() != icons.mask("nobt", 15).tobytes()
+bar = src[src.index("def _conn_icons"):src.index("def battery_corner")]
+assert bar.count("_icons.put(") == 3 and "draw.line" not in bar and "draw.arc" not in bar
+nowsrc = src[src.index("    def render_now"):src.index("    def _volume_overlay")]
+assert nowsrc.count("_icons.put(") == 4 and "d.polygon" not in nowsrc, "a marker is still hand-drawn"
+assert "_wifi_glyph" not in src and "_bt_glyph" not in src and "_shuffle_glyph" not in src
+print("12. status bar and corner markers are drawn from the one icon set OK")
+
 print("\nUI STRINGS OK — one box, two languages.")
