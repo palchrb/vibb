@@ -570,7 +570,7 @@ from vibb.output import (  # noqa: E402
     local_volume as _cap_local_volume, reopen_go_output,
     _retarget_go_librespot)
 from vibb import sysinfo as _sysinfo  # noqa: E402 — cache-size invalidation
-from vibb import soloist_update as _soloist_update  # noqa: E402 — ask()
+from vibb import soloist_update as _soloist_update  # noqa: E402 — ask(), summary()
 from vibb.sysinfo import (  # noqa: E402
     load_settings, plugged_cached, shutdown, system_status,
     update_settings, _battery_runtime_tracker)
@@ -4015,6 +4015,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, led.summary() if led is not None
                        else {"current": None, "history": [],
                              "disabled": True})
+        elif url.path == "/soloist/update":
+            # AM-163: read-only, like /system — which Soloist is on the
+            # box, how long it lasts, and the newer one the updater has
+            # staged (the POST below is the button that installs it)
+            if paths.GO_UNIT != "vibb-soloistd":
+                self._send(409, {"error": "engine-not-soloist"})
+            else:
+                try:
+                    with urllib.request.urlopen(
+                            _spotify.API + "/soloist/health", timeout=2) as r:
+                        health = json.loads(r.read() or b"{}")
+                except (OSError, ValueError):
+                    health = {}
+                self._send(200, _soloist_update.summary(health=health))
         elif url.path == "/system":
             _up = _wifi_up_now()   # AM-165: BEFORE the snapshot is read, so
             st = system_status()   # a change is in this very answer

@@ -181,6 +181,9 @@ print("6. clock/busy gates skip without touching the network; stale tmp cleaned 
 #    days left (Spotify rebuilds ~daily; 12.8 MB for nothing) — the check
 #    still runs and records what is available; it IS downloaded when the
 #    installed build nears expiry, is expired, or its expiry is unknown
+#    (AM-163's weekly staging has its own file, tests/soloist_staging.py:
+#    off here, so these sections keep pinning the install rule alone)
+U.STAGE_DAYS = 0
 CDN["body"], CDN["etag"] = make_archive("5.0"), '"e5"'
 assert U.DOWNLOAD_WHEN_DAYS_LEFT == 60, "a fresh build about every 30 days (owner)"
 HEALTH.update(state="ok", days_left=61)

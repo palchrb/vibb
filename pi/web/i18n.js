@@ -285,6 +285,14 @@
       "Spotify fikk ikke tak i lydutgangen — sjekk lydoppsettet.",
     "No internet — Spotify reconnects when it's back.":
       "Ingen internett — Spotify kobler til igjen når nettet er tilbake.",
+    "Soloist {version} · {days} days left": "Soloist {version} · {days} dager igjen",
+    "Soloist {version} · 1 day left": "Soloist {version} · 1 dag igjen",
+    "Soloist {version} · expired": "Soloist {version} · utløpt",
+    "New version downloaded: {version}": "Ny versjon lastet ned: {version}",
+    "Newer build of the same version: {version}": "Nyere utgave av samme versjon: {version}",
+    "Installs when the box is not playing": "Installeres når boksen ikke spiller",
+    "{bad} did not work on this box — went back to {good} ({date})":
+      "{bad} fungerte ikke på denne boksen — gikk tilbake til {good} ({date})",
     "Fetching the new Spotify build…": "Henter ny Spotify-versjon…",
     "Already fetching — give it a minute": "Henter allerede — vent et minutt",
     "Open the Spotify app on this Wi-Fi and pick the box under Devices":

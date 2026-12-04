@@ -132,6 +132,7 @@ function redrawTexts() {
   pollStatus();
   if (queueTarget) loadQueue(queueTarget);
   loadSystem().catch(quiet);
+  loadSoloistUpdate();
   loadBt();
   loadStorytelStatus();
   if ($("#storytel-shelf") && $("#storytel-shelf").firstChild) renderStorytelShelf();
@@ -161,6 +162,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "library") { loadLibrary(); loadStorytelStatus(); }
     if (btn.dataset.tab === "settings") {
       loadSettings(); loadSystem(); loadBt(); loadStorytelStatus();
+      loadSoloistUpdate();
     }
   });
 });
@@ -274,6 +276,7 @@ async function pollStatus() {
     const artists = (st.spotify && st.spotify.playing
       ? (st.spotify.artists || []).join(", ") : "");
     const offline = st.spotify_offline && st.source === "spotify";
+    renderSoloistEngine(st.spotify_engine);
     renderSpotifyState(st.spotify_state);
     renderBitrateEngine(st.spotify_engine);
     $("#np-sub").textContent = offline
@@ -844,7 +847,74 @@ function renderSpotifyState(state) {
   if ($("#soloist-key-form")) $("#soloist-key-form").hidden = !show;
   if ($("#soloist-key-help")) $("#soloist-key-help").hidden = !show;
   if ($("#soloist-pair")) $("#soloist-pair").hidden = state !== "needs-pair";
-  if ($("#soloist-update")) $("#soloist-update").hidden = state !== "expired";
+  // AM-163: on a Soloist box the button is always there — it installs
+  // the newer version the rows above it show (or fetches the newest)
+  if ($("#soloist-update")) {
+    $("#soloist-update").hidden = state !== "expired" && !soloistBox;
+  }
+}
+
+/* AM-163: which Soloist the box runs, how long that build lasts, and the
+   newer one the box has fetched and is keeping ready (GET /soloist/update).
+   The box never installs that one by itself before the old build is
+   getting old — the button does. Plain rows in the Spotify card, on a
+   Soloist box only. */
+let soloistBox = false;
+const soloistVer = (s) => {
+  const m = /\d+(?:\.\d+)+/.exec(String(s || ""));
+  return m ? m[0] : "";
+};
+
+function renderSoloistEngine(engine) {
+  const now = engine === "soloist";
+  if (now === soloistBox) return;
+  soloistBox = now;
+  loadSoloistUpdate();
+}
+
+async function loadSoloistUpdate() {
+  const put = (sel, text, dim) => {
+    const p = $(sel);
+    if (!p) return;
+    p.hidden = !text;
+    p.textContent = text || "";
+    if (dim !== undefined) p.className = dim ? "dim small" : "small";
+  };
+  let u = null;
+  if (soloistBox) {
+    try {
+      u = await api("/soloist/update");
+    } catch (e) { /* an older daemon has no such endpoint */ }
+  }
+  if (!u) {
+    ["#soloist-version", "#soloist-available", "#soloist-rejected", "#soloist-asked"]
+      .forEach((sel) => put(sel, ""));
+    return;
+  }
+  const inst = u.installed || {}, av = u.available;
+  const v = soloistVer(inst.version), d = inst.days_left;
+  put("#soloist-version", !v ? ""
+    : d == null ? `Soloist ${v}`
+    : d <= 0 ? T("Soloist {version} · expired", { version: v })
+    : d === 1 ? T("Soloist {version} · 1 day left", { version: v })
+    : T("Soloist {version} · {days} days left", { version: v, days: d }));
+  /* a new VERSION is news; a rebuild of the same one (Spotify makes one
+     about daily) is said quietly */
+  const nv = av && av.newer ? soloistVer(av.version) : "";
+  const build = !!av && av.kind === "build";
+  put("#soloist-available", !nv ? ""
+    : build ? T("Newer build of the same version: {version}", { version: nv })
+    : T("New version downloaded: {version}", { version: nv }), build);
+  put("#soloist-asked", u.asked ? T("Installs when the box is not playing") : "");
+  /* a build the box tried and gave up on, since the one it runs now went in */
+  const rej = Array.isArray(u.rejected) ? u.rejected : [];
+  const last = rej.length ? rej[rej.length - 1] : null;
+  const bad = last && typeof last === "object" ? soloistVer(last.version) : "";
+  put("#soloist-rejected",
+    bad && v && bad !== v && last.at >= (inst.installed_at || 0)
+      ? T("{bad} did not work on this box — went back to {good} ({date})",
+          { bad, good: v, date: new Date(last.at * 1000).toLocaleDateString() })
+      : "");
 }
 
 // "Spotify sound quality" steers go-librespot only. Under Soloist the
@@ -868,6 +938,8 @@ if ($("#btn-soloist-update")) {
     try {
       const r = await api("/soloist/update", { method: "POST" });
       toast(r.kicked ? T("Fetching the new Spotify build…") : T("Already fetching — give it a minute"), 6000);
+      loadSoloistUpdate();
+      setTimeout(loadSoloistUpdate, 8000);
     } catch (e) { toast(e.message, 8000); }
   });
 }

@@ -15,6 +15,10 @@ ETag, Content-Length, `accept-ranges: bytes` and a FULL-OBJECT
           + the build line) before anything is replaced
   swap    os.replace: the old inode stays mapped for a running child,
           the previous binary is kept as `soloist.prev` for one cycle
+  stage   (AM-163) a newer build the days-left rule does not want yet is
+          still fetched once a week, verified and its version read, and
+          kept as `soloist.staged.tar.gz` — NOT installed. The phone app
+          shows it; its button installs that very file
 
 The gates are the backup's: a trusted clock (TLS against the RTC-less
 boot clock fails), nothing audible, and a time budget — the run is
@@ -31,6 +35,7 @@ the 15-line table below is the Castagnoli one, check value 0xE3069283.
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -66,6 +71,15 @@ BUDGET_S = float(os.environ.get("VIBB_SOLOIST_UPDATE_BUDGET_S", "120"))
 # every 30 days (owner), which also keeps >= 60 days of margin on the box
 # for a long offline stretch. ~12 x 12.8 MB a year.
 DOWNLOAD_WHEN_DAYS_LEFT = int(os.environ.get("VIBB_SOLOIST_UPDATE_DAYS_LEFT", "60"))
+# AM-163: the box should KNOW when a real new version is out, and the
+# only way to learn a build's version is to download it and run its
+# `--version` (no changelog, no "latest" anywhere; checked 2026-12-04).
+# So a timer run that finds a newer build it will NOT install yet keeps
+# the archive beside the binary — STAGED, verified, its version read —
+# at most once per STAGE_DAYS. The phone app shows what is staged; its
+# button installs exactly that file. Installing on its own stays with
+# the days-left rule above. 0 turns the staging off.
+STAGE_DAYS = float(os.environ.get("VIBB_SOLOIST_STAGE_DAYS", "7"))
 UA = "vibb-soloist-update/1"
 
 
@@ -231,10 +245,9 @@ def fetch(url, dest_tmp, expected, deadline, timeout=30):
     return True
 
 
-def install(archive, dest=BIN):
-    """Extract `soloist`, exec-sanity it with --version, swap atomically,
-    keep the previous binary as .prev. Returns the --version line."""
-    new = dest + ".new"
+def _extract_checked(archive, new):
+    """The archive's `soloist` member written to `new`, and what it says
+    to --version. Raises (and leaves no file) when it will not run."""
     with tarfile.open(archive) as tf:
         member = next((m for m in tf.getmembers() if os.path.basename(m.name) == "soloist"), None)
         if member is None:
@@ -250,11 +263,301 @@ def install(archive, dest=BIN):
     if r.returncode != 0:
         os.remove(new)
         raise RuntimeError(f"new binary failed --version (rc {r.returncode}): {r.stderr.strip()[:200]}")
-    version = (r.stdout.strip().splitlines() or ["?"])[0]
+    return (r.stdout.strip().splitlines() or ["?"])[0]
+
+
+def install(archive, dest=BIN):
+    """Extract `soloist`, exec-sanity it with --version, swap atomically,
+    keep the previous binary as .prev. Returns the --version line."""
+    new = dest + ".new"
+    version = _extract_checked(archive, new)
     if os.path.exists(dest):
         os.replace(dest, dest + ".prev")
     os.replace(new, dest)
     return version
+
+
+# --- AM-163: which version is this ---------------------------------------------
+# `soloist 1.4.0.23 build 1795802503 (20261127) (gcedbef4d51) (linux/aarch64)`
+# The first three numbers are the version; the fourth moves with every
+# (about daily) build.
+_VERSION_RE = re.compile(r"soloist\s+(\d+(?:\.\d+)*)(?:\s+build\s+(\d+))?(?:\s+\((\d{8})\))?",
+                         re.I)
+
+
+def parse_version(line):
+    """{"version": "1.4.0.23", "build": 1795802503, "build_date":
+    "2026-11-27"} from a --version line (or the child's banner); None for
+    anything else."""
+    m = _VERSION_RE.search(line) if isinstance(line, str) else None
+    if not m:
+        return None
+    d = m.group(3)
+    return {"version": m.group(1),
+            "build": int(m.group(2)) if m.group(2) else None,
+            "build_date": f"{d[:4]}-{d[4:6]}-{d[6:]}" if d else None}
+
+
+def _numbers(version):
+    return tuple(int(x) for x in version.split("."))
+
+
+def compare(installed, other):
+    """(newer, kind) of `other` against `installed`, both "1.4.0.23"
+    strings. kind is "version" when one of the first three numbers
+    differs and "build" when only what follows does. An unknown side:
+    (True, None) — it is another build, and nobody can say more."""
+    try:
+        a, b = _numbers(installed), _numbers(other)
+    except (AttributeError, ValueError):
+        return True, None
+    return b > a, ("version" if a[:3] != b[:3] else "build")
+
+
+_INSTALLED = {}                 # (path, mtime_ns, size) -> --version line | None
+
+
+def _stamp(dest, line):
+    s = os.stat(dest)
+    return {"line": line, "mtime": s.st_mtime_ns, "size": s.st_size}
+
+
+def installed_build(dest=BIN, st=None):
+    """The --version line of the binary ON DISK, or None. The state file's
+    `version` only knows what the updater itself installed; the file is
+    the truth (install.sh, a hand copy, a restored .prev). Asked once per
+    binary: the answer is kept by mtime + size — in the state file by
+    the updater's runs, in memory for the daemon."""
+    try:
+        s = os.stat(dest)
+    except OSError:
+        return None
+    rec = (st or {}).get("installed")
+    if isinstance(rec, dict) and rec.get("line") \
+            and rec.get("mtime") == s.st_mtime_ns and rec.get("size") == s.st_size:
+        return rec["line"]
+    key = (dest, s.st_mtime_ns, s.st_size)
+    if key not in _INSTALLED:
+        line = None
+        try:
+            r = subprocess.run([dest, "--version"], capture_output=True, text=True, timeout=15)
+            line = next((ln.strip() for ln in (r.stdout or "").splitlines()
+                         if parse_version(ln)), None)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _INSTALLED.clear()
+        _INSTALLED[key] = line
+    return _INSTALLED[key]
+
+
+def summary(dest=BIN, health=None):
+    """What the phone app shows (GET /soloist/update, AM-163). `health`
+    is the sidecar's /soloist/health as the caller read it.
+
+    installed   the binary on disk: its own --version; days_left is the
+                running child's word (health) and only when that child
+                IS this build — after a swap the child may still be the
+                old one until the box is idle, and then nobody knows.
+                installed_at is the file's mtime: the swap writes it, and
+                a .prev put back by rename keeps its old one
+    available   the staged archive, if its file is still there
+    asked       the button was pressed and no run has carried it out yet
+    rejected / trial   another part's keys in the same file, passed on"""
+    st = state()
+    if not isinstance(st, dict):
+        st = {}
+    h = health if isinstance(health, dict) else {}
+    running = parse_version(h.get("build"))
+    installed = None
+    try:
+        mtime = int(os.stat(dest).st_mtime)
+    except OSError:
+        mtime = None
+    if mtime is not None:
+        mine = parse_version(installed_build(dest, st))
+        same = bool(mine and running and mine["version"] == running["version"]
+                    and mine["build"] == running["build"])
+        if mine is None and running:           # it would not say; the child did
+            mine, same = running, True
+        days = None
+        if same:
+            if h.get("state") == "expired":
+                days = 0
+            else:
+                try:
+                    days = int(h.get("days_left"))
+                except (TypeError, ValueError):
+                    days = None
+        installed = {"version": mine["version"] if mine else None,
+                     "build_date": mine["build_date"] if mine else None,
+                     "days_left": days, "installed_at": mtime}
+    available = None
+    sg = st.get("staged")
+    if isinstance(sg, dict) and _staged_on_disk(dest, sg):
+        v = parse_version(sg.get("version"))
+        newer, kind = compare(installed and installed["version"], v and v["version"])
+        available = {"version": v["version"] if v else None, "staged_at": sg.get("at"),
+                     "newer": newer, "kind": kind}
+    rejected = st.get("rejected")
+    trial = st.get("trial")
+    return {"installed": installed, "available": available, "asked": asked(),
+            "rejected": rejected if isinstance(rejected, list) else [],
+            "trial": trial if isinstance(trial, dict) else None}
+
+
+# --- AM-163: the staged archive ---------------------------------------------------
+
+def _staged_path(dest):
+    return dest + ".staged.tar.gz"
+
+
+def _staged_on_disk(dest, sg):
+    """Cheap: the file is there and as long as it was recorded."""
+    try:
+        return os.path.getsize(_staged_path(dest)) == sg.get("length")
+    except (OSError, AttributeError):
+        return False
+
+
+def _drop_staged(dest):
+    try:
+        os.remove(_staged_path(dest))
+    except OSError:
+        pass
+
+
+def _stage(url, dest, new, st, deadline):
+    """A newer build is on the CDN and nothing says install it now: fetch
+    it ONCE A WEEK into the staged file (the download's own tmp, budget,
+    resume and CRC), read its version, install nothing. None when there
+    is nothing to do this run; else the run's result. One staged archive
+    at a time — a new one replaces the old."""
+    if STAGE_DAYS <= 0:
+        return None
+    sg = st.get("staged")
+    if isinstance(sg, dict) and sg.get("etag") == new["etag"] and _staged_on_disk(dest, sg):
+        return None                                   # this very build is staged
+    try:
+        since = time.time() - float(st.get("stage_at") or 0)
+    except (TypeError, ValueError):
+        since = STAGE_DAYS * 86400
+    if 0 <= since < STAGE_DAYS * 86400:
+        return None
+    log("staging it: downloaded and its version read, NOT installed "
+        f"(at most every {STAGE_DAYS:g} days)")
+    tmp = dest + ".download.tmp"
+    seen = {"checked_at": time.time(), "available": new}
+
+    def bad(e):
+        # this archive is no good on this box: do not fetch 13 MB again
+        # at every run — the weekly clock starts here too
+        log(f"staging failed: {e!r}")
+        for f in (tmp, tmp + ".meta"):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        _save({**st, **seen, "stage_at": time.time(), "last_error": repr(e)})
+        return {"result": "not-yet", "why": "staging failed", "error": repr(e),
+                "etag": new["etag"]}
+
+    try:
+        if not fetch(url, tmp, new, deadline):
+            _save({**st, **seen, "pending": new})
+            return {"result": "deferred", "etag": new["etag"], "staging": True}
+    except OSError as e:
+        # the network: the partial stays and the next run goes on with it
+        log(f"staging: download failed: {e!r}")
+        _save({**st, **seen, "last_error": repr(e)})
+        return {"result": "not-yet", "why": "staging failed", "error": repr(e),
+                "etag": new["etag"]}
+    except RuntimeError as e:
+        return bad(e)
+    probe = dest + ".stagecheck.tmp"
+    try:
+        version = _extract_checked(tmp, probe)
+        os.replace(tmp, _staged_path(dest))
+    except (OSError, EOFError, RuntimeError, subprocess.TimeoutExpired, tarfile.TarError) as e:
+        return bad(e)
+    finally:
+        for f in (probe, tmp + ".meta"):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+    now = time.time()
+    keep = {k: v for k, v in st.items() if k != "pending"}
+    # the CDN has always sent its checksum; without one the file's own is
+    # what the install can hold it against later
+    crc = new["crc32c"] or crc32c_b64(file_crc32c(_staged_path(dest)))
+    _save({**keep, **seen, "stage_at": now,
+           "staged": {"etag": new["etag"], "length": new["length"],
+                      "crc32c": crc, "version": version, "at": now}})
+    log(f"staged {version} — the phone app's button installs it")
+    return {"result": "staged", "etag": new["etag"], "version": version}
+
+
+def _after_install(st, build, version, dest):
+    """The state file after a swap: the new build's own record, and of
+    the old one only what outlives a build (the weekly staging clock; the
+    list of builds this box gave up on, which another part writes)."""
+    now = time.time()
+    out = {k: st[k] for k in ("stage_at", "checked_at", "rejected") if k in st}
+    out.update({"etag": build["etag"], "length": build["length"],
+                "crc32c": build.get("crc32c"), "version": version, "at": now})
+    try:
+        out["installed"] = _stamp(dest, version)
+    except OSError:
+        pass
+    return out
+
+
+def _install_staged(dest):
+    """The owner asked (AM-156) and a staged archive is on disk: install
+    THAT one — the version the app showed, not whatever the CDN has
+    today. No network, so the Bluetooth gate has nothing to hold: the
+    swap on disk was never the problem (AM-143), and the sidecar restarts
+    the child when the box is idle (AM-52). None when there is nothing
+    usable staged — the caller then downloads, behind the gate."""
+    sg = state().get("staged")
+    if not isinstance(sg, dict):
+        return None
+    import fcntl
+    lock = open(dest + ".lock", "w")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log("another update run is in flight — the wish waits for the next one")
+            return {"result": "skipped", "why": "locked"}
+        st = state()
+        sg = st.get("staged")
+        if not isinstance(sg, dict):
+            return None
+        path = _staged_path(dest)
+        rest = {k: v for k, v in st.items() if k != "staged"}
+        try:
+            if not _staged_on_disk(dest, sg):
+                raise RuntimeError("the staged archive is gone or cut short")
+            if sg.get("crc32c") and crc32c_b64(file_crc32c(path)) != sg["crc32c"]:
+                raise RuntimeError("the staged archive fails its crc32c")
+            log("asked for in the phone app: installing the staged build "
+                f"({sg.get('version')})")
+            version = install(path, dest)
+        except (OSError, EOFError, RuntimeError, subprocess.TimeoutExpired,
+                tarfile.TarError) as e:
+            log(f"staged build not usable: {e!r} — downloading instead")
+            _drop_staged(dest)
+            _save({**rest, "last_error": repr(e)})
+            return None
+        _drop_staged(dest)
+        _save(_after_install(rest, sg, version, dest))
+    finally:
+        lock.close()
+    log(f"installed {version}")
+    _ask_done()
+    _notify_sidecar()
+    return {"result": "updated", "etag": sg["etag"], "version": version, "from": "staged"}
 
 
 # AM-143 (owner 2026-12-04): the DOWNLOAD only stays off the air while a
@@ -358,11 +661,17 @@ def _notify_sidecar():
 
 def update(url=URL, dest=BIN, budget_s=BUDGET_S, force=False):
     """The whole ladder. Returns a dict: {"result": current|updated|deferred|
-    skipped, ...}. Never raises for the timer's sake; errors land in the
-    dict and the state file."""
+    skipped|not-yet|staged|failed, ...}. Never raises for the timer's sake;
+    errors land in the dict and the state file."""
     if not clock_trusted():
         log("clock not trusted yet (no RTC) — skipping this run")
         return {"result": "skipped", "why": "clock"}
+    if not force and asked():
+        # AM-163: what the app showed is already on disk — no download,
+        # so nothing for the Bluetooth gate below to hold
+        r = _install_staged(dest)
+        if r is not None:
+            return r
     if not force and not _wait_not_busy(dest):
         return {"result": "skipped", "why": "busy"}
     # ONE updater at a time. install.sh enables the timer (which fires at
@@ -395,6 +704,16 @@ def _update_locked(url, dest, budget_s, force, st):
                 os.remove(p)
             except OSError:
                 pass
+    # AM-163: what is on disk, asked once per binary and kept by mtime+size
+    # (every save below carries it; the daemon's route reads it from there)
+    line = installed_build(dest, st)
+    if line:
+        try:
+            stamp = _stamp(dest, line)
+            if st.get("installed") != stamp:
+                st = {**st, "installed": stamp}
+        except OSError:
+            pass
     try:
         new = check(url, st.get("etag"))
     except (OSError, ValueError) as e:
@@ -412,6 +731,9 @@ def _update_locked(url, dest, budget_s, force, st):
                      else _needs_download(new, st, dest))
         if not want:
             log(f"skipping the download: {why}")
+            staged = _stage(url, dest, new, st, deadline)       # AM-163
+            if staged is not None:
+                return staged
             _save({**st, "checked_at": time.time(), "available": new})
             return {"result": "not-yet", "why": why, "etag": new["etag"]}
         log(f"downloading: {why}")
@@ -429,8 +751,8 @@ def _update_locked(url, dest, budget_s, force, st):
             os.remove(f)
         except OSError:
             pass
-    _save({"etag": new["etag"], "length": new["length"], "crc32c": new["crc32c"],
-           "version": version, "at": time.time(), "checked_at": time.time()})
+    _drop_staged(dest)                 # AM-163: an install ends what was staged
+    _save({**_after_install(st, new, version, dest), "checked_at": time.time()})
     log(f"installed {version}")
     _ask_done()
     _notify_sidecar()
@@ -440,7 +762,8 @@ def _update_locked(url, dest, budget_s, force, st):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     r = update(force="--force" in argv)
-    return 0 if r["result"] in ("current", "updated", "deferred", "skipped", "not-yet") else 1
+    return 0 if r["result"] in ("current", "updated", "deferred", "skipped", "not-yet",
+                                "staged") else 1
 
 
 if __name__ == "__main__":
