@@ -1196,7 +1196,12 @@ def _conn_icons(draw, system, right_x, y, h):
     surfacing in a popup. State comes from the /system snapshot the UI
     already polls; no extra probes. Returns the x it consumed leftward."""
     wifi = (system or {}).get("wifi") or {}
-    wifi_on = bool(wifi.get("ip")) and not wifi.get("hotspot")
+    # AM-165: `wifi_up` is the daemon's live answer (a route lookup, in
+    # every /status and /system); the snapshot's ip is up to two minutes
+    # old and is only the fallback for a daemon that does not send it
+    up = (system or {}).get("wifi_up")
+    wifi_on = (bool(wifi.get("ip")) if up is None else bool(up)) \
+        and not wifi.get("hotspot")
     # bt_ready is the configured speaker's live A2DP transport (daemon
     # computes it cheaply); absent key (older daemon) -> treat as no icon
     bt_key = "bt_ready" in (system or {})
@@ -1681,17 +1686,31 @@ class App:
             # 30s) — the icon then tracks connect/drop as fast as the
             # popup instead of lagging (field 2026-07-20).
             if attr == "status" and isinstance(value, dict) \
-                    and "bt_connected" in value:
+                    and ("bt_connected" in value or "wifi_up" in value):
                 # whole-dict swap, NOT in-place mutation: with P1 the poller
                 # and the input thread both publish self.system, and an
                 # in-place write could be read half-updated by the render
                 # thread. An atomic reference swap can't be.
                 base = self.system if isinstance(self.system, dict) else {}
-                self.system = {**base, "bt_ready": value["bt_connected"],
-                               # same trick for the shuffle glyph: the
-                               # icon row reads self.system only, so the
-                               # daemon's shuffle state rides along
-                               "shuffle": bool(value.get("shuffle"))}
+                new = dict(base)
+                if "bt_connected" in value:
+                    new["bt_ready"] = value["bt_connected"]
+                    # same trick for the shuffle glyph: the icon row reads
+                    # self.system only, so the daemon's shuffle state rides
+                    # along
+                    new["shuffle"] = bool(value.get("shuffle"))
+                if "wifi_up" in value:
+                    # AM-165: the Wi-Fi mark the same way — it read a
+                    # two-minute snapshot through a 30 s poll, and said
+                    # "no Wi-Fi" long after the box was online
+                    up = bool(value["wifi_up"])
+                    if base.get("wifi_up") is not None \
+                            and base.get("wifi_up") != up:
+                        # the name and the address are /system's: have
+                        # them fresh too (the daemon dropped its snapshot)
+                        self.last_system = 0.0
+                    new["wifi_up"] = up
+                self.system = new
 
     def _poller(self):
         """P1: owns ALL daemon HTTP so the render/input loop never blocks on

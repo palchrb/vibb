@@ -3763,6 +3763,7 @@ class Orchestrator:
         else:
             out["bt_waiting"], out["bt_ready"], out["bt_lost"] = \
                 _bt_wait_state(out["playing"])
+        out["wifi_up"] = _wifi_up_now()   # AM-165: the Wi-Fi mark, live
         # Steady 'is the configured speaker connected' for the screen's
         # status icon. /status polls at 1-2s, so the icon tracks a
         # connect/drop as fast as the popup does — the /system field
@@ -3867,6 +3868,27 @@ def _wlan_ip():
         return None
 
 
+_NET_UP = {"val": None}
+
+
+def _wifi_up_now(ip=...):
+    """AM-165: is the box on a network RIGHT NOW — for the screen's Wi-Fi
+    mark. /system's wifi answer is a snapshot kept for two minutes and
+    dropped only by the box's own wifi operations (the power audit: no
+    nmcli forks for a value that rarely moves) — but NetworkManager
+    connects and loses networks by itself, and the first snapshot after
+    boot is taken a second or two BEFORE the address arrives: the mark
+    said "no Wi-Fi" for two minutes on a box that was online (owner,
+    2026-12-04). The route lookup is radio-free and costs microseconds,
+    so /status carries it every poll; a change also drops the snapshot,
+    so the name and the address in /system follow at the next read."""
+    up = (_wlan_ip() if ip is ... else ip) is not None
+    if up != _NET_UP["val"]:
+        _NET_UP["val"] = up
+        _netmgmt.invalidate_snapshot()
+    return up
+
+
 def _ip_watchdog():
     """Catch the network changes our /wifi/connect hook can't see:
     NM-initiated failover, a DHCP lease on a new net, iface bounce.
@@ -3882,6 +3904,7 @@ def _ip_watchdog():
         _tick(NET_IP_POLL_S)
         try:
             cur = _wlan_ip()
+            _wifi_up_now(cur)   # AM-165: also while the screen is dark
             if cur is None:
                 continue  # offline — keep the baseline (blip tolerance)
             if last is None:
@@ -3986,7 +4009,8 @@ class Handler(BaseHTTPRequestHandler):
                        else {"current": None, "history": [],
                              "disabled": True})
         elif url.path == "/system":
-            st = system_status()
+            _up = _wifi_up_now()   # AM-165: BEFORE the snapshot is read, so
+            st = system_status()   # a change is in this very answer
             try:
                 # short timeout: while go-librespot flaps at boot (no DNS
                 # yet) a 5s wait here starves /system — the screen sits on
@@ -4010,6 +4034,7 @@ class Handler(BaseHTTPRequestHandler):
                 _mac = ""
             if _mac:
                 st["bt_ready"] = _bt_transport_ready()
+            st["wifi_up"] = _up
             self._send(200, st)
         elif url.path == "/bt":
             self._send(200, bt_status())
