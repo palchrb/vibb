@@ -754,7 +754,7 @@ def _poweroff_imminent():
 
 
 def _box_busy():
-    """True while the box is playing OR a Bluetooth speaker is live.
+    """True while the box ITSELF is playing OR a Bluetooth speaker is live.
 
     The radio rule this box runs on: 'whoever is doing something
     time-critical owns the radio; the side that CAN wait a few seconds,
@@ -790,7 +790,14 @@ def _box_busy():
             st = json.loads(r.read() or b"{}")
     except Exception:
         return False
-    return bool(st.get("playing") or _hands_on_box() or st.get("warming")
+    # AM-140 (owner 2026-12-04): a Sonos session is not "the box playing"
+    # for this purpose — the SPEAKER streams, the box only polls it, and
+    # the radio rule above is about wifi load next to the box's own stream
+    # and A2DP. The cache sweep has had this narrower rule since AM-103;
+    # the backup and the Soloist updater (which borrows this predicate)
+    # skipped every run during a Sonos evening.
+    playing = st.get("playing") and st.get("source") != "sonos"
+    return bool(playing or _hands_on_box() or st.get("warming")
                 or (st.get("bt_connected") and not _poweroff_imminent()))
 
 
