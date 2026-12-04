@@ -4037,6 +4037,17 @@ class App:
                    font=F_SMALL, fill=DIM, anchor="ma")
             return True
         if now < getattr(self, "spot_wait_until", 0.0):
+            if now < getattr(self, "load_until", 0.0):
+                # AM-169: ONE wait for a pick. While its loading box is
+                # up, the engine's own "starting" is not another message:
+                # the blue card came first and the dots after it, two
+                # boxes in a row for one wait (owner 2026-12-04, any pick
+                # right after a warm pass or an output switch). The kid
+                # does not need the reason. The card is still what a
+                # play/pause press gets (it has no loading box), and what
+                # is left if the engine is still starting when the dots
+                # give up (LOADING_MAX_S).
+                return False
             if (self.status or {}).get("spotify_state") == "starting":
                 notice(d, "wait", "wait", self.t("spotify_starting"),
                        self.t("wait_a_bit"), dots=True)
