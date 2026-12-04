@@ -849,6 +849,18 @@ if [[ -f /etc/pisugar-server/config.json ]] \
     || echo "    battery curve not applied (see: sudo vibb-power curve)"
 fi
 
+# AM-142: the PiSugar button's tap actions were written before the rename
+# and still called /usr/local/bin/tapbox-buttons — a file that no longer
+# exists, so every tap only left "can't open file" in the journal (field
+# 2026-12-04). Point them at vibb-buttons; nothing else in the config moves.
+if [[ -f /etc/pisugar-server/config.json ]] \
+    && grep -q '/usr/local/bin/tapbox-buttons' /etc/pisugar-server/config.json; then
+  sed -i 's|/usr/local/bin/tapbox-buttons|/usr/local/bin/vibb-buttons|g' \
+      /etc/pisugar-server/config.json
+  systemctl restart pisugar-server >/dev/null 2>&1 || true
+  echo "    PiSugar button actions repointed to vibb-buttons"
+fi
+
 # pisugar-server logs 2 INFO lines per TCP connect and a WARN for every
 # normal client close ("Response error: Stream closed") — pure journal
 # noise with anything polling the battery. Real errors still get logged.
