@@ -275,6 +275,7 @@ async function pollStatus() {
       ? (st.spotify.artists || []).join(", ") : "");
     const offline = st.spotify_offline && st.source === "spotify";
     renderSpotifyState(st.spotify_state);
+    renderBitrateEngine(st.spotify_engine);
     $("#np-sub").textContent = offline
       ? T("No internet — Spotify reconnects when it's back")
       : artists || (st.source ? T("source: {source}", { source: st.source }) : "");
@@ -845,6 +846,22 @@ function renderSpotifyState(state) {
   if ($("#soloist-update")) $("#soloist-update").hidden = state !== "expired";
 }
 
+// "Spotify sound quality" steers go-librespot only. Under Soloist the
+// quality is the Spotify ACCOUNT's download quality, set in the Spotify
+// app — so there the select is greyed and a note says where the real
+// choice is (AM-154). The select is disabled in the HTML and opened here
+// only once /status has answered for an engine that is not soloist, so
+// no tap gets through before the engine is known. A daemon too old to
+// name its engine is go-librespot-era: the control works as it always did.
+function renderBitrateEngine(engine) {
+  const sel = $("#set-bitrate");
+  if (!sel) return;
+  const soloist = engine === "soloist";
+  sel.disabled = soloist;
+  if ($("#bitrate-note")) $("#bitrate-note").hidden = soloist;
+  if ($("#bitrate-note-soloist")) $("#bitrate-note-soloist").hidden = !soloist;
+}
+
 if ($("#btn-soloist-update")) {
   $("#btn-soloist-update").addEventListener("click", async () => {
     try {
@@ -1064,6 +1081,8 @@ for (const [id, key] of [["#set-screen", "screen_timeout_s"],
                          ["#set-wifiprobe", "wifi_probe"],
                          ["#set-psbt", "wifi_ps_bt_off"]]) {
   $(id).addEventListener("change", async () => {
+    // a greyed control saves nothing: its stored value stays as it was
+    if ($(id).disabled) return;
     try {
       await api("/settings", { method: "PUT",
         body: { [key]: Number($(id).value) } });

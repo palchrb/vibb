@@ -3302,6 +3302,11 @@ class Orchestrator:
                "artwork": None, "episode_id": None, "shuffle": False,
                "spotify_offline": bool(_SPOT_OFFLINE[0]),
                "spotify_state": _engine_state(),
+               # which engine this box was installed with (AM-154): a
+               # healthy soloist says "ok" like go-librespot does, so the
+               # state alone cannot tell the phone app which one it has
+               "spotify_engine": ("soloist" if paths.GO_UNIT == "vibb-soloistd"
+                                  else "golibrespot"),
                "session": _SESSION["verdict"] or "pending",
                "output": current_output()["output"],
                "warming": bool(_warming()),   # backup waits (AM-69)

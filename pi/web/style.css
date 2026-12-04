@@ -176,6 +176,8 @@ input, select {
   padding: 0.55rem;
   font-size: 1rem;
 }
+/* a control this box cannot use (AM-154) reads as greyed, not as live */
+select:disabled { color: var(--dim); opacity: 0.6; }
 
 /* settings */
 #tab-settings label {

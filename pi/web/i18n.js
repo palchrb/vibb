@@ -260,6 +260,8 @@
     "320 kbps (best)": "320 kbps (best)",
     "Changing quality restarts Spotify on the box — if music is playing it stops and resumes from the same spot on the next play. Best quality streams about twice the data of normal; already cached songs are unaffected.":
       "Når du bytter kvalitet, starter Spotify på boksen på nytt — spiller det musikk, stopper den og fortsetter fra samme sted neste gang du trykker spill. Beste kvalitet bruker omtrent dobbelt så mye data som normal; sanger som allerede er lagret, endres ikke.",
+    "The sound quality on this box follows the download quality you have chosen in the Spotify app (Settings → Audio quality → Download).":
+      "Lydkvaliteten på denne boksen følger nedlastingskvaliteten du har valgt i Spotify-appen (Innstillinger → Lydkvalitet → Last ned).",
     "Saved": "Lagret",
 
     /* --- settings: Spotify -------------------------------------------------- */

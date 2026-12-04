@@ -233,16 +233,19 @@
       </select>
     </label>
     <label><span data-i18n>Spotify sound quality</span>
-      <select id="set-bitrate">
+      <select id="set-bitrate" disabled>
         <option value="96" data-i18n>96 kbps (saver data)</option>
         <option value="160" data-i18n>160 kbps (normal)</option>
         <option value="320" data-i18n>320 kbps (best)</option>
       </select>
     </label>
-    <p class="dim small" data-i18n>Changing quality restarts Spotify on the box — if
+    <p id="bitrate-note" class="dim small" data-i18n>Changing quality restarts Spotify on the box — if
     music is playing it stops and resumes from the same spot on the next
     play. Best quality streams about twice the data of normal; already
     cached songs are unaffected.</p>
+    <p id="bitrate-note-soloist" class="dim small" hidden data-i18n>The sound
+    quality on this box follows the download quality you have chosen in
+    the Spotify app (Settings → Audio quality → Download).</p>
   </div>
   <div class="card">
     <h2>Spotify</h2>
