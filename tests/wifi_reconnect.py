@@ -134,6 +134,43 @@ code, r = post("/wifi/scan", {})
 assert code == 200 and not QUIESCED, (code, QUIESCED)
 print("5c. /wifi/scan on the built-in output never touches playback OK")
 
+# AM-151: joining a network scans for it and retunes the radio — the
+# phone app could do that under a playing headset. Same rule as the scan.
+CONNECTED = []
+daemon.wifi_connect = lambda ssid, pw=None: (
+    CONNECTED.append((ssid, len(QUIESCED), len(RESUMED)))
+    or {"ok": True, "ssid": ssid})
+with open(daemon.OUT_FILE, "w") as f:
+    json.dump({"output": "bt", "pcm": "vibb_bt"}, f)
+QUIESCED.clear()
+RESUMED.clear()
+code, r = post("/wifi/connect", {"ssid": "hytta"})
+assert code == 200 and r["ok"], (code, r)
+assert CONNECTED == [("hytta", 1, 0)], \
+    f"quiesce BEFORE the join, resume only after it: {CONNECTED}"
+assert RESUMED == [True], RESUMED
+print("5d. /wifi/connect on the bt output quiesces A2DP around the join OK")
+
+with open(daemon.OUT_FILE, "w") as f:
+    json.dump({"output": "local", "pcm": "vibb_local"}, f)
+QUIESCED.clear()
+RESUMED.clear()
+CONNECTED.clear()
+code, r = post("/wifi/connect", {"ssid": "hytta"})
+assert code == 200 and CONNECTED and not QUIESCED, (code, QUIESCED)
+print("5e. /wifi/connect on the built-in output never touches playback OK")
+
+# saving or forgetting a network is no radio work: never a quiesce
+daemon.wifi_add = lambda ssid, pw=None: {"ok": True}
+with open(daemon.OUT_FILE, "w") as f:
+    json.dump({"output": "bt", "pcm": "vibb_bt"}, f)
+QUIESCED.clear()
+code, r = post("/wifi/add", {"ssid": "hytta", "password": "x" * 8})
+assert code == 200 and not QUIESCED, (code, QUIESCED)
+with open(daemon.OUT_FILE, "w") as f:
+    json.dump({"output": "local", "pcm": "vibb_local"}, f)
+print("5f. /wifi/add only saves — playback is left alone OK")
+
 
 # --- 3. UI wiring: X on the offline-Spotify now-view reconnects -------------
 

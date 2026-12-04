@@ -4658,7 +4658,17 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 pw = str(body["password"]) if body.get("password") else None
                 if self.path == "/wifi/connect":
+                    # AM-151: joining a network scans for it and moves
+                    # the radio to its channel — the same thing the scan
+                    # above is kept away from A2DP for, and this route
+                    # had no such rule (the phone app could change
+                    # network under a playing headset). Same shape: only
+                    # on the bt output, playback picks up where it was.
+                    resume = (_bt_quiesce()
+                              if current_output()["output"] == "bt"
+                              else False)
                     r = wifi_connect(ssid, pw)
+                    _bt_resume(resume)
                 elif self.path == "/wifi/add":
                     r = wifi_add(ssid, pw)
                 else:
