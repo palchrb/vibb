@@ -407,6 +407,9 @@
     "on (not connected)": "på (ikke tilkoblet)",
     "off": "av",
     "CPU temp": "CPU-temp",
+    "Bluetooth crashes": "Bluetooth-kræsj",
+    "{n} in {h} h of Bluetooth": "{n} på {h} t med Bluetooth",
+    "Last crash": "Siste kræsj",
     "Box": "Boks",
 
     /* --- backup (the card in Settings, and backup.html) ---------------------- */

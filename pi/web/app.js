@@ -1113,6 +1113,20 @@ async function loadSystem() {
   rows.push(["Wi-Fi", sys.wifi.enabled ? (sys.wifi.ssid || T("on (not connected)")) : T("off")]);
   rows.push(["IP", sys.wifi.ip || "–"]);
   if (sys.cpu_temp != null) rows.push([T("CPU temp"), `${sys.cpu_temp}°C`]);
+  try {
+    /* AM-149: the box's own count of Bluetooth controller crashes, against
+       the hours of audio it has played over Bluetooth */
+    const bc = await api("/bt/crashes");
+    if (!bc.disabled) {
+      const h = Math.round(bc.bt_play_s / 360) / 10;
+      rows.push([T("Bluetooth crashes"),
+        T("{n} in {h} h of Bluetooth", { n: bc.count, h })]);
+      if (bc.count) {
+        const last = bc.events[bc.events.length - 1];
+        rows.push([T("Last crash"), new Date(last.at * 1000).toLocaleString()]);
+      }
+    }
+  } catch (e) { /* an older daemon has no such endpoint */ }
   $("#spotify-current").textContent = sys.spotify_open
     ? (sys.spotify_user
         ? T("Open for login as {user} — locking shortly…", { user: sys.spotify_user })
