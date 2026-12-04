@@ -1593,6 +1593,8 @@ class Engine:
         # 15 s for (the Zero, 2026-09-06 08:11); the player's retry restarted
         # the list a second time on top of it.
         same = bool(target) and active == uri and cur is not None
+        t0 = time.monotonic()                        # AM-155: where the wait goes
+        ctx_s, walk, go_s = None, None, None
         shroud = None
         with self.mirror_lock:
             level = self.pb.get("volume")            # what the box last set
@@ -1612,16 +1614,19 @@ class Engine:
                 # a restart of the active context at its first row may change
                 # nothing: a short wait then, the full one for a new context
                 self.wait_event("track_changed", 15 if active != uri else 3, since)
+                ctx_s = time.monotonic() - t0
                 # the whole list is visible NOW (previous empty, upcoming = the
                 # rest): remember it before the walk's skips push the first
                 # tracks out of Soloist's 10-deep history (AM-60)
                 self._snapshot_listing(uri)
             if target:
-                self._walk_to(uri, target)
+                walk = self._walk_to(uri, target)
+            t_go = time.monotonic()
             if position:
                 self.cmd("seek", position_ms=position)
             if target:
                 ok, r = self.cmd("play")
+            go_s = time.monotonic() - t_go
             return ok, r
         finally:
             # the hold moves to the level BEFORE the restore is sent — its
@@ -1631,6 +1636,14 @@ class Engine:
             if shroud is not None:
                 log(f"play: volume shroud lifted — back to {int(shroud)}")
                 self.cmd("set_volume", volume=int(shroud))
+            try:
+                log(play_timing_line(
+                    uri, target,
+                    list((self.orders.get(uri) or {}).get("tracks") or []),
+                    (self.ledger.get(uri) or {}).get("warmed") or [],
+                    ctx_s, walk, time.monotonic() - t0, go_s))
+            except Exception as e:                   # a capture never breaks a play
+                log(f"play: timing line failed: {e!r}")
 
     def _walk_to(self, uri, target):
         """Skip to `target` inside the loaded context: forward with skip_next,
@@ -1641,8 +1654,11 @@ class Engine:
         with self.mirror_lock:
             cur = (self.pb.get("item") or {}).get("uri")
         if cur == target:
-            return
+            return None
         order = list((self.orders.get(uri) or {}).get("tracks") or [])
+        w0 = time.monotonic()
+        stat = {"step": "skip_next", "steps": 0, "unanswered": 0, "slowest": 0.0,
+                "passed": [], "restart": False, "gave_up": False, "s": 0.0}
         back = 0
         if cur in order and target in order and order.index(target) < order.index(cur):
             back = order.index(cur) - order.index(target)
@@ -1654,9 +1670,10 @@ class Engine:
                 self.wait_event("track_changed", 15, since)
                 self.cmd("pause")
             back = 0
+            stat["restart"] = True
         elif back:
             self.cmd("seek", position_ms=0)
-        step = "skip_prev" if back else "skip_next"
+        step = stat["step"] = "skip_prev" if back else "skip_next"
         t0 = time.monotonic()
         for _ in range(WALK_MAX_SKIPS):
             with self.mirror_lock:
@@ -1665,12 +1682,21 @@ class Engine:
                 break
             if time.monotonic() - t0 > WALK_MAX_S:
                 log(f"resume walk gave up after {WALK_MAX_S:.0f}s (at {cur})")
+                stat["gave_up"] = True
                 break
             since = self.mark()
+            s0 = time.monotonic()
             ok, _r = self.cmd(step)
             if not ok:
                 break
-            self.wait_event("track_changed", WALK_STEP_WAIT_S, since)
+            ev = self.wait_event("track_changed", WALK_STEP_WAIT_S, since)
+            stat["steps"] += 1
+            stat["passed"].append(cur)
+            stat["slowest"] = max(stat["slowest"], time.monotonic() - s0)
+            if ev is None:
+                stat["unanswered"] += 1
+        stat["s"] = time.monotonic() - w0
+        return stat
 
     def _queue_rows(self):
         """One get_queue: (tracks in play order, fresh_start) or (None, False)
@@ -1793,6 +1819,41 @@ class Engine:
         # only then may a bookmark be judged against it (AM-95 (6))
         return {"ready": True, "cached": len(out), "length": len(out), "tracks": out,
                 "complete": bool((self.orders.get(uri) or {}).get("complete"))}
+
+def play_timing_line(uri, target, order, warmed, ctx_s, walk, total_s, go_s=None):
+    """AM-155, CAPTURE ONLY — one journal line per started list: where the
+    seconds between the press and the sound went. A list resumed at its
+    bookmark is started at row 0 and walked to the bookmarked row one skip
+    at a time, silent (Soloist has no "start at this row"); the Zero
+    answers a skip in 0.15 s, and still a start took 16 s in the field
+    (2026-12-04 19:27, an 11-row list). The line tells the candidates
+    apart: a slow context load, many skips, skips that were never answered
+    (each waits WALK_STEP_WAIT_S), or rows on the way — or the target —
+    that are not in the cache and are fetched as the walk lands on them.
+    (That start turned out to be ROW 1 of a 45-row list, shuffle unknown:
+    no walk was needed if the context began where it should — so the seek
+    and the final `play` are timed too, and the walk says how far it went.)"""
+    out = [f"play: {uri}: {total_s:.1f}s"]
+    out.append("context kept" if ctx_s is None else f"context {ctx_s:.1f}s")
+    if walk:
+        cold = sum(1 for u in walk["passed"] if u not in warmed)
+        out.append(f"walk {walk['steps']} x {walk['step']} in {walk['s']:.1f}s "
+                   f"(slowest {walk['slowest']:.1f}s, {walk['unanswered']} unanswered, "
+                   f"{cold} passed rows not warmed"
+                   + (", from a restart at row 1" if walk["restart"] else "")
+                   + (", GAVE UP" if walk["gave_up"] else "") + ")")
+    elif target:
+        out.append("no walk (already on the row)")
+    if go_s is not None:
+        # the seek and the final `play`: a command Soloist never answers
+        # costs CMD_TIMEOUT_S each
+        out.append(f"seek+play {go_s:.1f}s")
+    if target:
+        row = (f"row {order.index(target) + 1}/{len(order)}" if target in order
+               else f"row ?/{len(order)}")
+        out.append(f"target {row}, " + ("warmed" if target in warmed else "NOT warmed"))
+    return ", ".join(out)
+
 
 def warm_ends_line(uri, order, warmed, unavailable, cur):
     """AM-148, CAPTURE ONLY — the one journal line for a pass whose
