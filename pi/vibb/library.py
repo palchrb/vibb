@@ -258,10 +258,52 @@ _SAVES = [0]
 _SYNCED = {}
 
 
-def wake_sync():
+# AM-171: a save asks for what the save could have changed — the entries
+# that are new or re-configured. The whole library is the 6-hourly round's
+# job; a caller that really needs it now (a Storytel login: the shelf's
+# books are old entries that only now can be fetched) says full=True.
+_FULL_ASKED = [False]
+SYNCED_FILE = os.path.join(STATE_DIR, "sweep-synced.json")
+
+
+def wake_sync(full=False):
     """The library was saved: sweep soon (and do not lose this)."""
+    if full:
+        _FULL_ASKED[0] = True
     _SAVES[0] += 1
     _sync_wake.set()
+
+
+def _synced_load():
+    """What the last round saw, across a restart of the daemon (AM-171):
+    without it the first save after every install.sh was a full round —
+    nobody could say what had changed."""
+    try:
+        with open(SYNCED_FILE) as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            _SYNCED.clear()
+            _SYNCED.update({str(k): int(v) for k, v in d.items()})
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _synced_save():
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(SYNCED_FILE + ".tmp", "w") as f:
+            json.dump(_SYNCED, f)
+        os.replace(SYNCED_FILE + ".tmp", SYNCED_FILE)
+    except OSError:
+        pass
+
+
+def _changed(entries):
+    """The entries a save round is about: new since the last round saw the
+    library, or with another cache setting. (An entry whose sync playback
+    cut short is not recorded as seen, so it counts until it is done.)"""
+    return [e for e in entries
+            if _SYNCED.get(e["target"]) != (e.get("cache") or 0)]
 
 
 def _fresh_first(entries):
@@ -842,18 +884,22 @@ def _retry_run(interrupted, warm_retry):
     return left, left_warm
 
 
-def _wait_next_round(left, left_warm, saves_at):
+def _wait_next_round(left, left_warm, saves_at, end=None, owed=None):
     """Sleep until the next round is due: SYNC_INTERVAL_S, or a library
     save. What playback interrupted is not parked for that long (AM-139):
     each time the box has been quiet SYNC_RETRY_QUIET_S it is tried again,
     until it is done — a kid who listens for an hour no longer costs the
     new book six."""
-    end = time.monotonic() + SYNC_INTERVAL_S
+    # AM-171: `end` is when the next FULL round is due (a save round in
+    # between does not push it out). Returns True when that time has come,
+    # False when a library save ended the wait.
+    if end is None:
+        end = time.monotonic() + SYNC_INTERVAL_S
     quiet_since = None
     while _SAVES[0] == saves_at:
         rem = end - time.monotonic()
         if rem <= 0:
-            return
+            return True
         if not left and not left_warm:
             _sync_wake.wait(rem)
             continue                      # a save changed _SAVES; else due
@@ -872,6 +918,16 @@ def _wait_next_round(left, left_warm, saves_at):
         finally:
             _SWEEP["active"] = False
         quiet_since = None
+        if owed:
+            # what the retry finished is seen now (AM-171): a later save
+            # round must not take it for unfinished business again
+            still = {it[2]["target"] for it in left} | {w[2] for w in left_warm}
+            done = [t for t in owed if t not in still]
+            for t in done:
+                _SYNCED[t] = owed.pop(t)
+            if done:
+                _synced_save()
+    return False
 
 
 def _cache_sweeper():
@@ -882,10 +938,19 @@ def _cache_sweeper():
     # wait out the remainder instead of re-sweeping seconds after every
     # boot (redundant network+CPU that stole a track skip — field log
     # 2026-07-17). Fresh boxes / long-off boxes still sweep at SYNC_DELAY.
+    _synced_load()
     due_in = max(SYNC_DELAY_S,
                  _last_sweep() + SYNC_INTERVAL_S - time.time())
-    _sync_wake.wait(due_in)
+    next_full = time.monotonic() + due_in
+    full = not _sync_wake.wait(due_in)   # False: a library save woke us
     _sync_wake.clear()
+    if not full:
+        # AM-171: the settle wait that every later save gets. Without it
+        # the first save after a daemon start began a round at once, and
+        # the second edit three seconds later bought another whole one
+        # (the Zero, 2026-12-04 21:22: two rounds for two edits).
+        while _sync_wake.wait(SYNC_SETTLE_S):
+            _sync_wake.clear()
     while True:
         while _busy():  # active listening owns the radio — hold the sweep
             _sync_wake.wait(SYNC_BUSY_RECHECK_S)
@@ -897,6 +962,11 @@ def _cache_sweeper():
         except Exception as exc:
             log(f"profile sync failed: {exc!r}")
         saves_at = _SAVES[0]
+        # AM-171: full = the 6-hourly round (or one asked for, or a box
+        # that does not know what it last saw). Otherwise a save round:
+        # only what the save can have changed.
+        full = full or _FULL_ASKED[0] or not _SYNCED
+        _FULL_ASKED[0] = False
         lib = load_library()
         try:
             # Spotify covers (oEmbed): fetch what's missing, drop orphans.
@@ -913,8 +983,18 @@ def _cache_sweeper():
         interrupted = []  # (argv, mod, entry, badge) playback cut short this round (AM-98)
         warm_retry = []
         entries = [e for s in lib["sections"] for e in s["entries"]]
+        all_entries = list(entries)
         n_fresh = _fresh_first(entries)
-        if n_fresh:
+        if not full:
+            keep = {id(e) for e in _changed(entries)}
+            entries = [e for e in entries if id(e) in keep]
+            n_fresh = 0
+            log("cache sweep: library saved — "
+                + (f"{len(entries)} new or changed entr"
+                   f"{'y' if len(entries) == 1 else 'ies'}" if entries
+                   else "nothing new to fetch")
+                + "; the rest waits for the full round")
+        elif n_fresh:
             log(f"cache sweep: {n_fresh} new or changed entr"
                 f"{'y' if n_fresh == 1 else 'ies'} first")
         for i, e in enumerate(entries):
@@ -1039,7 +1119,9 @@ def _cache_sweeper():
                 _sync_wake.clear()
             _warm_entries(warm_batch, aborted=warm_retry)
         left, left_warm = _retry_interrupted(interrupted, warm_retry)
-        _stamp_sweep()
+        if full:
+            _stamp_sweep()
+            next_full = time.monotonic() + SYNC_INTERVAL_S
         _SWEEP["active"] = False
         try:
             _precache_prune({spotify.to_uri(e["target"])
@@ -1049,9 +1131,17 @@ def _cache_sweeper():
                         for e in s["entries"]})
         except Exception:
             pass
+        # what is still owed is NOT recorded as seen: a save round must
+        # take it up again (AM-171), like the full round always did
+        owed = {it[2]["target"] for it in left} | {w[2] for w in left_warm}
         _SYNCED.clear()
-        _SYNCED.update({e["target"]: (e.get("cache") or 0) for e in entries})
-        _wait_next_round(left, left_warm, saves_at)  # a library save ends it
+        _SYNCED.update({e["target"]: (e.get("cache") or 0)
+                        for e in all_entries if e["target"] not in owed})
+        _synced_save()
+        owed = {e["target"]: (e.get("cache") or 0)
+                for e in all_entries if e["target"] in owed}
+        # a library save ends it (False); so does the full round's hour
+        full = _wait_next_round(left, left_warm, saves_at, next_full, owed)
         _sync_wake.clear()
         # Coalesce edit bursts: EVERY save wakes us, and a parent
         # toggling eight settings in the PWA fired eight full sweep

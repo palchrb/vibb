@@ -4497,7 +4497,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 try:
                     n = len(_storytel.normalize_shelf(_storytel.bookshelf()))
-                    _library.wake_sync()   # start downloading what's curated
+                    # full: the shelf's books are entries the library
+                    # already had — only now can they be fetched (AM-171)
+                    _library.wake_sync(full=True)
                     self._send(200, {"configured": True, "series": n})
                 except RuntimeError:
                     _storytel.save_credentials(None, None)

@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""AM-139: what is added in the phone app reaches the box quickly.
+"""AM-139 + AM-171: what is added in the phone app reaches the box
+quickly — and a save costs what the save can have changed, no more.
 
   1. a library save that lands WHILE a round runs is not lost (the round's
      own pauses used to clear the wake): the next round starts at once
-  2. that round syncs the new entry FIRST, before the rest of the library
+  2. that round is a SAVE round: the new entry, and nothing else (AM-171 —
+     it used to be the whole library again: two edits in the phone app
+     were two full rounds, the Zero 2026-12-04 21:22)
   3. what playback interrupted is kept past SYNC_RETRY_MAX_S and tried
      again when the box turns quiet — not parked for the 6 h interval
-  4. a save while interrupted work is owed still starts a full round
+  4. a save while interrupted work is owed: the new entry AND the owed
+     one, still not the rest
+  5. a save that changes nothing a sync cares about fetches nothing
+  6. the full round still comes — asked for (a Storytel login) and by the
+     clock — and what the last round saw survives a restart
+  7. the first save after a daemon start gets the settle wait too
 """
 import json
 import os
@@ -83,15 +91,16 @@ def add_new():                      # the parent adds "new" while "a" downloads
 
 HOOK[0] = add_new
 threading.Thread(target=lib._cache_sweeper, daemon=True).start()
-wait_for(lambda: len(CALLS) >= 7, "a second round must start by itself")
+wait_for(lambda: len(CALLS) >= 4, "a second round must start by itself")
 assert CALLS[:3] == [feed("a"), feed("b"), feed("c")], CALLS
+assert CALLS[3] == feed("new"), f"the new entry: {CALLS[3:]}"
 print("1. a save during a running round starts the next round at once OK")
-assert CALLS[3] == feed("new"), f"the new entry goes first: {CALLS[3:]}"
-assert CALLS[4:7] == [feed("a"), feed("b"), feed("c")], CALLS
-print("2. the new entry is synced before the rest of the library OK")
+time.sleep(0.6)
+assert CALLS == [feed("a"), feed("b"), feed("c"), feed("new")], \
+    f"a save round is the new entry and nothing else: {CALLS}"
+print("2. the save round syncs the new entry only OK")
 
 # 3. "late" is interrupted and the box stays busy past SYNC_RETRY_MAX_S
-time.sleep(0.4)
 CALLS.clear()
 YIELD.add(feed("late"))
 HOOK[0] = lambda: BUSY.__setitem__(0, True)     # playback starts mid-download
@@ -106,9 +115,10 @@ YIELD.clear()
 BUSY[0] = False
 wait_for(lambda: CALLS.count(feed("late")) == 2, "the kept download must be retried once quiet")
 assert lib._SAVES[0] == 2, "no save was needed to get it"
+assert set(CALLS) == {feed("late")}, f"and nothing else was touched: {CALLS}"
 print("3. interrupted work is kept past the retry bound and done when quiet OK")
 
-# 4. a save while work is owed -> a full round, the new one first
+# 4. a save while work is owed -> the new one and the owed one
 time.sleep(0.4)
 CALLS.clear()
 YIELD.add(feed("x"))
@@ -122,12 +132,63 @@ CALLS.clear()
 save(["a", "b", "c", "new", "late", "x", "y"])
 lib.wake_sync()
 BUSY[0] = False
-# the stalled round finishes (it loaded the library before "y"), then the
-# next one starts by itself with "y" in front
-wait_for(lambda: feed("y") in CALLS and CALLS.count(feed("c")) >= 2,
-         "a full round after the save")
-iy = CALLS.index(feed("y"))
-assert CALLS[iy + 1:iy + 4] == [feed("a"), feed("b"), feed("c")], CALLS
-assert feed("x") in CALLS, "the owed one is synced too"
-print("4. a save while work is owed starts a full round OK")
+# the stalled round ends (it loaded the library before "y"), then the next
+# one starts by itself: "y" is new, "x" was never finished
+wait_for(lambda: feed("y") in CALLS and feed("x") in CALLS,
+         "the new entry and the owed one")
+time.sleep(0.6)
+assert set(CALLS) == {feed("x"), feed("y")}, \
+    f"the rest of the library waits for the full round: {CALLS}"
+print("4. a save while work is owed: the new and the owed entry, not the rest OK")
+
+# 5. a save that changes nothing the sync cares about (a name, resume /
+#    from start, the order) fetches nothing
+time.sleep(0.4)
+CALLS.clear()
+save(["a", "b", "c", "new", "late", "x", "y"])
+lib.wake_sync()
+time.sleep(0.8)
+assert CALLS == [], f"nothing new: nothing fetched ({CALLS})"
+# ...but a changed cache setting is a change
+with open(os.environ["VIBB_LIBRARY"]) as f:
+    d = json.load(f)
+d["sections"][0]["entries"][1]["cache"] = -1          # "b": keep all
+with open(os.environ["VIBB_LIBRARY"], "w") as f:
+    json.dump(d, f)
+lib.wake_sync()
+wait_for(lambda: CALLS == [feed("b")], "the re-configured entry")
+time.sleep(0.5)
+assert CALLS == [feed("b")], CALLS
+print("5. nothing changed: nothing fetched; a new cache setting: that entry OK")
+
+# 6. the full round: asked for, and by the clock; the record survives
+ALL = [feed(n) for n in ("a", "b", "c", "new", "late", "x", "y")]
+CALLS.clear()
+lib.wake_sync(full=True)
+wait_for(lambda: len(CALLS) >= 7, "a full round on request")
+assert sorted(CALLS[:7]) == sorted(ALL), CALLS
+with open(lib.SYNCED_FILE) as f:
+    seen = json.load(f)
+assert seen[feed("b")] == -1 and seen[feed("y")] == 5 and len(seen) == 7, seen
+keep = dict(lib._SYNCED)
+lib._SYNCED.clear()
+lib._synced_load()
+assert lib._SYNCED == keep, "what the last round saw is read back after a restart"
+time.sleep(0.5)
+CALLS.clear()
+lib.SYNC_INTERVAL_S = 0.6            # the 6 hours, shortened
+lib.wake_sync(full=True)             # (the deadline is set when a full round ends)
+wait_for(lambda: len(CALLS) >= 14, "the clock brings the next full round by itself")
+assert sorted(CALLS[7:14]) == sorted(ALL), CALLS
+print("6. full rounds: on request and by the clock; the record survives a restart OK")
+
+# 7. the first save after a daemon start waits for the edits to settle
+src = open(lib.__file__, encoding="utf-8").read()
+i = src.index("full = not _sync_wake.wait(due_in)")
+head = src[i:src.index("while True:", i)]
+assert "if not full:" in head and "_sync_wake.wait(SYNC_SETTLE_S)" in head, \
+    "a save that wakes the first round must settle like every later one"
+dsrc = open(os.path.join(REPO, "pi", "daemon.py"), encoding="utf-8").read()
+assert "_library.wake_sync(full=True)" in dsrc, "a Storytel login asks for the whole shelf"
+print("7. the first wake settles too; a Storytel login asks for a full round OK")
 print("\nall sweep_new_first checks passed")
