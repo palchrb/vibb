@@ -598,10 +598,11 @@ function entryRow(e, sectionName, locked) {
     });
   }
 
-  // Resume where you left off, or always start from the beginning — not
-  // for Spotify (go-librespot owns its own resume)
+  // Resume where you left off, or always start from the beginning. For
+  // Spotify lists too (AM-159): the box keeps the bookmark itself, and
+  // "from start" is also the fast start — no skipping to song 44.
   let resume = null;
-  if (!isSpotify(e.target)) {
+  {
     resume = document.createElement("select");
     resume.title = T("Resume or always from the start");
     for (const [val, label] of [["1", T("resume")], ["0", T("from start")]]) {

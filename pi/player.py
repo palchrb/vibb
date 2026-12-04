@@ -284,7 +284,7 @@ def _play_landed(want, pre_uri, budget_s):
 
 
 def play_spotify(target, fresh=False, exact=False, start_uri=None,
-                 rewind=0.0):
+                 no_resume=False, rewind=0.0):
     uri = spotify.to_uri(target)
     if not uri:
         log(f"could not parse spotify link: {target}")
@@ -309,6 +309,13 @@ def play_spotify(target, fresh=False, exact=False, start_uri=None,
         pass
     elif fresh:
         spotify.clear_bookmark(uri)
+    elif no_resume and not exact:
+        # AM-159: the library's "from start" choice, now offered for
+        # Spotify lists too. A tap starts at row 1 — no bookmark, and so
+        # no silent walk to it (0.3 s a row under Soloist). The bookmark
+        # itself is kept: an EXACT resume (the headset dropped out, an
+        # output switch) is not a tap, and goes on where the music was.
+        log("this list always starts from the top (library setting)")
     else:
         bm = accept_spot_bookmark(spotify.read_bookmark(uri), uri, exact)
 
@@ -568,6 +575,7 @@ def main():
         # --episode on a spotify target = a track pick from the song
         # picker: the id IS the track uri, played via skip_to_uri
         play_spotify(target, fresh=fresh, exact=exact,
+                     no_resume=no_resume,
                      start_uri=episode, rewind=rewind)
         return
 

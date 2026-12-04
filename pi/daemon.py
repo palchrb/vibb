@@ -1172,8 +1172,14 @@ class Orchestrator:
             _radio.touch_busy()
             # wait=False (AM-147): a spotify list answers this request
             # at once and is handed over by the start worker
+            # AM-160: "from start" — the entry's own setting, or this
+            # one press asking for it (fresh) — reaches the speaker too.
+            # Both were dropped here: the hand-off always read the
+            # bookmark, so a from-start podcast and the phone app's
+            # "start over" simply went on where they were, on Sonos only.
             return self.sonos_start_target(target, episode=episode,
-                                           wait=False)
+                                           wait=False,
+                                           resume=resume and not fresh)
         # The backend probe/start (systemctl is-active, and up to 30s of
         # systemctl start against a parked unit) must never run under
         # ORCH.lock: every /status reader — the screen's 1/s poll —
@@ -1797,7 +1803,8 @@ class Orchestrator:
             f"{ep.get('title') or ep['url']}")
         return {"source": "sonos", "target": self.target, "index": idx}
 
-    def _sonos_start_spotify(self, target, rd, episode=None, wait=True):
+    def _sonos_start_spotify(self, target, rd, episode=None, wait=True,
+                             resume=True):
         """v2: vibb owns the LOGIC, the Sonos merely holds the queue.
         ONE ShareLink add of the whole context, then positional jumps.
         Queue/metadata come from go-librespot's cached context listing —
@@ -1846,7 +1853,10 @@ class Orchestrator:
                 f"length={listing.get('length')} rows={len(listing.get('tracks') or [])}")
             return {"error": "nothing-to-play"}
         idx, start_s = 0, 0.0
-        bm = _spotify.read_bookmark(uri)
+        # AM-159: resume=False is the library's "from start" on a tap —
+        # row 1, the bookmark left alone (the callers that CONTINUE a
+        # session, play/pause and the output switch, keep the default)
+        bm = _spotify.read_bookmark(uri) if resume else None
         want = episode or (bm or {}).get("uri")
         if want:
             hit = next((i for i, r in enumerate(rows)
@@ -2096,7 +2106,8 @@ class Orchestrator:
         _sonos_wake.set()
         return {"source": "sonos", "target": target, "index": idx}
 
-    def sonos_start_target(self, target, episode=None, wait=True):
+    def sonos_start_target(self, target, episode=None, wait=True,
+                           resume=True):
         """Resolve a target to the sonos session: expand (remote urls
         preferred), rotate to the bookmark, push the episode. Spotify
         targets go as one sharelink — SONOS OWNS THAT QUEUE."""
@@ -2104,7 +2115,8 @@ class Orchestrator:
         if rd["renderer"] != "sonos":
             return {"error": "renderer is not sonos"}
         if is_spotify(target):
-            return self._sonos_start_spotify(target, rd, episode, wait)
+            return self._sonos_start_spotify(target, rd, episode, wait,
+                                             resume)
         # We KNOW the renderer here — do not depend on a module global
         # that a DIFFERENT THREAD sets at startup. The poller flips
         # PREFER_REMOTE, so a play issued before that thread has run
@@ -2130,7 +2142,13 @@ class Orchestrator:
                 f"{'y' if skipped == 1 else 'ies'} skipped (no stream url)")
         if not playable:
             return {"error": "nothing-remote-playable"}
-        st = _bm_load(state_key(target)) or {}
+        # AM-160: resume=False starts at the first episode, from 0:00 —
+        # what the box's own speaker does for a "from start" entry
+        # (player.py: no state is loaded). The bookmark file is left
+        # alone: the poller keeps writing it, and the callers that
+        # CONTINUE a session (play/pause after a stop, an output switch)
+        # come here with the default and go on where the music was.
+        st = (_bm_load(state_key(target)) or {}) if resume else {}
         idx, pos = 0, 0.0
         if episode is not None:
             idx = next((i for i, e in enumerate(playable)

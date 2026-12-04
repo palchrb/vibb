@@ -570,3 +570,22 @@ jumps = [b["index"] for p, b in FAKE["log"] if p == "/queue_play"]
 assert jumps == [2], f"one jump, to where the presses stopped: {jumps}"
 assert orch.sonos_idx == 2
 print("18. a mash sends the speaker one jump, after the presses stop OK")
+
+# AM-159: a "from start" list handed to the speaker starts at row 1 — the
+# bookmark is left on disk for the callers that continue a session
+daemon._spotify.save_bookmark({
+    "context_uri": CTX, "uri": "spotify:track:c", "position": 61000,
+    "duration": 200000, "name": "Shout", "artists": ["Tears for Fears"],
+    "artwork": "https://i.scdn.co/c"})
+FAKE["log"].clear()
+r = orch.sonos_start_target(PL, resume=False)
+plays = [b for p, b in FAKE["log"] if p == "/play"]
+assert len(plays) == 1 and plays[0]["track_index"] == 0, plays
+assert plays[0]["start_s"] == 0, plays[0]
+assert daemon._spotify.read_bookmark(CTX)["uri"] == "spotify:track:c", \
+    "from start must not delete the bookmark"
+FAKE["log"].clear()
+r = orch.sonos_start_target(PL)
+plays = [b for p, b in FAKE["log"] if p == "/play"]
+assert plays and plays[0]["track_index"] == 2, f"the default resumes: {plays}"
+print("AM-159: from start on Sonos = row 1, bookmark kept; default resumes OK")
