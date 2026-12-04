@@ -3694,6 +3694,13 @@ class Handler(BaseHTTPRequestHandler):
                                  "players": []})
         elif url.path == "/settings":
             self._send(200, load_settings())
+        elif url.path == "/bt/crashes":
+            # AM-149: read-only numbers, like /system
+            rec = _BTCRASH[0]
+            self._send(200, rec.summary() if rec is not None
+                       else {"events": [], "count": 0, "bt_play_s": 0,
+                             "since": None, "per_100h": None,
+                             "disabled": True})
         elif url.path == "/system":
             st = system_status()
             try:
@@ -6021,6 +6028,8 @@ def _on_term(*_args):
     _flag_was_playing()
     _flush_spotify_bookmark()
     _sonos_on_term()
+    if _BTCRASH[0] is not None:
+        _BTCRASH[0].flush()        # the Bluetooth minutes since the last write
     os._exit(0)
 
 
@@ -6475,6 +6484,71 @@ def _sweep_busy_now():
     return current_output()["output"] == "bt"
 
 
+# --- AM-149: the lasting Bluetooth crash record ---------------------------
+_BTCRASH = [None]
+
+
+def _btcrash_context():
+    """What the box was doing when the controller died — everything the
+    months of crash hunting kept asking of journals that had rotated."""
+    ctx = {"stack": _audio.stack(), "engine": paths.GO_UNIT,
+           "source": ORCH.source}
+    try:
+        ctx["output"] = current_output()["output"]
+    except Exception:
+        pass
+    try:
+        with open(_bt.MAC_FILE) as f:
+            ctx["speaker"] = f.read().split()[0]
+    except (OSError, IndexError):
+        pass
+    try:
+        ctx["audible"] = bool(_audible_now())
+    except Exception:
+        pass
+    try:
+        en, ssid, ip, hotspot = _netmgmt.wifi_snapshot()
+        ctx["wifi"] = ("off" if not en else "hotspot" if hotspot
+                       else "connected" if ip else "disconnected")
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["iw", "dev", "wlan0", "get", "power_save"],
+                           capture_output=True, text=True, timeout=5)
+        ctx["wifi_ps"] = (r.stdout or "").strip().split(": ")[-1] or None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        ctx["battery"] = _sysinfo.pisugar_get("battery")
+        ctx["plugged"] = _sysinfo.pisugar_get("battery_power_plugged")
+    except Exception:
+        pass
+    try:
+        with open("/proc/uptime") as f:
+            ctx["uptime_s"] = int(float(f.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        pass
+    ctx["sweeping"] = bool(_library.sweeping())
+    return ctx
+
+
+def _btcrash_on_bt():
+    """Audio is going out over a Bluetooth speaker right now."""
+    if ORCH.source == "sonos" or current_output()["output"] != "bt":
+        return False
+    return bool(_audible_now())
+
+
+def _btcrash_start():
+    if os.environ.get("VIBB_BT_CRASHLOG", "1") == "0":
+        return
+    from vibb import btcrash
+    rec = _BTCRASH[0] = btcrash.Recorder(context=_btcrash_context, log=log)
+    threading.Thread(target=btcrash.follow, args=(rec,), daemon=True).start()
+    threading.Thread(target=btcrash.count_playback,
+                     args=(rec, _btcrash_on_bt), daemon=True).start()
+
+
 def main():
     try:
         signal.signal(signal.SIGTERM, _on_term)
@@ -6483,6 +6557,7 @@ def main():
     _library.BUSY_CHECK = _sweep_busy_now  # the sweep yields to audio that NEEDS the radio (AM-103)
     _library.WARM_START = _PS_KICK.set   # a pass starts: wifi power save off under the CDN burst (AM-67)
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
+    _btcrash_start()
     # Settle the session verdict in its own thread. It used to hang off
     # the boot-resume thread, which returned early on the common boots
     # (nothing was playing, sonos, resume off) — so the verdict stayed
