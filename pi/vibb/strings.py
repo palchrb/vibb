@@ -28,6 +28,7 @@ STR = {
     "no_internet":           {"no": "Ingen internett",  "en": "No internet"},
     "spotify_needs_net":     {"no": "Spotify trenger nett", "en": "Spotify needs Wi-Fi"},
     "output_switched":       {"no": "lyden spiller her", "en": "sound plays here"},
+    "needs_net":             {"no": "trenger nett",     "en": "needs Wi-Fi"},
     "no_sound_card":         {"no": "finner ikke lydkort", "en": "no sound card?"},
     # the volume / seek / shuffle card
     "seek":                  {"no": "Spol",             "en": "Seek"},
@@ -49,7 +50,7 @@ TITLES = ("spotify_starting", "spotify_refused", "speaker_lost", "speaker_off",
           "speaker_ready", "no_internet", "seek", "shuffle_on", "shuffle_off")
 LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "connecting", "now_you_can_play", "spotify_needs_net",
-         "output_switched", "no_sound_card")
+         "output_switched", "no_sound_card", "needs_net")
 # the chip rows that are drawn together (their widths add up)
 CHIP_ROWS = (("chip_connect", "chip_play_here"), ("chip_retry",),
              ("chip_play",), ("chip_ok",), ("chip_off", "chip_on"))

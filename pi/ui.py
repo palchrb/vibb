@@ -3911,7 +3911,37 @@ class App:
             self._mq_t0 = time.monotonic()
         return self._mq_t0
 
-    def _cover_surface(self, art, name, new=False):
+    def _dead(self, e):
+        """AM-146: this tile cannot play right now — a Spotify entry on a
+        box without internet (the same condition the red corner text had).
+        A HINT, never a lock: A is what gets the net back
+        (_reconnect_for_spotify), so its marker stays lit.
+        Downloaded lists are greyed too, on purpose: whether Soloist plays
+        its cache with no session is not verified on the box, and the
+        carousel's A runs the reconnect for every Spotify tile anyway."""
+        return bool("spotify" in (e.get("target") or "")
+                    and (self.status or {}).get("spotify_offline"))
+
+    def _dead_surface(self, surf):
+        """The cover greyed out, with the reason across its foot."""
+        g = surf.convert("L").convert("RGB")
+        out = Image.blend(Image.blend(g, surf, 0.15),
+                          Image.new("RGB", surf.size, BG), 0.58)
+        fill, accent = NOTICE_TONES["bad"]
+        m = Image.new("L", (176, 176), 0)
+        md = _draw(m)
+        md.rounded_rectangle([0, 0, 175, 175], radius=14, fill=255)
+        md.rectangle([0, 0, 176, 176 - 35], fill=0)
+        out.paste(Image.new("RGB", (176, 176), fill), (0, 0), m)
+        d = _draw(out)
+        text = fit_text(d, self.t("needs_net"), F_SMALL, 176 - 12 - 26)
+        tw = d.textlength(text, font=F_SMALL)
+        x = 88 - (tw + 26) // 2
+        _icons.put(d, "nowifi", x + 9, 176 - 17, 18, accent)
+        d.text((x + 26, 176 - 17), text, font=F_SMALL, fill=FG, anchor="lm")
+        return out
+
+    def _cover_surface(self, art, name, new=False, dead=False):
         """One 176x176 cover as a standalone surface — the tile face,
         and what the shelf slide moves. Real art comes straight from
         the cache (copied only when the new-dot must be drawn on it); a
@@ -3919,6 +3949,17 @@ class App:
         placeholders slide exactly like art does (design review
         2026-08-12: one source of truth for the face, or the two
         renderings drift)."""
+        if dead:
+            # built once per cover, not per frame: a desaturate + blend of
+            # 176x176 is real money on the Zero, and the slide asks 10x
+            cache = self.__dict__.setdefault("_dead_cache", {})
+            key = (id(art), name, new, self.t("needs_net"))
+            if key not in cache:
+                if len(cache) >= 12:
+                    cache.clear()
+                cache[key] = (art, self._dead_surface(
+                    self._cover_surface(art, name, new=new)))
+            return cache[key][1]
         if art is not None and not new:
             return art  # the cached object, pasted read-only
         if art is not None:
@@ -3960,18 +4001,19 @@ class App:
         # highlight color; hugs the edge like the chevrons
         _icons.put(d, "play", 13, 55, 20, HILITE)
 
-    def _cover_tile(self, d, img, art, name, new=False):
+    def _cover_tile(self, d, img, art, name, new=False, dead=False):
         """The shared big-tile layout: the cover face (_cover_surface),
         the B/Y flip chevrons, the A action marker, and the sliding
         name. Returns (drawn_name, marquee_flag); callers add any
         per-view overlay (the now-playing underline/progress)."""
         ax, ay = (W - 176) // 2, 24
-        surf = self._cover_surface(art, name, new=new)
+        surf = self._cover_surface(art, name, new=new, dead=dead)
         img.paste(surf, ((W - surf.width) // 2, ay))
         self._tile_chrome(d)
         label, rolls = marquee(name, 20,
                                t0=self._marquee_t0("tile", name))
-        d.text((W // 2, 206), label, font=F_MED, fill=FG, anchor="ma")
+        d.text((W // 2, 206), label, font=F_MED,
+               fill=DIM if dead else FG, anchor="ma")
         return label, rolls
 
     def _slide(self, old, new, dx, label=None):
@@ -4056,10 +4098,12 @@ class App:
         oe, ne = ents[old_sel], ents[self.car_sel]
         old = self._cover_surface(
             self.artwork_async(oe.get("image"), 176, square=True),
-            oe.get("name") or "?", new=bool(oe.get("new")))
+            oe.get("name") or "?", new=bool(oe.get("new")),
+            dead=self._dead(oe))
         new = self._cover_surface(
             self.artwork_async(ne.get("image"), 176, square=True),
-            ne.get("name") or "?", new=bool(ne.get("new")))
+            ne.get("name") or "?", new=bool(ne.get("new")),
+            dead=self._dead(ne))
         # direction from the BUTTON, never the indices: Y always slides
         # the shelf left, B always right — wrap included
         self._slide(old, new, -step, label=ne.get("name") or "?")
@@ -4103,14 +4147,13 @@ class App:
             return False
         self.car_sel %= len(ents)
         e = ents[self.car_sel]
-        if "spotify" in e["target"] \
-                and (self.status or {}).get("spotify_offline"):
-            # warn BEFORE the kid presses play on a tile that can't work
-            d.text((10, 4), self.t("no_internet"), font=F_SMALL, fill=WARN)
+        # AM-146: warn BEFORE the kid presses play on a tile that can't
+        # work — on the tile itself (grey, "trenger nett")
+        dead = self._dead(e)
         art = self.artwork_async(e.get("image"), 176, square=True)
         ax, ay = (W - 176) // 2, 24
         name, rolls = self._cover_tile(d, img, art, e["name"],
-                                       new=bool(e.get("new")))
+                                       new=bool(e.get("new")), dead=dead)
         st = self.status or {}
         if st.get("target") == e["target"]:
             # this tile is what's (or was) playing: a thick orange
