@@ -56,16 +56,18 @@ app.draw_message = lambda msg: MSGS.append(msg)
 app.draw_notice_message = lambda *a, **k: None     # AM-144: the waits
 app.confirm = lambda: True
 
-# 1. the settings menu has the row, right after Wi-Fi
+# 1. the settings menu has the row, right after the Wi-Fi rows (the
+#    switch, and since AM-150 "Network": which saved network to be on)
 items = app.current_items()
 labels = [i[0] if isinstance(i, tuple) else i for i in items]
 # Positions are NOT pinned: dispatch is label-based precisely so rows
 # can be inserted (the index form once made "Restart" power the box
 # off). Pin membership and the ordering that matters to the user.
 assert "Setup hotspot" in labels and "Wi-Fi" in labels, labels
-assert labels.index("Setup hotspot") == labels.index("Wi-Fi") + 1, labels
+assert labels.index("Setup hotspot") == labels.index("Network") + 1 \
+    == labels.index("Wi-Fi") + 2, labels
 assert {"Shut down", "Restart"} <= set(labels), labels
-print("1. settings menu: Setup hotspot row after Wi-Fi OK")
+print("1. settings menu: Setup hotspot row after the Wi-Fi rows OK")
 
 # 2. selecting it starts the AP and shows what to join
 app.sel = labels.index("Setup hotspot")

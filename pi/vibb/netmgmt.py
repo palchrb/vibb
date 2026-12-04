@@ -452,6 +452,10 @@ def wifi_connect(ssid, password=None):
                 log(f"net-changed hook failed: {e!r}")
         return {"ok": code == 0, "output": tail, "ssid": cur, "ip": ip}
     finally:
+        # again, now that it is over: a /system poll that landed DURING
+        # the switch cached the in-between state for SNAP_TTL_S — the
+        # screen's Wi-Fi mark and its "you are on" row read it (AM-150)
+        invalidate_snapshot()
         WIFI_LOCK.release()
 
 

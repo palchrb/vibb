@@ -180,6 +180,14 @@ def api_put(*a, **kw):
     return _screen_safe(boxapi.put(*a, **kw))
 
 
+def api_post_raw(*a, **kw):
+    """api_post WITHOUT the screen scrub, for the Wi-Fi list (AM-150): a
+    network's name is its identity — what /wifi/scan called it is what
+    /wifi/connect must be told, emoji and all. The scrub is for PAINTING
+    (the rows go through _screen_safe one by one)."""
+    return boxapi.post(*a, **kw)
+
+
 # --- real emoji sprites ----------------------------------------------------
 # The scrub above is the FALLBACK. With Noto Color Emoji present and
 # healthy (apt: fonts-noto-color-emoji), RichDraw below renders actual
@@ -1373,6 +1381,32 @@ def wrap_text(d, text, font, max_w):
     return lines or [""]
 
 
+WIFI_BARS_X = W - 58   # the signal bars' column, left of the "●"
+WIFI_NAME_MAX = 15     # letters of a name that fit left of the bars
+WIFI_BAR_OFF = (60, 60, 70)
+
+
+def wifi_bars(signal):
+    """nmcli's SIGNAL (0-100) -> how many of the four bars are lit."""
+    try:
+        signal = int(signal)
+    except (TypeError, ValueError):
+        return 1
+    return 4 if signal >= 75 else 3 if signal >= 50 else 2 if signal >= 25 else 1
+
+
+def signal_bars(draw, x, y, lit, colour, back):
+    """Four rising bars on a list row (AM-150), `lit` of them in colour.
+    The column is cleared first: a wide name must end under the bars, not
+    run through them."""
+    draw.rectangle([x - 4, y, W - 6, y + 21], fill=back)
+    for i in range(4):
+        h = 4 + i * 3
+        draw.rounded_rectangle([x + i * 5, y + 18 - h, x + i * 5 + 3, y + 18],
+                               radius=1,
+                               fill=colour if i < lit else WIFI_BAR_OFF)
+
+
 MARQUEE_STEP_S = 0.35  # how fast a too-long selected label slides
 
 
@@ -1419,19 +1453,26 @@ def draw_list(draw, title, items, sel, system, hint=None, maxlen=24,
             draw.rounded_rectangle([4, y - 2, W - 4, y + row_h - 6],
                                    radius=6, fill=(40, 40, 60))
         if isinstance(item, tuple):
-            # (label, right[, ghost]) — ghost greys the label in BOTH
-            # states: a row that exists but can't deliver right now
+            # (label, right[, ghost[, bars]]) — ghost greys the label in
+            # BOTH states: a row that exists but can't deliver right now.
+            # bars = a Wi-Fi row's signal, 1-4 lit (AM-150)
             label, right = item[0], item[1]
             ghost = len(item) > 2 and bool(item[2])
+            bars = item[3] if len(item) > 3 else None
         else:
-            label, right, ghost = item, None, False
+            label, right, ghost, bars = item, None, False, None
+        room = min(maxlen, WIFI_NAME_MAX) if bars else maxlen
         if idx == sel:
-            label, rolls = marquee(label, maxlen, t0=t0)
+            label, rolls = marquee(label, room, t0=t0)
             scrolling = scrolling or rolls
         else:
-            label = label[:maxlen]
+            label = label[:room]
         draw.text((14, y), label, font=F_MED,
                   fill=GHOST if ghost else FG if idx == sel else DIM)
+        if bars:
+            signal_bars(draw, WIFI_BARS_X, y, bars,
+                        FG if idx == sel else DIM,
+                        (40, 40, 60) if idx == sel else BG)
         if right:
             draw.text((W - 14, y), right, font=F_MED,
                       fill=HILITE if idx == sel else DIM, anchor="ra")
@@ -1502,6 +1543,8 @@ class App:
         self._pending = []          # events caught mid-slide (mash rule)
         self.sonos = {"players": []}  # cached speaker list (menu gating)
         self.bt_found = []
+        self.wifi_nets = []         # the Wi-Fi screen: saved AND in range
+        self.wifi_why = None        # why it did not look: "bt" | "off"
         self.settings = {"screen_timeout_s": 30, "idle_shutdown_min": 30,
                          "volume_cap": 100}
         try:   # the splash speaks before vibbd answers: language from disk
@@ -2931,6 +2974,7 @@ class App:
                                     self._nav_mode(), "menus")),
                     ("Language", _strings.LANG_NAMES[_strings.lang_of(s)]),
                     ("Wi-Fi", wifi),
+                    ("Network", ""),
                     ("Setup hotspot", "on" if w.get("hotspot") else ""),
                     ("Bluetooth", ""),
                     ("Storage", ""),
@@ -2948,6 +2992,15 @@ class App:
         if self.view == "btscan":
             return [(d["name"] + (" ♪" if d.get("audio") else ""), "")
                     for d in self.bt_found] or ["(nothing found)"]
+        if self.view == "wifi":
+            rows = [(_screen_safe(n["ssid"]) or "?",
+                     "●" if n.get("in_use") else "",
+                     False, wifi_bars(n["signal"])
+                     if n.get("signal") is not None else None)
+                    for n in self._wifi_choices()]
+            if not rows and not self.wifi_why:
+                rows = [("(nothing found)", "", True)]  # looked, none here
+            return rows + [("Look again", "")]
         if self.view == "extras":
             return [(e["name"], "") for e in self.extras()] \
                 or ["(no extras installed)"]
@@ -3022,6 +3075,8 @@ class App:
                 self.select_output()
             elif self.view == "sonos":
                 self.select_sonos()
+            elif self.view == "wifi":
+                self.select_wifi()
             elif self.view == "btscan":
                 if self.bt_found:
                     d = self.bt_found[self.sel]
@@ -3061,6 +3116,10 @@ class App:
             self.draw_notice_message("net", "m_wait")
             r = api_post("/system/wifi", {"enabled": not enabled})
             self.system.setdefault("wifi", {}).update(r)
+        elif label == "Network":
+            # AM-150: pick among the networks that are saved AND in range
+            self.push("wifi")
+            self._wifi_scan()
         elif label == "Setup hotspot":
             # Setup hotspot from the BOX: the only way in at a new place
             # when saved networks aren't around — the PWA needs a shared
@@ -3272,6 +3331,128 @@ class App:
         if self.view == "btscan":
             self.back()
 
+    # -- the Wi-Fi screen (AM-150) ---------------------------------------------
+    # Which network to be on, among those that are saved (the password is
+    # known) AND in range. No typing on the box: a NEW network still comes
+    # from the phone. Everything goes through the phone app's endpoints,
+    # so the daemon's own guards apply: /wifi/scan pauses Bluetooth audio
+    # around its sweep, one Wi-Fi operation runs at a time (409).
+    #
+    # THE RADIO RULE. A scan or a network switch while music plays over a
+    # Bluetooth speaker is the crash class of this chip's controller.
+    # /wifi/scan guards itself, /wifi/connect does NOT — so the screen does
+    # neither while Bluetooth audio plays: it shows the network the box is
+    # on (known without the radio) and says why it did not look. Asked
+    # fresh before each one: /status is not polled while a menu is open.
+
+    def _bt_audio_playing(self):
+        try:
+            st = api_get("/status", timeout=3)
+        except (OSError, ValueError):
+            st = self.status or {}
+        return (bool(st.get("playing")) and st.get("output") == "bt"
+                and st.get("renderer") != "sonos")
+
+    def _wifi_choices(self):
+        """The network rows — ONE source for painting (current_items) and
+        for A (select_wifi): [{ssid, signal, in_use}], the ssid as the
+        daemon spelled it. While Bluetooth plays nothing was scanned: the
+        one row is the network the box is on, from the last /system."""
+        if self.wifi_why == "bt":
+            w = self.system.get("wifi") or {}
+            if w.get("ssid") and w.get("enabled") and not w.get("hotspot"):
+                return [{"ssid": w["ssid"], "signal": None, "in_use": True}]
+            return []
+        return self.wifi_nets
+
+    def _wifi_scan(self, asked=False):
+        """Fill the list: one scan, or the reason there was none. asked =
+        Look again was pressed: a refusal then says what to do."""
+        self.wifi_nets, self.wifi_why, self.sel = [], None, 0
+        self.dirty = True
+        if not (self.system.get("wifi") or {}).get("enabled", True):
+            self.wifi_why = "off"     # blocked radio: nothing to look with
+            return
+        if self._bt_audio_playing():
+            self.wifi_why = "bt"
+            self.last_system = 0.0    # the row is /system's: have it fresh
+            if asked:
+                self._wifi_not_now()
+            return
+        self.draw_notice_message("net", "m_wait", "m_looking_wifi")
+        try:
+            r = api_post_raw("/wifi/scan", {}, timeout=60)
+        except (OSError, ValueError) as e:
+            log(f"wifi scan failed: {e}")
+            r = {}
+        if not r.get("ok"):
+            self.draw_notice_message("oops", "m_failed", "m_try_soon")
+            time.sleep(1.5)
+        # in AP mode the daemon serves the scan from before the hotspot:
+        # its "connected" mark is from then, and no longer true
+        live = not r.get("hotspot")
+        # saved = the daemon's `known` (a profile NAMED like the network).
+        # The one the box is on is saved by definition, whatever its
+        # profile is called (Raspberry Pi Imager's is "preconfigured")
+        nets = [{"ssid": n["ssid"], "signal": n.get("signal") or 0,
+                 "in_use": bool(n.get("in_use")) and live}
+                for n in r.get("networks") or []
+                if n.get("ssid") and (n.get("known")
+                                      or (n.get("in_use") and live))]
+        # the one the box is on, then strongest first
+        self.wifi_nets = sorted(nets,
+                                key=lambda n: (-n["in_use"], -n["signal"]))
+        if not self.wifi_nets:
+            self.sel = 1              # past the placeholder: on Look again
+
+    def select_wifi(self):
+        nets = self._wifi_choices()
+        if self.sel < len(nets):      # by index: a NAME can spell anything
+            self.wifi_connect(nets[self.sel])
+            return
+        rows = self.current_items()
+        label = rows[self.sel][0] if self.sel < len(rows) else ""
+        if label == "Look again":     # anything else: the placeholder
+            self._wifi_scan(asked=True)
+
+    def _wifi_not_now(self):
+        self.draw_notice_message("bt", "m_not_now", "m_pause_music")
+        time.sleep(2)
+        self.dirty = True
+
+    def wifi_connect(self, net):
+        name = _screen_safe(net["ssid"]) or "?"
+        self.dirty = True
+        if net.get("in_use"):         # already there: say so, touch nothing
+            self.draw_notice_message("ok", "m_connected", line=name)
+            time.sleep(1.2)
+            return
+        if self._bt_audio_playing():  # the music started after the scan
+            self._wifi_not_now()
+            return
+        self.draw_notice_message("net", "m_connecting", line=name)
+        try:
+            # no password: the daemon brings up the saved profile
+            r = api_post_raw("/wifi/connect", {"ssid": net["ssid"]},
+                             timeout=120)
+        except (OSError, ValueError) as e:
+            log(f"wifi connect failed: {e}")
+            r = None
+        if r and r.get("ok"):
+            self.draw_notice_message("ok", "m_connected", line=name)
+        else:
+            self.draw_notice_message("oops", "m_failed", "m_try_soon")
+        if r is not None:
+            # the daemon's answer names the network the box is on NOW —
+            # after a failure too (the old one may be back, or none):
+            # move the mark without a second sweep of the radio
+            for n in self.wifi_nets:
+                n["in_use"] = n["ssid"] == r.get("ssid")
+            self.wifi_nets.sort(key=lambda n: (-n["in_use"], -n["signal"]))
+            self.sel = self.wifi_nets.index(net)  # the cursor stays on it
+        self.last_system = 0.0        # the status bar's Wi-Fi mark follows
+        time.sleep(2)
+
     def confirm(self, timeout=5):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -3391,6 +3572,20 @@ class App:
                               self.sel, self.system,
                               hint=self.tr("A: pair and connect   B: back"),
                               t0=self._marquee_t0("btscan", self.sel))
+        elif self.view == "wifi":
+            # the names are the networks' own; the rows after them are ours
+            rows = self.current_items()
+            n = len(self._wifi_choices())
+            rolls = draw_list(d, "Wi-Fi", rows[:n] + self._tr_rows(rows[n:]),
+                              self.sel, self.system,
+                              hint=self.tr("Bluetooth is playing: no scan"
+                                           if self.wifi_why == "bt"
+                                           else "Wi-Fi is off"
+                                           if self.wifi_why == "off"
+                                           else "No known networks here"
+                                           if not n
+                                           else "A: connect   B: back"),
+                              t0=self._marquee_t0("wifi", self.sel))
         elif self.view == "output":
             rolls = draw_list(d, self.tr("Sound out of"),
                               self._tr_rows(self.current_items()),

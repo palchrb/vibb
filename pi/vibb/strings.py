@@ -64,6 +64,7 @@ STR = {
     "m_restarting":          {"no": "Starter på nytt",  "en": "Restarting"},
     "m_start_q":             {"no": "Starte {name}?",   "en": "Start {name}?"},
     "m_new_code_q":          {"no": "Ny kode?",         "en": "New code?"},
+    "m_not_now":             {"no": "Ikke nå",          "en": "Not now"},
     # lines
     "m_fetching":            {"no": "henter episoder",  "en": "fetching episodes"},
     "m_try_soon":            {"no": "prøv igjen om litt", "en": "try again soon"},
@@ -81,6 +82,8 @@ STR = {
     "m_box_restarts":        {"no": "av og på igjen",   "en": "the box restarts"},
     "m_vibb_pause":          {"no": "Vibb tar pause",   "en": "Vibb takes a break"},
     "m_phones_unlinked":     {"no": "mobiler kobles fra", "en": "unlinks all phones"},
+    "m_looking_wifi":        {"no": "leter etter nett", "en": "looking for Wi-Fi"},
+    "m_pause_music":         {"no": "pause musikken",   "en": "pause the music"},
     # chips
     "m_chip_turn_off":       {"no": "slå av",           "en": "turn off"},
     "m_chip_restart":        {"no": "omstart",          "en": "restart"},
@@ -96,14 +99,16 @@ TITLES = ("spotify_starting", "spotify_refused", "speaker_lost", "speaker_off",
           "m_wait", "m_connecting", "m_connected", "m_paired", "m_scanning",
           "m_sending", "m_hotspot", "m_net_error", "m_not_ready",
           "m_no_answer", "m_failed", "m_not_here", "m_off_q", "m_restart_q",
-          "m_turning_off", "m_restarting", "m_start_q", "m_new_code_q")
+          "m_turning_off", "m_restarting", "m_start_q", "m_new_code_q",
+          "m_not_now")
 LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "connecting", "now_you_can_play", "spotify_needs_net",
          "output_switched", "no_sound_card", "needs_net",
          "m_fetching", "m_try_soon", "m_looking_sonos", "m_loading_speakers",
          "m_stopping", "m_starting_30s", "m_nearest_60s", "m_25s",
          "m_none_came", "m_minute", "m_no_shuffle", "m_no_seek", "m_box_off",
-         "m_box_restarts", "m_vibb_pause", "m_phones_unlinked")
+         "m_box_restarts", "m_vibb_pause", "m_phones_unlinked",
+         "m_looking_wifi", "m_pause_music")
 # the chip rows that are drawn together (their widths add up)
 CHIP_ROWS = (("chip_connect", "chip_play_here"), ("chip_retry",),
              ("chip_play",), ("chip_ok",), ("chip_off", "chip_on"),
@@ -157,6 +162,12 @@ MENU = {
     "A: play here   B: back": "A: spill her   B: tilbake",
     "A: start   B: back": "A: start   B: tilbake",
     "A: new token   B: back": "A: ny kode   B: tilbake",
+    # the Wi-Fi screen (AM-150): pick, nothing saved here, radio off, and
+    # why it did not look (a scan under Bluetooth audio is the crash class)
+    "A: connect   B: back": "A: koble til   B: tilbake",
+    "No known networks here": "Ingen kjente nett her",
+    "Wi-Fi is off": "Wi-Fi er av",
+    "Bluetooth is playing: no scan": "Bluetooth spiller: leter ikke",
     # rows
     "Box speaker": "Boksens høyttaler",
     "Built-in speaker": "Boksens høyttaler",
@@ -169,6 +180,7 @@ MENU = {
     "Auto-off (idle)": "Slå av selv",
     "Browse": "Visning",
     "Language": "Språk",
+    "Network": "Nettverk",
     "Setup hotspot": "Oppsett-hotspot",
     "Shut down": "Slå av",
     "Restart": "Start på nytt",
@@ -207,12 +219,14 @@ MENU = {
 # which MENU keys are drawn where — the fit test measures each group
 MENU_TITLES = ("Settings", "Bluetooth speaker", "Nearby devices",
                "Sound out of", "Extras", "Storage", "Link phone", "Episodes")
-MENU_HINTS = tuple(k for k in MENU if k.startswith(("A: ", "● ", "✓ ", "No speakers")))
+MENU_HINTS = tuple(k for k in MENU if k.startswith(
+    ("A: ", "● ", "✓ ", "No speakers", "No known", "Wi-Fi is", "Bluetooth is")))
 # (label, widest value) pairs that share one list row
 MENU_ROWS = (("Screen off after", "never"), ("Brightness", "100%"),
              ("Volume cap", "100%"), ("Auto-off (idle)", "~60 min"),
              ("Browse", "categories"), ("Language", "English"),
-             ("Wi-Fi", "off"), ("Setup hotspot", "on"), ("Shut down", ""),
+             ("Wi-Fi", "off"), ("Network", ""), ("Setup hotspot", "on"),
+             ("Shut down", ""),
              ("Restart", ""), ("Box speaker", "●"), ("Look again", ""),
              ("Pair nearest", ""), ("Scan for new", ""), ("Pair from car", ""),
              ("(nothing found)", ""), ("(no extras installed)", ""),

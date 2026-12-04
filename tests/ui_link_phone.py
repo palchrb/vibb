@@ -59,6 +59,7 @@ app.display = types.SimpleNamespace(set_brightness=lambda p: None)
 ui.api_put = lambda p, b, **k: (acted.append(("put", p, b)), app.settings)[1]
 ui.api_post = lambda p, b=None, **k: (acted.append(("post", p, b)), {})[1]
 ui.api_get = lambda p, **k: (acted.append(("get", p)), {})[1]
+ui.api_post_raw = lambda p, b=None, **k: (acted.append(("post", p, b)), {})[1]
 
 for i, label in enumerate(rows):
     acted.clear()
@@ -78,6 +79,10 @@ for i, label in enumerate(rows):
         assert ("get", "/bt") in acted and ("push", "bt") in acted, acted
     elif label == "Wi-Fi":
         assert acted and acted[0][1] == "/system/wifi", acted
+    elif label == "Network":     # AM-150: the Wi-Fi screen, with one scan
+        assert acted[0] == ("push", "wifi"), acted
+        assert [a for a in acted if a[0] == "post"] == \
+            [("post", "/wifi/scan", {})], acted
     elif label == "Setup hotspot":
         assert acted and acted[0][1] == "/wifi/hotspot", acted
     else:  # the settings cycles
