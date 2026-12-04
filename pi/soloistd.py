@@ -914,7 +914,23 @@ class Engine:
         h = self._vol_hold
         if h is not None:
             h[0], h[2] = int(v), VOL_HOLD_MAX
-        return self.cmd("set_volume", volume=int(v))
+        ok, r = self.cmd("set_volume", volume=int(v))
+        if ok:
+            # AM-162: the engine TOOK the level (command_result); its
+            # volume_changed comes after. play() reads the mirror for "what
+            # the box last set" — a start right behind a volume press read
+            # the old level, shrouded from it and gave THAT back (the
+            # player sets the box level and plays in the same breath; the
+            # fake lost this race one run in four). The mirror carries the
+            # box's own level from the moment the engine accepted it; the
+            # event then confirms it, and AM-126's line is written here.
+            with self.mirror_lock:
+                old = self.pb.get("volume")
+                if old != int(v):
+                    if not self._warm_owned:
+                        log(f"volume: engine {old} -> {int(v)}")
+                    self.pb["volume"] = int(v)
+        return ok, r
 
     def relogin_kick(self):
         """AM-131: a Spotify tap while a session restore is pending retries

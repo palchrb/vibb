@@ -487,4 +487,30 @@ p.terminate(); p.wait(5)
 os.environ.pop("VIBB_SOLOIST_VOL_HOLD_S", None)
 print("13. AM-134: Soloist's own jump to 100 is put back, shrouded or not; the box's press and a phone are obeyed OK")
 
+# 14. AM-162: the level the shroud gives back is the one the box just SET,
+#     not the one the engine last REPORTED. Soloist answers set_volume with
+#     command_result first and volume_changed after; a start that follows
+#     a volume press at once read the mirror before the event had arrived,
+#     shrouded from the old level and "restored" it (section 13 above
+#     failed one run in four on exactly this: [0, 0, 0], the 65 never sent)
+p, base, data = start_sidecar()
+wait_state(base, "ok")
+assert post(base, "/player/volume", {"volume": 20})[1]["ok"]
+time.sleep(0.3)
+FAKE.volume_event_delay_s = 0.4       # the event trails its command_result
+FAKE.received.clear()
+assert post(base, "/player/volume", {"volume": 65})[1]["ok"]
+assert post(base, "/player/play", {"uri": CTX + "v", "skip_to_uri": TRACKS[2], "position": 30000})[1]["ok"]
+FAKE.volume_event_delay_s = 0.0
+vols = [m["volume"] for m in FAKE.received if m["command"] == "set_volume"]
+assert vols[0] == 65 and vols[1] == 0 and vols[-1] == 65, \
+    f"the shroud must give back the level the box set, not the stale 20: {vols}"
+time.sleep(0.6)
+assert FAKE.volume == 65 and get(base, "/status")[1]["volume"] == 65, FAKE.volume
+log = open(p.logpath).read()
+assert "volume shroud lifted — back to 65" in log, log[-800:]
+assert log.count("-> 65") >= 1, "the level change is still journalled (AM-126)"
+p.terminate(); p.wait(5)
+print("14. AM-162: a start right after a volume press gives back the NEW level OK")
+
 print("\nall soloist_sidecar checks passed")

@@ -50,6 +50,7 @@ class FakeSoloist:
         self.context = None
         self.volume = 40
         self.jump_volume = None          # AM-134: a fresh Soloist goes to 100 on its first context
+        self.volume_event_delay_s = 0.0  # AM-162: volume_changed this long after command_result
         self.logged_in = True
         self.is_active = True
         self.login_delay_s = 0.6         # the Zero: 'restoring session' -> 'logged in' ~1 s
@@ -246,7 +247,10 @@ class FakeSoloist:
         elif cmd == "seek":
             self.send({"type": "position_sync", "position": {"position_ms": msg["position_ms"], "timestamp_ms": time.time() * 1000, "speed": 1.0}})
         elif cmd == "set_volume":
-            self.volume = msg["volume"]; self.send({"type": "volume_changed", "volume": self.volume})
+            self.volume = msg["volume"]
+            if self.volume_event_delay_s:            # AM-162: the event trails its command_result
+                time.sleep(self.volume_event_delay_s)
+            self.send({"type": "volume_changed", "volume": self.volume})
         elif cmd == "set_shuffle":
             self.send({"type": "options_changed", "options": {"shuffle": msg["enabled"], "repeat": "off", "playback_speed": 1.0}})
 
