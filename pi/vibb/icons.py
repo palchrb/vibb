@@ -19,7 +19,9 @@ SS = 4          # drawn this many times too big
 KINDS = ("vol", "sound", "mute", "seek", "rewind", "shuf", "wait", "wifi",
          "nowifi", "ok", "oops", "minus", "plus",
          # AM-138: the status bar and the corner markers
-         "bt", "nobt", "play", "pause", "next", "prev")
+         "bt", "nobt", "play", "pause", "next", "prev",
+         # AM-144: the shut down / restart question
+         "power")
 
 
 @lru_cache(maxsize=128)
@@ -100,6 +102,9 @@ def mask(kind, size):
         poly([(-8, -8), (-8, 8), (4, 0)])
         d.rounded_rectangle([c + 5 * u, c - 8 * u, c + 8 * u, c + 8 * u],
                             radius=u, fill=255)
+    elif kind == "power":
+        arc(9, -55, 235, 0, 1)          # a ring, open at the top
+        line([(0, -10.5), (0, -1)], 2.4)
     elif kind == "minus":
         line([(-7, 0), (7, 0)], 3)
     elif kind == "plus":

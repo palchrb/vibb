@@ -39,6 +39,7 @@ app.bt = {"configured": "AA:BB", "devices": [
     {"mac": "CC:DD", "name": "Bilstereo", "connected": False}]}
 app.bt_found = []
 app.draw_message = lambda *a, **k: None
+app.draw_notice_message = lambda *a, **k: None
 app.push = lambda v: setattr(app, "view", v)
 
 POSTS, GETS = [], []

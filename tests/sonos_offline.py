@@ -70,11 +70,12 @@ st = next(r for r in rows if r[0] == "Stua")
 assert kj[2] is True and st[2] is False, rows
 msgs, posts = [], []
 app.draw_message = msgs.append
+app.draw_notice_message = lambda *a, **k: msgs.append((a, k))   # AM-144
 ui.time.sleep = lambda s: None
 ui.api_post = lambda *a, **k: posts.append(a) or {}
 app.sel = 1 + [c[1] for c in app._sonos_choices()].index("RINCON_B")
 app.select_sonos()
-assert posts == [] and msgs and "not answering" in msgs[0], (posts, msgs)
+assert posts == [] and msgs == [(("silent", "m_no_answer"), {"line": "Kjøkken"})], (posts, msgs)
 print("2. the offline row is grey, and selecting it switches nothing OK")
 
 usrc = open(ui.__file__, encoding="utf-8").read()

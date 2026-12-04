@@ -53,6 +53,7 @@ app.status = {}
 app.last_system = 1e18
 app.dirty = False
 app.draw_message = lambda msg: MSGS.append(msg)
+app.draw_notice_message = lambda *a, **k: None     # AM-144: the waits
 app.confirm = lambda: True
 
 # 1. the settings menu has the row, right after Wi-Fi

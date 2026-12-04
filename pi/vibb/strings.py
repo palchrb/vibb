@@ -42,18 +42,75 @@ STR = {
     "chip_retry":            {"no": "prøv igjen",       "en": "try again"},
     "chip_play":             {"no": "spill",            "en": "play"},
     "chip_ok":               {"no": "ok",               "en": "ok"},
+    # --- AM-144: the full-screen messages, in the same box ("m_" keys:
+    # the fit test holds them to 85 % of the slot — the panel's DejaVu
+    # runs wider than the test container's stand-in font)
+    # titles
+    "m_wait":                {"no": "Vent litt",        "en": "One moment"},
+    "m_connecting":          {"no": "Kobler til",       "en": "Connecting"},
+    "m_connected":           {"no": "Tilkoblet!",       "en": "Connected!"},
+    "m_paired":              {"no": "Koblet til!",      "en": "Paired!"},
+    "m_scanning":            {"no": "Søker",            "en": "Scanning"},
+    "m_sending":             {"no": "Sender lyden",     "en": "Sending to"},
+    "m_hotspot":             {"no": "Hotspot",          "en": "Hotspot"},
+    "m_net_error":           {"no": "Nettverksfeil",    "en": "Network error"},
+    "m_not_ready":           {"no": "Ikke klar ennå",   "en": "Not ready yet"},
+    "m_no_answer":           {"no": "Svarer ikke",      "en": "No answer"},
+    "m_failed":              {"no": "Det gikk ikke",    "en": "Didn't work"},
+    "m_not_here":            {"no": "Går ikke her",     "en": "Not here"},
+    "m_off_q":               {"no": "Slå av?",          "en": "Turn off?"},
+    "m_restart_q":           {"no": "Omstart?",         "en": "Restart?"},
+    "m_turning_off":         {"no": "Slår av",          "en": "Turning off"},
+    "m_restarting":          {"no": "Starter på nytt",  "en": "Restarting"},
+    "m_start_q":             {"no": "Starte {name}?",   "en": "Start {name}?"},
+    "m_new_code_q":          {"no": "Ny kode?",         "en": "New code?"},
+    # lines
+    "m_fetching":            {"no": "henter episoder",  "en": "fetching episodes"},
+    "m_try_soon":            {"no": "prøv igjen om litt", "en": "try again soon"},
+    "m_looking_sonos":       {"no": "leter etter Sonos", "en": "looking for Sonos"},
+    "m_loading_speakers":    {"no": "henter høyttalere", "en": "loading speakers"},
+    "m_stopping":            {"no": "stopper ...",      "en": "stopping ..."},
+    "m_starting_30s":        {"no": "starter, ca. 30 s", "en": "starting, ~30 s"},
+    "m_nearest_60s":         {"no": "nærmeste, 60 s",   "en": "the nearest, 60 s"},
+    "m_25s":                 {"no": "ca. 25 sekunder",  "en": "about 25 seconds"},
+    "m_none_came":           {"no": "ingen koblet til", "en": "no one connected"},
+    "m_minute":              {"no": "kan ta et minutt", "en": "can take a minute"},
+    "m_no_shuffle":          {"no": "kan ikke blande",  "en": "can't shuffle"},
+    "m_no_seek":             {"no": "kan ikke spole",   "en": "can't seek"},
+    "m_box_off":             {"no": "boksen skrus av",  "en": "the box turns off"},
+    "m_box_restarts":        {"no": "av og på igjen",   "en": "the box restarts"},
+    "m_vibb_pause":          {"no": "Vibb tar pause",   "en": "Vibb takes a break"},
+    "m_phones_unlinked":     {"no": "mobiler kobles fra", "en": "unlinks all phones"},
+    # chips
+    "m_chip_turn_off":       {"no": "slå av",           "en": "turn off"},
+    "m_chip_restart":        {"no": "omstart",          "en": "restart"},
+    "m_chip_start":          {"no": "start",            "en": "start"},
+    "m_chip_new_code":       {"no": "ny kode",          "en": "new"},
+    "m_chip_cancel":         {"no": "avbryt",           "en": "cancel"},
 }
 
 # which keys are notice TITLES / LINES / CHIPS — the fit test measures each
 # against the room its slot has
 TITLES = ("spotify_starting", "spotify_refused", "speaker_lost", "speaker_off",
-          "speaker_ready", "no_internet", "seek", "shuffle_on", "shuffle_off")
+          "speaker_ready", "no_internet", "seek", "shuffle_on", "shuffle_off",
+          "m_wait", "m_connecting", "m_connected", "m_paired", "m_scanning",
+          "m_sending", "m_hotspot", "m_net_error", "m_not_ready",
+          "m_no_answer", "m_failed", "m_not_here", "m_off_q", "m_restart_q",
+          "m_turning_off", "m_restarting", "m_start_q", "m_new_code_q")
 LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "connecting", "now_you_can_play", "spotify_needs_net",
-         "output_switched", "no_sound_card", "needs_net")
+         "output_switched", "no_sound_card", "needs_net",
+         "m_fetching", "m_try_soon", "m_looking_sonos", "m_loading_speakers",
+         "m_stopping", "m_starting_30s", "m_nearest_60s", "m_25s",
+         "m_none_came", "m_minute", "m_no_shuffle", "m_no_seek", "m_box_off",
+         "m_box_restarts", "m_vibb_pause", "m_phones_unlinked")
 # the chip rows that are drawn together (their widths add up)
 CHIP_ROWS = (("chip_connect", "chip_play_here"), ("chip_retry",),
-             ("chip_play",), ("chip_ok",), ("chip_off", "chip_on"))
+             ("chip_play",), ("chip_ok",), ("chip_off", "chip_on"),
+             ("m_chip_turn_off", "m_chip_cancel"),
+             ("m_chip_restart", "m_chip_cancel"),
+             ("m_chip_start", "m_chip_cancel"),
+             ("m_chip_new_code", "m_chip_cancel"))
 
 
 def lang_of(settings):
@@ -136,51 +193,16 @@ MENU = {
     "could not play there": "fikk ikke spilt der",
     "No token on the box.": "Ingen kode på boksen.",
     "Restart vibbd to make one.": "Start boksen på nytt.",
-    # full-screen messages
-    "Fetching episodes ...": "Henter episoder ...",
-    "Network error — try again": "Nettverksfeil — prøv igjen",
-    "Episodes are still loading —\ntry again in a moment":
-        "Episodene lastes ennå —\nprøv igjen om litt",
-    "Looking for speakers ...": "Leter etter høyttalere ...",
+    # full-screen messages: only what does not fit the notice box —
+    # the rest are STR "m_" keys since AM-144
     "Failed: {e}": "Feilet: {e}",
     "Failed": "Feilet",
-    "{name} is not answering\n(off or unplugged?)":
-        "{name} svarer ikke\n(av eller frakoblet?)",
-    "Sending sound to {name} ...": "Sender lyden til {name} ...",
-    "New token? Every linked phone must be\nlinked again.  (A confirms, B cancels)":
-        "Ny kode? Alle telefoner må kobles til på nytt.\n(A bekrefter, B avbryter)",
-    "Please wait ...": "Vent litt ...",
-    "Stopping hotspot ...": "Stopper hotspot ...",
-    "Starting hotspot ...\n(scanning, ~30 s)": "Starter hotspot ...\n(søker, ~30 s)",
     "On your phone, join\n“{ssid}”\npassword: {password}":
         "Koble telefonen til\n“{ssid}”\npassord: {password}",
-    "Hotspot failed — try again": "Hotspot feilet — prøv igjen",
-    "Loading speakers ...": "Henter høyttalere ...",
-    "Restarting ... (A confirms, B cancels)":
-        "Starter på nytt ...\n(A bekrefter, B avbryter)",
-    "Shutting down ... (A confirms, B cancels)":
-        "Slår av ...\n(A bekrefter, B avbryter)",
-    "Restarting ...": "Starter på nytt ...",
-    "Shutting down ...": "Slår av ...",
-    "Start {name}?\nVibb stops while it runs.\n(A confirms, B cancels)":
-        "Starte {name}?\nVibb stopper så lenge.\n(A bekrefter, B avbryter)",
-    "Starting {name} ...\n(first run can take a minute)":
-        "Starter {name} ...\n(første gang kan ta et minutt)",
     "Could not start — see journalctl -u vibb-extra":
         "Kunne ikke starte — se journalctl -u vibb-extra",
-    "Pairing the nearest speaker ... (up to 60 s)":
-        "Kobler til nærmeste høyttaler ...\n(opptil 60 s)",
-    "Paired!": "Koblet til!",
-    "Scanning ... (~25 s)": "Søker ... (~25 s)",
     "Box is visible as a speaker for {n} min.\nStart pairing from the car's\nBluetooth menu.":
         "Boksen er synlig som høyttaler i {n} min.\nStart koblingen fra bilens Bluetooth-meny.",
-    "No pairing came in — try again": "Ingen koblet seg til — prøv igjen",
-    "Connecting to {name} ...": "Kobler til {name} ...",
-    "Connected!": "Tilkoblet!",
-    "No internet —\nreconnecting Wi-Fi ...": "Ingen internett —\nkobler til Wi-Fi ...",
-    "Still no internet —\ntry again later": "Fortsatt ingen internett —\nprøv igjen senere",
-    "Can't shuffle here": "Kan ikke blande her",
-    "Can't seek here": "Kan ikke spole her",
 }
 # which MENU keys are drawn where — the fit test measures each group
 MENU_TITLES = ("Settings", "Bluetooth speaker", "Nearby devices",

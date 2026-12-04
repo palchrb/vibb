@@ -52,6 +52,7 @@ print(f"0. settings menu has {len(rows)} rows incl. 'Link phone' OK")
 #    index. Walk every row and record what each one did.
 acted = []
 app.draw_message = lambda *a, **k: None
+app.draw_notice_message = lambda *a, **k: None
 app.confirm = lambda: True
 app.push = lambda v: acted.append(("push", v))
 app.display = types.SimpleNamespace(set_brightness=lambda p: None)

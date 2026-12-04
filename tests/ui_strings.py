@@ -252,7 +252,7 @@ print("10. the loading dots: after a pick, until it sounds; small, wordless OK")
 import re  # noqa: E402
 assert strings.tr("Shut down") == "Slå av" and strings.tr("Shut down", "en") == "Shut down"
 assert strings.tr("Not in the table") == "Not in the table"
-assert strings.tr("Connecting to {name} ...", "no", name="JBL") == "Kobler til JBL ..."
+assert strings.tr("Failed: {e}", "no", e="JBL") == "Feilet: JBL"
 assert strings.tr("Failed: {e}", "en", e="x") == "Failed: x"
 for en, no in strings.MENU.items():
     assert no and set(re.findall(r"\{(\w+)\}", en)) == set(re.findall(r"\{(\w+)\}", no)), \

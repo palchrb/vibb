@@ -1281,7 +1281,17 @@ def fit_text(d, text, fnt, max_w):
 
 # notice icon name -> the icon set's (AM-133)
 NOTICE_ICONS = {"wait": "wait", "speaker": "mute", "sound": "sound",
-                "wifi": "nowifi", "ok": "ok", "oops": "oops"}
+                "wifi": "nowifi", "ok": "ok", "oops": "oops",
+                # AM-144: the full-screen messages. "wifi" has always been
+                # the struck one (no internet); "net" is Wi-Fi at work
+                "net": "wifi", "bt": "bt", "power": "power"}
+# AM-144: a message's kind -> (tone, icon). Blue = wait or answer, green =
+# it worked, red = it did not.
+MESSAGE_KINDS = {"wait": ("wait", "wait"), "bt": ("wait", "bt"),
+                 "net": ("wait", "net"), "sound": ("wait", "sound"),
+                 "power": ("wait", "power"), "ask": ("wait", "oops"),
+                 "ok": ("good", "ok"), "oops": ("bad", "oops"),
+                 "nowifi": ("bad", "wifi"), "silent": ("bad", "speaker")}
 
 
 def notice_chip(d, x, y, key, label):
@@ -2492,7 +2502,7 @@ class App:
             for e in sec.get("entries", []):
                 if e.get("target") != target:
                     continue
-                self.draw_message(self.tr("Fetching episodes ..."))
+                self.draw_notice_message("wait", "m_wait", "m_fetching")
                 try:
                     # tracks=1: spotify playlists list their songs too
                     # (fork v0.1.1 metadata cache) — same picker as
@@ -2500,7 +2510,7 @@ class App:
                     # playlist card still just plays.
                     self.expanded = api_get(f"/expand?id={e['id']}&tracks=1")
                 except (OSError, ValueError):
-                    self.draw_message(self.tr("Network error — try again"))
+                    self.draw_notice_message("nowifi", "m_net_error", "m_try_soon")
                     time.sleep(1)
                     return
                 if not self.expanded.get("episodes"):
@@ -2518,9 +2528,8 @@ class App:
                     except (OSError, ValueError):
                         self.expanded = {}
                     if not self.expanded.get("episodes"):
-                        self.draw_message(self.tr(
-                            "Episodes are still loading —\n"
-                            "try again in a moment"))
+                        self.draw_notice_message(
+                            "wait", "m_not_ready", "m_try_soon")
                         time.sleep(1.2)
                         return
                 self.section, self.entry = sec, e
@@ -2786,7 +2795,7 @@ class App:
         rows = self.current_items()
         label = rows[self.sel][0] if self.sel < len(rows) else ""
         if label == "Look again":
-            self.draw_message(self.tr("Looking for speakers ..."))
+            self.draw_notice_message("wait", "m_wait", "m_looking_sonos")
             try:
                 self.sonos = api_get("/sonos?rescan=1", timeout=25)
             except OSError as e:
@@ -2800,12 +2809,11 @@ class App:
             return
         label, uid, _names = choices[idx]
         if uid in self._sonos_offline():
-            self.draw_message(self.tr("{name} is not answering\n"
-                                      "(off or unplugged?)", name=label))
+            self.draw_notice_message("silent", "m_no_answer", line=label)
             time.sleep(1.5)
             self.dirty = True
             return
-        self.draw_message(self.tr("Sending sound to {name} ...", name=label))
+        self.draw_notice_message("sound", "m_sending", line=label)
         try:
             r = api_post("/output", {"device": "sonos", "uid": uid,
                                      "name": label}, timeout=30)
@@ -2967,9 +2975,9 @@ class App:
                 # A = new token. Deliberately confirmed: it unlinks every
                 # phone in the house, and the button is one press away
                 # from a kid's hands.
-                self.draw_message(self.tr(
-                    "New token? Every linked phone must be\n"
-                    "linked again.  (A confirms, B cancels)"))
+                self.draw_notice_message(
+                    "ask", "m_new_code_q", "m_phones_unlinked",
+                    chips=(("A", "m_chip_new_code"), ("B", "m_chip_cancel")))
                 if self.confirm():
                     from vibb import token as _tok
                     _tok.rotate()
@@ -2984,7 +2992,7 @@ class App:
                 self.push("entries")
             elif self.view == "entries":
                 self.entry = self.section["entries"][self.sel]
-                self.draw_message(self.tr("Fetching episodes ..."))
+                self.draw_notice_message("wait", "m_wait", "m_fetching")
                 # /expand is instant for Spotify (no network) — resolve first,
                 # then guard: Spotify needs the net, so say so instantly
                 # instead of spawning a play that just fails in the background.
@@ -3020,7 +3028,7 @@ class App:
                     self.bt_connect(d["mac"], d["name"])
         except OSError as e:
             log(f"action failed: {e}")
-            self.draw_message(self.tr("Network error — try again"))
+            self.draw_notice_message("nowifi", "m_net_error", "m_try_soon")
             time.sleep(1)
 
     def select_setting(self):
@@ -3050,7 +3058,7 @@ class App:
                 self.display.set_brightness(nxt)  # live preview
         elif label == "Wi-Fi":
             enabled = (self.system.get("wifi") or {}).get("enabled")
-            self.draw_message(self.tr("Please wait ..."))
+            self.draw_notice_message("net", "m_wait")
             r = api_post("/system/wifi", {"enabled": not enabled})
             self.system.setdefault("wifi", {}).update(r)
         elif label == "Setup hotspot":
@@ -3060,13 +3068,13 @@ class App:
             # Joining the AP pops the phone's captive portal into the PWA.
             hs = bool((self.system.get("wifi") or {}).get("hotspot"))
             if hs:
-                self.draw_message(self.tr("Stopping hotspot ..."))
+                self.draw_notice_message("net", "m_hotspot", "m_stopping")
                 api_post("/wifi/hotspot", {"enabled": False}, timeout=45)
                 time.sleep(1.2)
             else:
                 # start_hotspot scans FIRST (the radio can't scan in AP
                 # mode) — that is most of the wait
-                self.draw_message(self.tr("Starting hotspot ...\n(scanning, ~30 s)"))
+                self.draw_notice_message("net", "m_hotspot", "m_starting_30s")
                 r = api_post("/wifi/hotspot", {"enabled": True}, timeout=90)
                 if r.get("ok"):
                     self.draw_message(self.tr(
@@ -3075,11 +3083,11 @@ class App:
                         password=r.get("password")))
                     time.sleep(8)  # long enough to actually read it
                 else:
-                    self.draw_message(self.tr("Hotspot failed — try again"))
+                    self.draw_notice_message("oops", "m_failed", "m_try_soon")
                     time.sleep(1.5)
             self.last_system = 0.0  # refresh the hotspot state row now
         elif label == "Bluetooth":
-            self.draw_message(self.tr("Loading speakers ..."))
+            self.draw_notice_message("bt", "m_wait", "m_loading_speakers")
             self.bt = api_get("/bt")
             self.push("bt")
         elif label == "Storage":
@@ -3089,11 +3097,18 @@ class App:
             self.push("link")
         elif label in ("Shut down", "Restart"):
             restart = label == "Restart"
-            action = "Restarting" if restart else "Shutting down"
-            self.draw_message(self.tr(
-                f"{action} ... (A confirms, B cancels)"))
+            if restart:
+                self.draw_notice_message(
+                    "power", "m_restart_q", "m_box_restarts",
+                    chips=(("A", "m_chip_restart"), ("B", "m_chip_cancel")))
+            else:
+                self.draw_notice_message(
+                    "power", "m_off_q", "m_box_off",
+                    chips=(("A", "m_chip_turn_off"), ("B", "m_chip_cancel")))
             if self.confirm():
-                self.draw_message(self.tr(f"{action} ..."))
+                self.draw_notice_message(
+                    "power", "m_restarting" if restart else "m_turning_off",
+                    "wait_a_bit")
                 api_post("/system/shutdown", {"restart": restart})
 
     def extras(self):
@@ -3147,16 +3162,14 @@ class App:
         if not items or self.sel >= len(items):
             return
         ex = items[self.sel]
-        self.draw_message(self.tr(
-            "Start {name}?\nVibb stops while it runs.\n"
-            "(A confirms, B cancels)", name=ex["name"]))
+        self.draw_notice_message(
+            "wait", "m_start_q", "m_vibb_pause", name=ex["name"],
+            chips=(("A", "m_chip_start"), ("B", "m_chip_cancel")))
         if not self.confirm():
             self.dirty = True
             return
         log(f"extras: handing the box to {ex['path']}")
-        self.draw_message(self.tr(
-            "Starting {name} ...\n(first run can take a minute)",
-            name=ex["name"]))
+        self.draw_notice_message("wait", "m_wait", "m_minute")
         p = subprocess.Popen([
             "systemd-run", "--unit=vibb-extra", "--collect",
             "--property=Restart=no",
@@ -3192,18 +3205,21 @@ class App:
         label = rows[self.sel][0] if self.sel < len(rows) else ""
         n_actions = 3  # rows before the device list
         if label == "Pair nearest":  # the one-button flow
-            self.draw_message(self.tr("Pairing the nearest speaker ... (up to 60 s)"))
+            self.draw_notice_message("bt", "m_connecting", "m_nearest_60s")
             try:
                 r = api_post("/bt/pair", {}, timeout=130)
                 self.bt = {k: r[k] for k in ("configured", "devices", "pairing")
                            if k in r} or api_get("/bt")
-                self.draw_message(self.tr("Paired!") if r.get("ok") else (
-                    r.get("output") or self.tr("Failed")).splitlines()[-1])
+                if r.get("ok"):
+                    self.draw_notice_message("ok", "m_paired")
+                else:           # bluetoothctl's own last word: plain text
+                    self.draw_message((r.get("output") or self.tr("Failed"))
+                                      .splitlines()[-1])
             except OSError as e:
                 self.draw_message(self.tr("Failed: {e}", e=e))
             time.sleep(2)
         elif label == "Scan for new":
-            self.draw_message(self.tr("Scanning ... (~25 s)"))
+            self.draw_notice_message("bt", "m_scanning", "m_25s")
             try:
                 r = api_post("/bt/scan", {}, timeout=70)
                 self.bt_found = r.get("found", [])
@@ -3226,9 +3242,11 @@ class App:
                 r = api_post("/bt/visible", {"secs": secs},
                              timeout=secs + 160)
                 self.bt = api_get("/bt")
-                self.draw_message(self.tr(
-                    "Paired!" if r.get("ok")
-                    else "No pairing came in — try again"))
+                if r.get("ok"):
+                    self.draw_notice_message("ok", "m_paired")
+                else:
+                    self.draw_notice_message("oops", "m_failed",
+                                             "m_none_came")
             except OSError as e:
                 self.draw_message(self.tr("Failed: {e}", e=e))
             time.sleep(2)
@@ -3237,14 +3255,17 @@ class App:
             self.bt_connect(d["mac"], d["name"])
 
     def bt_connect(self, mac, name):
-        self.draw_message(self.tr("Connecting to {name} ...", name=name))
+        self.draw_notice_message("bt", "m_connecting", line=name)
         try:
             r = api_post("/bt/connect", {"mac": mac}, timeout=120)
             for k in ("configured", "devices", "pairing"):
                 if k in r:
                     self.bt[k] = r[k]
-            self.draw_message(self.tr("Connected!") if r.get("ok") else (
-                r.get("output") or self.tr("Failed")).splitlines()[-1])
+            if r.get("ok"):
+                self.draw_notice_message("ok", "m_connected", line=name)
+            else:               # bluetoothctl's own last word: plain text
+                self.draw_message((r.get("output") or self.tr("Failed"))
+                                  .splitlines()[-1])
         except OSError as e:
             self.draw_message(self.tr("Failed: {e}", e=e))
         time.sleep(2)
@@ -3275,7 +3296,34 @@ class App:
                font=F_SMALL, fill=DIM, anchor="mm")
         self.display.show(img)
 
+    def draw_notice_message(self, kind, title_key, line_key=None, line=None,
+                            chips=(), name=None):
+        """AM-144: a message that owns the whole screen, in the notice box
+        on a blank screen — the look of everything else the box says.
+        kind picks tone + icon (MESSAGE_KINDS); title_key / line_key and
+        the chips' words are strings.STR keys. `line` is free text for the
+        line instead: a speaker's NAME, never translated, cut with an
+        ellipsis. `name` fills a {name} hole in the title, cut so the rest
+        of the title stays. Painted ONCE, no running dots: nearly every
+        caller goes straight into a blocking request."""
+        tone, icon = MESSAGE_KINDS[kind]
+        img = Image.new("RGB", (W, H), BG)
+        d = _draw(img)
+        title = self.t(title_key)
+        if "{name}" in title:
+            room = NOTICE_TEXT_W - d.textlength(title.replace("{name}", ""),
+                                                font=F_MED)
+            title = title.replace("{name}", fit_text(d, name, F_MED, room))
+        notice(d, tone, icon, title,
+               self.t(line_key) if line_key else line,
+               [(key, self.t(word)) for key, word in chips])
+        battery_corner(d, self.system)
+        self.display.show(img)
+
     def draw_message(self, text):
+        """Plain wrapped text, for what does not fit one line of a notice:
+        the hotspot's name and password, the pair-from-car steps, an
+        error in the system's own words."""
         img = Image.new("RGB", (W, H), BG)
         d = _draw(img)
         # word-wrap to the panel: long one-liners (the extras 'no TV
@@ -3852,14 +3900,14 @@ class App:
         with 'can't play' — that IS an explicit 'get me the net'. Run the
         reconnect (blocking, with a message, like the pair flow), then
         play if it worked."""
-        self.draw_message(self.tr("No internet —\nreconnecting Wi-Fi ..."))
+        self.draw_notice_message("nowifi", "no_internet", "connecting")
         try:
             r = api_post("/wifi/reconnect", {"secs": 30}, timeout=45)
         except OSError:
             r = {}
         self.last_system = 0  # refresh wifi state
         if not r.get("ok"):
-            self.draw_message(self.tr("Still no internet —\ntry again later"))
+            self.draw_notice_message("nowifi", "no_internet", "m_try_soon")
             time.sleep(1.5)
             self.dirty = True
 
@@ -4335,12 +4383,12 @@ class App:
                 # a card's POST came back with nothing routed: sonos, a
                 # live stream, or no session at all. Drawing belongs on
                 # this thread, never on the poster's — same rule as below.
-                msg = ("Can't shuffle here" if self.shuffle_refused
-                       else "Can't seek here")
+                msg = ("m_no_shuffle" if self.shuffle_refused
+                       else "m_no_seek")
                 self.shuffle_refused = self.seek_refused = False
                 self.vol_mode_until = self.volume_flash = 0.0  # the card
                 #   would otherwise outlive the message that replaced it
-                self.draw_message(self.tr(msg))
+                self.draw_notice_message("oops", "m_not_here", msg)
                 time.sleep(1.4)
                 self.dirty = True
             if self.play_offline:

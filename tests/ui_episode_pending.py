@@ -37,6 +37,8 @@ def app(expansions):
     a.load_library = lambda ttl=0: None
     a.messages = []
     a.draw_message = lambda text, *k, **kw: a.messages.append(text)
+    # AM-144: these messages come in the notice box, by their text keys
+    a.draw_notice_message = lambda *k, **kw: a.messages.append(k)
     a.calls = []
 
     def fake_get(path, timeout=10):
@@ -52,7 +54,7 @@ PENDING = {"kind": "spotify", "episodes": [], "pending": True}
 a = app([PENDING, PENDING])
 a._open_episodes()
 assert len(a.calls) == 2, f"exactly one retry expected: {a.calls}"
-assert any("still loading" in m for m in a.messages), a.messages
+assert ("wait", "m_not_ready", "m_try_soon") in a.messages, a.messages
 assert a.view == "now", "must stay on now-playing"
 print("1. pending twice: one retry + explicit message OK")
 
@@ -62,7 +64,7 @@ DONE = {"kind": "spotify", "pending": False, "episodes": [
 a = app([PENDING, DONE])
 a._open_episodes()
 assert a.view == "episodes", f"picker must open: {a.view}"
-assert not any("still loading" in m for m in a.messages), a.messages
+assert not any("m_not_ready" in m for m in a.messages), a.messages
 print("2. retry completes: picker opens OK")
 
 # 3. NOT pending + empty: the old quiet return (no list exists) — no
@@ -70,7 +72,7 @@ print("2. retry completes: picker opens OK")
 a = app([{"kind": "spotify", "episodes": [], "pending": False}])
 a._open_episodes()
 assert len(a.calls) == 1, f"no retry for a final empty listing: {a.calls}"
-assert a.messages == ["Fetching episodes ..."], a.messages
+assert a.messages == [("wait", "m_wait", "m_fetching")], a.messages
 assert a.view == "now"
 print("3. final empty listing: quiet return, no retry OK")
 

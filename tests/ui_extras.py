@@ -32,6 +32,7 @@ def app():
     a.dirty = False
     a.user_touched = False
     a.draw_message = lambda *k, **kw: None
+    a.draw_notice_message = lambda *k, **kw: None
     return a
 
 
@@ -96,6 +97,8 @@ ui.subprocess = type("S", (), {"Popen": staticmethod(
 os.environ["VIBB_EXTRA_HOLD_S"] = "0"  # no 90s hold in the gate
 MSGS = []
 a.draw_message = lambda text, *k, **kw: MSGS.append(text)
+NOTES = []      # AM-144: the question and the wait come in the notice box
+a.draw_notice_message = lambda *k, **kw: NOTES.append((k, kw))
 a.sel = 1  # RetroPie
 a.confirm = lambda timeout=5: False
 a.select()
@@ -111,7 +114,7 @@ assert "--property=Restart=no" in argv, \
 assert any(p.startswith("--property=ExecStopPost=") and "--restore" in p
            for p in argv), "ExecStopPost restore is the return guarantee"
 assert argv[-2:] == ["--run", os.path.join(EXTRAS, "retropie.sh")]
-assert any("Starting" in m for m in MSGS), \
+assert NOTES[-1] == (("wait", "m_wait", "m_minute"), {}), \
     "the Starting frame must be the one held on screen"
 print("5. launch: confirm-gated, transient unit + ExecStopPost OK")
 
