@@ -1253,6 +1253,7 @@ class Engine:
         # already contain it and read as 'cached'
         t0 = time.monotonic()
         last_size, last_growth, seen_any = 0, t0, False
+        first_growth = t0
         while True:
             time.sleep(WARM_TICK_S)
             self._check(gen)
@@ -1276,14 +1277,22 @@ class Engine:
                 best = max(best, size)
             t = time.monotonic()
             if best > last_size:
+                if not seen_any:
+                    first_growth = t
                 last_size, last_growth, seen_any = best, t, True
             if seen_any and best >= need and t - last_growth >= WARM_QUIET_S:
                 return "fetched"
             if not seen_any and t - t0 >= WARM_SETTLE_S:
                 return "cached"                   # nothing new: it was already here
+            why = None
             if seen_any and t - last_growth >= WARM_STALL_S:
-                return "stalled"
-            if t - t0 > cap:
+                why = f"no growth for {WARM_STALL_S:.0f}s"
+            elif t - t0 > cap:
+                why = f"the {cap:.0f}s cap"
+            if why:
+                log(dwell_stall_line(self._current_uri(), last_size, need, dur_s,
+                                     (last_growth - first_growth) if seen_any else 0.0,
+                                     t - t0, why))
                 return "stalled"
 
     def _current_uri(self):
@@ -2062,6 +2071,20 @@ def skip_to_verdict(cur, target, order):
     if not order or order[0] == target:
         return None
     return True
+
+
+def dwell_stall_line(uri, got_b, need_b, dur_s, grew_s, waited_s, why):
+    """AM-168, CAPTURE ONLY — what a "stalled" dwell actually saw. Two
+    episodes of a show stall every pass (the Zero, 2026-12-04 20:57) and
+    play at once when the kid picks them. The dwell waits for the WHOLE
+    file (WARM_FILL of duration x WARM_MIN_KBPS); the suspicion is that
+    Soloist fetches a three-minute track whole in two seconds but only
+    the first stretch of a half-hour episode, the rest as it is played —
+    which this line shows as megabytes that stop well short of the need
+    after a few seconds of growth. (0.0 MB after a long wait is the other
+    story: nothing came at all.)"""
+    return (f"warm: {uri}: stall: {got_b / 1e6:.1f} of {need_b / 1e6:.1f} MB needed "
+            f"({dur_s / 60:.0f} min item), grew for {grew_s:.0f}s, waited {waited_s:.0f}s — {why}")
 
 
 def old_item_played(evlog, evtimes, since):
