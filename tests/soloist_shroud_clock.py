@@ -120,7 +120,7 @@ print("3. no bookmark, no shroud: the clock is never held OK")
 # 4. the screen's side of the bargain
 ui = open(os.path.join(REPO, "pi", "ui.py"), encoding="utf-8").read()
 i = ui.index("def _loading_overlay")
-rule = ui[i:i + 900]
+rule = ui[i:i + 1800]
 assert 'st.get("playing") and (st.get("position") or 0) > 0' in rule, \
     "the loading box must still wait for a clock past zero"
 print("4. the loading box leaves on a clock past zero — which now means sound OK")

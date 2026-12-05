@@ -596,6 +596,10 @@ CARD_FILL = (30, 34, 52)
 CARD_PILL = (58, 62, 92)
 SPOT_WAIT_S = 35.0
 LOADING_MAX_S = 25.0     # AM-135: the dots box never outlives this
+# AM-173: ... unless the daemon itself says a start is in flight
+# (/status `starting`): then the box is the truth for as long as it is
+# said, and this only bounds a daemon that never stops saying it
+STARTING_MAX_S = 60.0
 SPOT_REFUSED_S = 6.0
 CARD_TTL_S = 5.0   # the card lives this long past the last press. Three
 #                    seconds could not carry a three-tab cycle: a press
@@ -4006,17 +4010,32 @@ class App:
     def _loading_overlay(self, d):
         """AM-135: the dots box while a pick is loading — from the tap
         until the daemon's /status plays with a moving clock, or
-        LOADING_MAX_S. Never over the volume card."""
-        until = getattr(self, "load_until", 0.0)
-        if time.monotonic() >= until:
-            return False
+        LOADING_MAX_S; and for as long as /status says `starting`
+        (AM-173). Never over the volume card."""
+        now = time.monotonic()
         st = self.status or {}
-        if getattr(self, "_expect_target", None) is None \
-                and st.get("playing") and (st.get("position") or 0) > 0:
-            # the daemon's own status (the optimistic card is gone) plays
-            # and its clock is past zero
-            self.load_until = 0.0          # it sounds: done
-            return False
+        own = getattr(self, "_expect_target", None) is None
+        # AM-173: the daemon SAYS the start is still on its way (the pick
+        # not handed to the engine yet, or Soloist skipping to the
+        # bookmarked row with the volume at 0). That keeps the box up
+        # however long it takes, and puts one up for a start the screen
+        # did not make: play/pause on a list the engine had lost, a pick
+        # in the phone app.
+        told = own and bool(st.get("starting"))
+        if told:
+            seen = getattr(self, "start_seen", 0.0) or now
+            self.start_seen = seen
+            told = now - seen < STARTING_MAX_S
+        else:
+            self.start_seen = 0.0
+        if not told:
+            if now >= getattr(self, "load_until", 0.0):
+                return False
+            if own and st.get("playing") and (st.get("position") or 0) > 0:
+                # the daemon's own status (the optimistic card is gone)
+                # plays and its clock is past zero
+                self.load_until = 0.0          # it sounds: done
+                return False
         if time.monotonic() < getattr(self, "volume_flash", 0.0):
             return False
         loading_box(d)

@@ -2103,6 +2103,11 @@ class Engine:
               "pending_track_uri": pending,
               "track": track,
               "spotify_state": self.state}
+        if self._shrouded:
+            # AM-173: say it outright too. The clock at 0 only keeps a box
+            # that is already up; `starting` lets the screen put one up for
+            # a start it did not make itself (play/pause, the phone app)
+            st["starting"] = True
         if not auth["logged_in"]:
             st["username"] = None
         if self._boot_blank:

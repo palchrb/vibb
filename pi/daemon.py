@@ -524,6 +524,10 @@ EMPTY_RECHECK_S = float(os.environ.get("VIBB_EMPTY_RECHECK", "2"))
 # mpv's IPC socket is still coming up (the ~1-3s tap->audio window), so the
 # screen shows 'playing' at once instead of a dead card
 MPV_START_GRACE_S = float(os.environ.get("VIBB_MPV_START_GRACE", "12"))
+# AM-173: how long a spawned Spotify start with no track loaded yet reads
+# as `starting` in /status (the screen's loading box) — past this a child
+# that still has nothing is a failed start, not a slow one
+SPOT_START_FLAG_S = float(os.environ.get("VIBB_SPOT_START_FLAG", "30"))
 # how long after the daemon starts to prewarm mpv's decode path (idle, off
 # the boot rush) so the first human play hits a warm page cache
 PREWARM_DELAY_S = float(os.environ.get("VIBB_PREWARM_DELAY", "15"))
@@ -3538,6 +3542,10 @@ class Orchestrator:
         gs_timeout = (GO_ST_MPV_TIMEOUT if (mpv_alive and source == "mpv"
                       and out.get("title")) else GO_STATUS_TIMEOUT)
         st = go_status(timeout=gs_timeout)
+        # AM-173: the engine's own word that a start is still silent
+        # (soloistd's volume shroud) — from the FRESH answer, never the
+        # held card below
+        eng_starting = bool(st.get("starting"))
         if st.get("track"):
             self._go_st_cache = (time.monotonic(), st)
         else:
@@ -3661,6 +3669,18 @@ class Orchestrator:
                               if e.get("target") == target), None)
                     name = (e or {}).get("name") or "Spotify"
                 out["source"], out["playing"] = "spotify", True
+                # AM-173: this card is INTENT — "playing, 1:30 in" is where
+                # the pick WILL be, and the screen's loading box read it as
+                # sound and left a second after the tap, before the engine
+                # had even been asked (owner 2026-12-04/05: no box through
+                # a 14 s walk to row 44). Say so, like the Sonos start does
+                # (AM-147). Not when the engine already plays the very
+                # track the pick resumes, un-shrouded: the same list picked
+                # again keeps this card for the full 20 s, and that sounds.
+                if not (sp_playing and not eng_starting and bm
+                        and track.get("uri")
+                        and track.get("uri") == bm.get("uri")):
+                    out["starting"] = True
                 out["title"] = name
                 out["position"] = (bm.get("position") or 0) / 1000 \
                     if bm else None
@@ -3686,6 +3706,8 @@ class Orchestrator:
                                       artists=_names((bm or {}).get("artists")),
                                       album=None,
                                       artwork=out["artwork"])
+        if eng_starting and out.get("source") == "spotify":
+            out["starting"] = True     # AM-173: the walk under the shroud
         # Ghost sessions: nothing is live, but a bookmarked target is
         # remembered -> present it as paused-at-position instead of
         # "nothing playing". Pressing play resumes exactly there.
@@ -3701,6 +3723,12 @@ class Orchestrator:
                 # the >20s gate hid the track card after reboot and the
                 # screen fell back to the tile (field 2026-08-10)
                 out["playing"] = mpv_alive  # a spawn in flight IS starting
+                if mpv_alive and (time.monotonic() - self.child_started
+                                  < SPOT_START_FLAG_S):
+                    # AM-173: ... and says so — a play/pause that had to
+                    # replay the list (the engine lost it to a warm pass)
+                    # gets the loading box from the press, not a mute card
+                    out["starting"] = True
                 out["source"] = "spotify"
                 out["title"] = bm.get("name")
                 out["artwork"] = bm.get("artwork")
