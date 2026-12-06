@@ -167,6 +167,127 @@ button.on { outline: 2px solid var(--hilite); }
 }
 .entry select { max-width: 8.5rem; }
 
+/* library, AM-174: one row per entry, everything else in a sheet.
+   `hidden` first: several of these are display:flex, which would beat
+   the attribute and leave a folded list or an unopened sheet showing.
+   Scoped to the library — elsewhere the page has things that are
+   visible only because nothing enforces `hidden` there. */
+#tab-library [hidden], .sheet-wrap[hidden], .sheet [hidden] { display: none !important; }
+
+button.primary { background: var(--hilite); color: #1a1205; font-weight: 700; }
+button.primary:active { background: #e6971a; }
+button.wide {
+  display: flex; align-items: center; justify-content: center; gap: 0.4rem;
+  width: 100%; min-height: 3rem; border-radius: 0.75rem; margin-bottom: 0.75rem;
+}
+button.quiet { background: none; }
+button.round {
+  display: flex; align-items: center; justify-content: center; flex: none;
+  width: 2.75rem; height: 2.75rem; padding: 0; border-radius: 50%;
+}
+
+.lib-sec { padding: 0.25rem 0.75rem; }
+.sec-head { display: flex; align-items: center; gap: 0.5rem; min-height: 3rem; }
+.sec-title {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.6rem;
+  background: none; padding: 0.25rem 0; text-align: left; font-family: inherit;
+}
+.sec-title .section-logo {
+  width: 1.75rem; height: 1.75rem; border-radius: 0.4rem; object-fit: cover;
+  flex: none;
+}
+.sec-name { display: flex; flex-direction: column; min-width: 0; }
+.sec-name strong { font-size: 0.95rem; }
+.sec-name small { color: var(--dim); font-size: 0.75rem; font-weight: normal; }
+.sec-count { color: var(--dim); font-size: 0.85rem; }
+button.fold { background: none; color: var(--dim); }
+.fold svg { width: 1.25rem; height: 1.25rem; transition: transform 0.15s; }
+.fold.open svg { transform: rotate(90deg); }
+
+.lib-row {
+  display: flex; align-items: center; gap: 0.75rem; width: 100%;
+  min-height: 4rem; padding: 0.5rem 0; background: none; border-radius: 0;
+  border-top: 1px solid #26262f; text-align: left; font-family: inherit;
+}
+.lib-row:active { background: #1d1d27; }
+.cover {
+  display: flex; align-items: center; justify-content: center; flex: none;
+  width: 2.75rem; height: 2.75rem; border-radius: 0.5rem; overflow: hidden;
+  background: #26262f; color: var(--dim);
+}
+.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover svg { width: 1.4rem; height: 1.4rem; }
+.cover.big { width: 3.5rem; height: 3.5rem; border-radius: 0.6rem; }
+.lib-info {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.15rem;
+}
+.lib-info strong {
+  font-size: 1rem; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lib-info small { color: var(--dim); font-size: 0.8rem; }
+.lib-info .new { color: var(--hilite); }
+.go { display: flex; color: var(--dim); }
+.go svg { width: 1.1rem; height: 1.1rem; }
+
+/* the sheets: over the page, under the toast */
+body.sheet-open { overflow: hidden; }
+.sheet-wrap {
+  position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.6);
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.sheet {
+  display: flex; flex-direction: column; gap: 1rem;
+  width: 100%; max-width: 34rem; max-height: 92vh; overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--card); border-radius: 1.25rem 1.25rem 0 0;
+  padding: 1rem 1rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+.sheet-head { display: flex; align-items: center; gap: 0.75rem; }
+#add-back { font-size: 1.6rem; line-height: 1; }
+.sheet-head h2 { flex: 1; margin: 0; font-size: 1.2rem; color: var(--fg); }
+.sheet-title {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.15rem;
+}
+.sheet-title small { color: var(--dim); font-size: 0.8rem; }
+.sheet button.wide { margin-bottom: 0; }
+.sheet p { margin: 0; }
+.field { display: flex; flex-direction: column; gap: 0.35rem; }
+.field-label, .field small { color: var(--dim); font-size: 0.8rem; }
+.field input, .field select {
+  width: 100%; min-height: 2.9rem; background: var(--bg);
+}
+.seg {
+  display: flex; gap: 0.25rem; padding: 0.25rem; border-radius: 0.75rem;
+  background: var(--bg);
+}
+.seg button {
+  flex: 1; min-height: 2.75rem; padding: 0.3rem 0.5rem; background: none;
+  border-radius: 0.55rem; font-size: 0.95rem;
+}
+.seg button[aria-pressed="true"] {
+  background: var(--hilite); color: #1a1205; font-weight: 700;
+}
+.link {
+  background: var(--bg); border-radius: 0.6rem; padding: 0.7rem 0.75rem;
+  color: var(--dim); font-size: 0.8rem; overflow-wrap: anywhere;
+  -webkit-user-select: all; user-select: all;
+}
+.pane { display: flex; flex-direction: column; gap: 0.75rem; }
+.or {
+  display: flex; align-items: center; gap: 0.75rem;
+  color: var(--dim); font-size: 0.8rem;
+}
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: #32323e; }
+button.opt {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem;
+  width: 100%; min-height: 3.75rem; padding: 0.6rem 0; background: none;
+  border-top: 1px solid #26262f; border-radius: 0; text-align: left;
+}
+.opt small { color: var(--dim); font-size: 0.8rem; }
+details.more summary { color: var(--dim); padding: 0.5rem 0; cursor: pointer; }
+details.more select { width: 100%; margin-top: 0.55rem; }
+
 form { display: flex; flex-direction: column; gap: 0.55rem; }
 input, select {
   background: #26262f;
@@ -231,6 +352,7 @@ dd { margin: 0; text-align: right; }
   border-radius: 2rem;
   font-weight: 600;
   max-width: 90vw;
+  z-index: 30;             /* above the library's sheets (AM-174) */
 }
 
 .queue-ep { cursor: pointer; }

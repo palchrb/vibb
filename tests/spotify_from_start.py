@@ -98,8 +98,12 @@ i = dsrc.index("resume=resume and not fresh)")
 assert "sonos_start_target(target, episode=episode" in dsrc[i - 160:i]
 assert "read_bookmark(uri) if resume else None" in dsrc
 js = open(os.path.join(REPO, "pi", "web", "app.js"), encoding="utf-8").read()
-i = js.index('resume.title = T("Resume or always from the start")')
-assert "isSpotify(e.target)" not in js[i - 400:i], \
+# AM-174: the choice lives in the entry's sheet now. It must not sit inside
+# a block that only some kinds of entry get (the order select before it
+# is such a block, and is closed first).
+i = js.index('segmented(T("When it starts")')
+j = js.rindex("if (kind", 0, i)
+assert "\n    }\n" in js[j:i] and "isSpotify(" not in js[j:i], \
     "the phone app must offer resume / from start on Spotify rows too"
 print("4. player main, the Sonos start and the phone app all carry it OK")
 

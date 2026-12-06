@@ -126,20 +126,44 @@ def load_library():
     return copy.deepcopy(_LIB_CACHE["lib"])
 
 
+def _image_v(path):
+    """A cover file's version for the phone app's cache: its mtime. None
+    for no file (also a cover only known as an internet address)."""
+    if not path or not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:
+        return int(os.stat(path).st_mtime)
+    except OSError:
+        return None
+
+
 def library_with_covers():
     """load_library() + best-effort show artwork per entry (menu covers
-    for the screen UI; the PWA ignores the field). Cheap by construction:
-    collection_image only consults local files and in-process caches —
-    never the network. Entries without a synced/remembered cover get
-    None until their feed is first expanded or cached."""
+    for the screen UI, and the phone app's rows since AM-174). Cheap by
+    construction: collection_image only consults local files and
+    in-process caches — never the network. Entries without a
+    synced/remembered cover get None until their feed is first expanded
+    or cached.
+
+    `image_v` rides along for every cover that is a file (an entry's, a
+    section's logo): GET /artwork?path=..&v=<image_v> is answered as
+    immutable, so the phone fetches each picture once and again only when
+    the file changes. Neither key is ever stored — normalize_library
+    drops them from a PUT."""
     lib = load_library()
     fresh = new_targets()  # entries with an unacknowledged new episode
     for s in lib.get("sections", []):
+        v = _image_v(s.get("image"))
+        if v:
+            s["image_v"] = v
         for e in s.get("entries", []):
             try:
                 e["image"] = content.collection_image(e["target"])
             except Exception:
                 e["image"] = None
+            v = _image_v(e["image"])
+            if v:
+                e["image_v"] = v
             if e["target"] in fresh:
                 e["new"] = True
     return lib

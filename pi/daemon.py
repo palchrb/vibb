@@ -4007,7 +4007,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path, cache=False):
+    def _send_file(self, path, cache=False, immutable=False):
         try:
             with open(path, "rb") as f:
                 body = f.read()
@@ -4018,8 +4018,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
+        # immutable (AM-174): the address names ONE version of the file
+        # (?v=<mtime>, from /library) — a phone keeps it for good and
+        # never asks again; a changed file gets a new address. Without a
+        # version an hour, after which everything was fetched again whole
+        # (there is no ETag here to answer 304 with).
         self.send_header("Cache-Control",
-                         "max-age=3600" if cache else "no-cache")
+                         "max-age=31536000, immutable" if immutable
+                         else "max-age=3600" if cache else "no-cache")
         self.end_headers()
         self.wfile.write(body)
 
@@ -4206,7 +4212,8 @@ class Handler(BaseHTTPRequestHandler):
                              "free": _free_bytes(MEDIA_DIR),
                              "floor": MEDIA_FREE_FLOOR})
         elif url.path == "/artwork":
-            path = (urllib.parse.parse_qs(url.query).get("path") or [None])[0]
+            _q = urllib.parse.parse_qs(url.query)
+            path = (_q.get("path") or [None])[0]
             if not path:
                 self._send(400, {"error": "path required"})
             elif not artwork_allowed(path):
@@ -4222,7 +4229,8 @@ class Handler(BaseHTTPRequestHandler):
                 # distribution channel we did not mean to build.
                 self._send(403, {"error": "not an image"})
             else:
-                self._send_file(path, cache=True)
+                self._send_file(path, cache=True,
+                                immutable=bool((_q.get("v") or [""])[0]))
         elif url.path == "/":
             if not self._static("index.html"):
                 self._send(404, {"error": "PWA files not installed"})

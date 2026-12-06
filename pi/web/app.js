@@ -394,6 +394,106 @@ const isSpotify = (t) => /open\.spotify\.com|spotify:|spotify\.link\//.test(t);
 const isLocal = (t) => t.startsWith("/");
 const isStorytel = (t) => t.startsWith("storytel:");
 
+/* What an entry is, from its target alone: decides the glyph when there
+   is no cover, the word on its row, and which choices its sheet offers. */
+function entryKind(t) {
+  if (isSpotify(t)) return "spotify";
+  if (isStorytel(t)) return "storytel";
+  if (isLocal(t)) return "local";
+  return /radio\.nrk\.no/.test(t) ? "nrk" : "feed";
+}
+function kindLabel(k) {   // Spotify, Storytel and NRK are names
+  return k === "spotify" ? "Spotify" : k === "storytel" ? "Storytel"
+       : k === "nrk" ? "NRK" : k === "local" ? T("Own files") : T("Podcast");
+}
+const SVG = (d) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+  + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+  + ' aria-hidden="true">' + d + "</svg>";
+const GLYPH = {
+  music: SVG('<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/>'
+             + '<circle cx="16.5" cy="16" r="2.5"/>'),
+  mic: SVG('<rect x="9" y="3" width="6" height="11" rx="3"/>'
+           + '<path d="M6 11a6 6 0 0012 0M12 17v4"/>'),
+  book: SVG('<path d="M5 4h10a3 3 0 013 3v13H8a3 3 0 01-3-3z"/>'
+            + '<path d="M5 17a3 3 0 013-3h10"/>'),
+  folder: SVG('<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5'
+              + 'a2 2 0 01-2-2z"/>'),
+  chevron: SVG('<path d="M9 6l6 6-6 6"/>'),
+};
+function entryGlyph(e) {
+  const k = entryKind(e.target);
+  if (k === "spotify") {
+    return /\/(show|episode)\/|spotify:(show|episode):/.test(e.target)
+      ? GLYPH.mic : GLYPH.music;
+  }
+  return k === "storytel" ? GLYPH.book : k === "local" ? GLYPH.folder : GLYPH.mic;
+}
+
+/* A picture the BOX serves, or nothing. The covers are files the box
+   already keeps for its own screen (<= 300 px), so showing them costs no
+   internet at all — but the phone must not fetch them twice. `v` is the
+   file's mtime: with it the box answers "immutable", so each cover is
+   downloaded once and again only when the file itself changes. A cover
+   the box only knows as an internet address (a feed it has not cached
+   yet) is NOT shown: that would be the phone pulling a 3000 px original
+   over mobile data for a 44 px thumbnail. */
+function artSrc(path, v) {
+  if (!path || /^https?:/i.test(path)) return null;
+  return "/artwork?path=" + encodeURIComponent(path) + (v ? "&v=" + v : "");
+}
+function coverEl(e, big) {
+  const box = document.createElement("span");
+  box.className = big ? "cover big" : "cover";
+  const src = artSrc(e.image, e.image_v);
+  if (src) {
+    const im = document.createElement("img");
+    im.alt = "";
+    im.loading = "lazy";   // a folded or far-down row fetches nothing
+    im.addEventListener("error", () => { box.innerHTML = entryGlyph(e); });
+    im.src = src;
+    box.appendChild(im);
+  } else {
+    box.innerHTML = entryGlyph(e);
+  }
+  return box;
+}
+
+/* One line under the name: what it is and what was CHOSEN for it. Not
+   how much of it is on the box yet — the app is not told that. */
+function entryMeta(e) {
+  const k = entryKind(e.target), c = e.cache || 0;
+  const bits = [kindLabel(k)];
+  if (k === "spotify") { if (c) bits.push(T("downloads to the box")); }
+  else if (k === "storytel") bits.push(c < 0 ? T("all books") : T("first {n} books", { n: c }));
+  else if (k !== "local") {
+    bits.push(c < 0 ? T("all episodes kept") : c ? T("newest {n} kept", { n: c })
+                    : T("streamed"));
+  }
+  if (k !== "spotify" && e.order && e.order !== "auto" && ORDER_LABEL[e.order]) {
+    bits.push(T(ORDER_LABEL[e.order]));
+  }
+  if (e.resume === false) bits.push(T("from start"));
+  return bits.join(" · ");
+}
+
+/* Which categories are folded is this phone's own business (like the
+   language). A category that follows a Spotify profile starts folded:
+   the box fills it, there is nothing to tend in it. */
+const FOLD_KEY = "vibb.lib.folded";
+function foldMap() {
+  try { return JSON.parse(storeGet(FOLD_KEY) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+function isFolded(s) {
+  const m = foldMap();
+  return s.id in m ? !!m[s.id] : !!s.spotify_user;
+}
+function setFolded(s, v) {
+  const m = foldMap();
+  m[s.id] = !!v;
+  storeSet(FOLD_KEY, JSON.stringify(m));
+}
+
 async function loadLibrary() {
   LIB = await api("/library");
   const wrap = $("#sections");
@@ -405,67 +505,73 @@ async function loadLibrary() {
     $("#section-names").appendChild(opt);
 
     const card = document.createElement("div");
-    card.className = "card";
-    const h = document.createElement("h2");
-    h.className = "section-head";
-    if (s.image) {  // uploaded logo — shown on the box's home screen too
+    card.className = "card lib-sec";
+    const head = document.createElement("div");
+    head.className = "sec-head";
+    // the name (and logo) open the category's own sheet: picture, unfollow
+    const title = document.createElement("button");
+    title.type = "button";
+    title.className = "sec-title";
+    const logoSrc = artSrc(s.image, s.image_v);
+    if (logoSrc) {  // uploaded logo — shown on the box's home screen too
       const im = document.createElement("img");
       im.className = "section-logo";
-      im.src = "/artwork?path=" + encodeURIComponent(s.image)
-             + "&v=" + Date.now();  // bust the cache after re-upload
-      h.appendChild(im);
+      im.alt = "";
+      im.src = logoSrc;
+      title.appendChild(im);
     }
-    h.appendChild(document.createTextNode(s.name));
+    const nm = document.createElement("span");
+    nm.className = "sec-name";
+    const strong = document.createElement("strong");
+    strong.textContent = s.name;
+    nm.appendChild(strong);
     if (s.spotify_user) {  // subscription: entries are box-managed
       const tag = document.createElement("small");
-      tag.className = "dim follow-tag";
-      tag.textContent = " " + T("follows @{user}", { user: s.spotify_user });
-      h.appendChild(tag);
-      const un = document.createElement("button");
-      un.className = "logo-btn danger";
-      un.textContent = T("unfollow");
-      un.addEventListener("click", async () => {
-        if (!confirm(T("Stop following @{user}? The section and its playlists leave the box.",
-                       { user: s.spotify_user }))) return;
-        await saveLibrary((lib) => {
-          lib.sections = lib.sections.filter((x) => x.id !== s.id);
-        });
-        loadLibrary();
-      });
-      h.appendChild(un);
+      tag.textContent = T("follows @{user}", { user: s.spotify_user });
+      nm.appendChild(tag);
     }
-    const logo = document.createElement("button");
-    logo.className = "logo-btn";
-    logo.textContent = s.image ? T("change logo") : T("logo");
-    logo.title = T("Category picture for the box's home screen");
-    logo.addEventListener("click", () => pickSectionLogo(s));
-    h.appendChild(logo);
-    if (s.image) {
-      const rm = document.createElement("button");
-      rm.className = "logo-btn";
-      rm.textContent = "✕";
-      rm.title = T("Remove the logo");
-      rm.addEventListener("click", async () => {
-        LIB = await api("/library/section-logo",
-                        { method: "POST", body: { id: s.id, data: null } });
-        loadLibrary();
-      });
-      h.appendChild(rm);
-    }
-    card.appendChild(h);
+    title.appendChild(nm);
+    title.addEventListener("click", () => openSection(s));
+    const count = document.createElement("span");
+    count.className = "sec-count";
+    count.textContent = String(s.entries.length);
+    const fold = document.createElement("button");
+    fold.type = "button";
+    fold.className = "round fold";
+    fold.title = T("Show or hide");
+    fold.innerHTML = GLYPH.chevron;
+    const list = document.createElement("div");
+    list.className = "sec-list";
+    const apply = (folded) => {
+      list.hidden = folded;
+      fold.classList.toggle("open", !folded);
+      fold.setAttribute("aria-expanded", String(!folded));
+    };
+    apply(isFolded(s));
+    fold.addEventListener("click", () => {
+      const folded = !list.hidden;
+      setFolded(s, folded);
+      apply(folded);
+    });
+    head.append(title, count, fold);
+    card.appendChild(head);
     if (s.spotify_user && !s.entries.length) {
       const p = document.createElement("p");
-      p.className = "dim";
+      p.className = "dim small";
       p.textContent = T("No public playlists on the profile yet — the box checks again on every sync.");
-      card.appendChild(p);
+      list.appendChild(p);
     }
-    for (const e of s.entries) {
-      card.appendChild(entryRow(e, s.name, !!s.spotify_user));
-    }
+    for (const e of s.entries) list.appendChild(entryRow(e, s));
+    card.appendChild(list);
     wrap.appendChild(card);
   }
   if (!LIB.sections.length) {
-    wrap.innerHTML = "<div class='card'><p>" + T("The library is empty — add the first link below.") + "</p></div>";
+    const card = document.createElement("div");
+    card.className = "card";
+    const p = document.createElement("p");
+    p.textContent = T("The library is empty — tap Add to put the first thing on the box.");
+    card.appendChild(p);
+    wrap.appendChild(card);
   }
 }
 
@@ -512,192 +618,395 @@ function pickSectionLogo(s) {
 // category name.
 const NEW_SECTION = "\u0000new";  // sentinel: "move to a new category…"
 
-function entryRow(e, sectionName, locked) {
-  const row = document.createElement("div");
-  row.className = "entry";
-
-  const info = document.createElement("div");
-  info.className = "entry-info";
+/* One row per entry: cover, name, one line. Everything that can be done
+   to it is in the sheet a tap opens (AM-174) — the row used to carry
+   the raw link, four selects and two buttons, three lines on a phone. */
+function entryRow(e, s) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "lib-row";
+  const info = document.createElement("span");
+  info.className = "lib-info";
   const name = document.createElement("strong");
   name.textContent = e.name;
-  const target = document.createElement("small");
-  target.textContent = e.target;
-  info.append(name, target);
-
-  if (locked) {  // follow-section: the sweeper owns these rows, so no
-    const play = document.createElement("button");  // edit controls that
-    play.textContent = "▶";                         // would be undone
-    play.title = T("Play now");
-    play.addEventListener("click", async () => {
-      try {
-        await api("/play", { method: "POST", body: { id: e.id } });
-        toast(T("Playing: {name}", { name: e.name }));
-      } catch (err) { toast(err.message); }
-    });
-    const actions = document.createElement("div");
-    actions.className = "entry-actions";
-    actions.append(play);
-    row.append(info, actions);
-    return row;
+  const meta = document.createElement("small");
+  meta.textContent = entryMeta(e);
+  if (e.new) {   // the box's own "unheard episode" mark
+    const dot = document.createElement("span");
+    dot.className = "new";
+    dot.textContent = " · " + T("new episode");
+    meta.appendChild(dot);
   }
+  info.append(name, meta);
+  const go = document.createElement("span");
+  go.className = "go";
+  go.innerHTML = GLYPH.chevron;
+  row.append(coverEl(e, false), info, go);
+  row.addEventListener("click", () => openEntry(e, s));
+  return row;
+}
 
-  const order = document.createElement("select");
-  for (const [val, label] of Object.entries(ORDER_LABEL)) {
-    const o = document.createElement("option");
-    o.value = val; o.textContent = T(label);
-    if (e.order === val) o.selected = true;
-    order.appendChild(o);
-  }
-  order.addEventListener("change", async () => {
-    e.order = order.value;
-    await saveLibrary((lib) => {
-      const t = libEntry(lib, e.id); if (t) t.order = e.order;
-    });
-    toast(`${e.name}: ${T(ORDER_LABEL[e.order])}`);
+/* --- sheets -------------------------------------------------------------- */
+
+function showSheet(sel) {
+  $(sel).hidden = false;
+  document.body.classList.add("sheet-open");   // the page behind stays put
+}
+function closeSheets() {
+  document.querySelectorAll(".sheet-wrap").forEach((w) => { w.hidden = true; });
+  document.body.classList.remove("sheet-open");
+}
+document.querySelectorAll(".sheet-wrap").forEach((w) => {
+  w.addEventListener("click", (ev) => {   // a tap on the dimmed page
+    if (ev.target === w || (ev.target.closest
+        && ev.target.closest("[data-sheet-close]"))) closeSheets();
   });
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeSheets();
+});
 
-  // Per-entry cache — podcasts: keep newest N episodes offline;
-  // Spotify (since fork v0.0.3): pre-download the whole playlist/album
-  // into go-librespot's disk cache so every skip is instant (on/off —
-  // the N has no meaning there). Local folders: already offline.
-  let cache = null;
-  const spot = isSpotify(e.target);
-  const story = isStorytel(e.target);
-  if (!isLocal(e.target)) {
-    cache = document.createElement("select");
-    cache.title = spot ? T("Pre-download tracks for instant playback")
-                : story ? T("Books downloaded to the box")
-                : T("Episodes kept offline");
-    // storytel is download-only, so there is no 'no offline' choice —
-    // an entry that keeps nothing offline plays nothing
-    for (const n of (spot ? [0, -1] : story ? [-1, 5, 10, 20]
-                     : CACHE_OPTIONS)) {
-      const o = document.createElement("option");
-      o.value = String(n);
-      o.textContent = spot ? (n === 0 ? T("no pre-cache") : T("pre-cache"))
-                    : story ? (n < 0 ? T("download all") : T("first {n}", { n }))
-                    : n === 0 ? T("no offline") : n < 0 ? T("keep all")
-                    : T("keep {n}", { n });
-      // spotify: ANY non-zero value means pre-cache is on (the sweep
-      // treats n !== 0 as enabled) — an entry holding e.g. 50 must show
-      // as 'pre-cache', not fall back to the first option
-      if (spot ? ((e.cache || 0) !== 0) === (n !== 0)
-               : (e.cache || 0) === n) o.selected = true;
-      cache.appendChild(o);
-    }
-    cache.addEventListener("change", async () => {
-      e.cache = Number(cache.value);
-      await saveLibrary((lib) => {
-        const t = libEntry(lib, e.id); if (t) t.cache = e.cache;
-      });
-      const h = { name: e.name, n: e.cache };
-      toast(spot ? (e.cache ? T("{name}: pre-caching for instant playback", h)
-                            : T("{name}: no pre-cache", h))
-            : story ? (e.cache < 0 ? T("{name}: downloading every book", h)
-                                   : T("{name}: downloading the first {n}", h))
-            : e.cache < 0 ? T("{name}: keeps every episode offline", h)
-            : e.cache ? T("{name}: keeps the newest {n} offline", h)
-                      : T("{name}: no offline copies", h));
-    });
+function sheetHead(titleText, subText, cover) {
+  const head = document.createElement("div");
+  head.className = "sheet-head";
+  if (cover) head.appendChild(cover);
+  const txt = document.createElement("div");
+  txt.className = "sheet-title";
+  const h = document.createElement("h2");
+  h.textContent = titleText;
+  txt.appendChild(h);
+  if (subText) {
+    const sub = document.createElement("small");
+    sub.textContent = subText;
+    txt.appendChild(sub);
   }
+  const x = document.createElement("button");
+  x.type = "button";
+  x.className = "round";
+  x.title = T("Close");
+  x.textContent = "✕";
+  x.setAttribute("data-sheet-close", "");
+  head.append(txt, x);
+  return { head, h };
+}
 
-  // Resume where you left off, or always start from the beginning. For
-  // Spotify lists too (AM-159): the box keeps the bookmark itself, and
-  // "from start" is also the fast start — no skipping to song 44.
-  let resume = null;
-  {
-    resume = document.createElement("select");
-    resume.title = T("Resume or always from the start");
-    for (const [val, label] of [["1", T("resume")], ["0", T("from start")]]) {
-      const o = document.createElement("option");
-      o.value = val; o.textContent = label;
-      if ((e.resume === false ? "0" : "1") === val) o.selected = true;
-      resume.appendChild(o);
-    }
-    resume.addEventListener("change", async () => {
-      e.resume = resume.value === "1";
-      await saveLibrary((lib) => {
-        const t = libEntry(lib, e.id); if (t) t.resume = e.resume;
-      });
-      toast(e.resume ? T("{name}: resumes where you left off", { name: e.name })
-                     : T("{name}: always starts from the beginning", { name: e.name }));
-    });
+function field(labelText, control, hintText) {
+  const f = document.createElement("label");
+  f.className = "field";
+  const l = document.createElement("span");
+  l.className = "field-label";
+  l.textContent = labelText;
+  f.append(l, control);
+  if (hintText) {
+    const hint = document.createElement("small");
+    hint.textContent = hintText;
+    f.appendChild(hint);
   }
+  return f;
+}
 
-  // Move to another category (reorganise the library)
-  const move = document.createElement("select");
-  move.title = T("Category");
-  for (const s of LIB.sections) {
-    if (s.spotify_user) continue;  // sweeper-managed — can't hold manual rows
-    const o = document.createElement("option");
-    o.value = s.name; o.textContent = s.name;
-    if (s.name === sectionName) o.selected = true;
-    move.appendChild(o);
-  }
-  const newOpt = document.createElement("option");
-  newOpt.value = NEW_SECTION; newOpt.textContent = T("New category…");
-  move.appendChild(newOpt);
-  move.addEventListener("change", async () => {
-    let dest = move.value;
-    if (dest === NEW_SECTION) {
-      dest = (prompt(T("New category name:")) || "").trim();
-      if (!dest) { move.value = sectionName; return; }
-    }
-    if (dest === sectionName) return;
-    await saveLibrary((lib) => {
-      let moved = null;
-      for (const s of lib.sections) {
-        const i = s.entries.findIndex((x) => x.id === e.id);
-        if (i >= 0) moved = s.entries.splice(i, 1)[0];
-      }
-      if (!moved) return;
-      let d = lib.sections.find(
-        (s) => s.name.toLowerCase() === dest.toLowerCase());
-      if (d && d.spotify_user) return;  // box-managed — refuse quietly
-      if (!d) { d = { name: dest, entries: [] }; lib.sections.push(d); }
-      d.entries.push(moved);
-      lib.sections = lib.sections.filter(
-        (s) => s.entries.length || s.spotify_user);
+/* Two choices side by side instead of a select: both are readable
+   without opening anything, and the chosen one is the lit one. */
+function segmented(labelText, options, current, onPick) {
+  const f = document.createElement("div");
+  f.className = "field";
+  const l = document.createElement("span");
+  l.className = "field-label";
+  l.textContent = labelText;
+  const box = document.createElement("div");
+  box.className = "seg";
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", labelText);
+  const buttons = [];
+  for (const [value, text] of options) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.setAttribute("aria-pressed", String(value === current));
+    b.addEventListener("click", () => {
+      for (const o of buttons) o.setAttribute("aria-pressed", String(o === b));
+      onPick(value);
     });
-    loadLibrary();
-    toast(T("Moved “{name}” to {dest}", { name: e.name, dest }));
-  });
+    buttons.push(b);
+    box.appendChild(b);
+  }
+  f.append(l, box);
+  return f;
+}
+
+/* The entry's sheet. Each choice saves by itself, the moment it is
+   made, through saveLibrary's read-modify-write — exactly as the row's
+   selects did. Only what applies to this kind of entry is offered: no
+   order for a Spotify list (it has its own), no offline for files that
+   are on the box already. */
+function openEntry(e, s) {
+  const locked = !!s.spotify_user;   // the sweeper owns these rows
+  const kind = entryKind(e.target);
+  const body = $("#entry-sheet-body");
+  body.textContent = "";
+  const { head, h } = sheetHead(e.name, kindLabel(kind), coverEl(e, true));
+  body.appendChild(head);
 
   const play = document.createElement("button");
-  play.textContent = "▶";
-  play.title = T("Play now");
+  play.type = "button";
+  play.className = "wide";
+  play.textContent = "▶ " + T("Play now on the box");
   play.addEventListener("click", async () => {
     try {
       await api("/play", { method: "POST", body: { id: e.id } });
       toast(T("Playing: {name}", { name: e.name }));
     } catch (err) { toast(err.message); }
   });
+  body.appendChild(play);
 
-  const del = document.createElement("button");
-  del.textContent = "✕";
-  del.title = T("Remove");
-  del.className = "danger";
-  del.addEventListener("click", async () => {
-    if (!confirm(T("Remove “{name}” from the library?", { name: e.name }))) return;
-    await saveLibrary((lib) => {
-      for (const s of lib.sections) {
-        s.entries = s.entries.filter((x) => x.id !== e.id);
-      }
-      lib.sections = lib.sections.filter(
-        (s) => s.entries.length || s.spotify_user);
+  if (locked) {
+    const p = document.createElement("p");
+    p.className = "dim small";
+    p.textContent = T("This category follows @{user} — the box manages what is in it.",
+                      { user: s.spotify_user });
+    body.appendChild(p);
+  } else {
+    // what the kid sees on the box
+    const name = document.createElement("input");
+    name.value = e.name;
+    name.addEventListener("change", async () => {
+      const v = name.value.trim();
+      if (!v) { name.value = e.name; toast(T("It needs a name")); return; }
+      if (v === e.name) return;
+      try {
+        await saveLibrary((lib) => {
+          const t = libEntry(lib, e.id); if (t) t.name = v;
+        });
+        e.name = v;
+        h.textContent = v;
+        toast(T("Renamed to “{name}”", { name: v }));
+        loadLibrary();
+      } catch (err) { name.value = e.name; toast(err.message); }
     });
-    loadLibrary();
-  });
+    body.appendChild(field(T("Name (what the kid sees)"), name));
 
-  const actions = document.createElement("div");
-  actions.className = "entry-actions";
-  actions.append(order);
-  if (cache) actions.append(cache);
-  if (resume) actions.append(resume);
-  actions.append(move, play, del);
-  row.append(info, actions);
-  return row;
+    // Move to another category (reorganise the library)
+    const move = document.createElement("select");
+    for (const x of LIB.sections) {
+      if (x.spotify_user) continue;  // sweeper-managed — can't hold manual rows
+      const o = document.createElement("option");
+      o.value = x.name; o.textContent = x.name;
+      if (x.name === s.name) o.selected = true;
+      move.appendChild(o);
+    }
+    const newOpt = document.createElement("option");
+    newOpt.value = NEW_SECTION; newOpt.textContent = T("New category…");
+    move.appendChild(newOpt);
+    move.addEventListener("change", async () => {
+      let dest = move.value;
+      if (dest === NEW_SECTION) {
+        dest = (prompt(T("New category name:")) || "").trim();
+        if (!dest) { move.value = s.name; return; }
+      }
+      if (dest === s.name) return;
+      await saveLibrary((lib) => {
+        let moved = null;
+        for (const x of lib.sections) {
+          const i = x.entries.findIndex((y) => y.id === e.id);
+          if (i >= 0) moved = x.entries.splice(i, 1)[0];
+        }
+        if (!moved) return;
+        let d = lib.sections.find(
+          (x) => x.name.toLowerCase() === dest.toLowerCase());
+        if (d && d.spotify_user) return;  // box-managed — refuse quietly
+        if (!d) { d = { name: dest, entries: [] }; lib.sections.push(d); }
+        d.entries.push(moved);
+        lib.sections = lib.sections.filter(
+          (x) => x.entries.length || x.spotify_user);
+      });
+      closeSheets();
+      loadLibrary();
+      toast(T("Moved “{name}” to {dest}", { name: e.name, dest }));
+    });
+    body.appendChild(field(T("Category"), move));
+
+    if (kind !== "spotify") {   // a Spotify list plays in its own order
+      const order = document.createElement("select");
+      for (const [val, label] of Object.entries(ORDER_LABEL)) {
+        const o = document.createElement("option");
+        o.value = val; o.textContent = T(label);
+        if (e.order === val) o.selected = true;
+        order.appendChild(o);
+      }
+      order.addEventListener("change", async () => {
+        e.order = order.value;
+        await saveLibrary((lib) => {
+          const t = libEntry(lib, e.id); if (t) t.order = e.order;
+        });
+        toast(`${e.name}: ${T(ORDER_LABEL[e.order])}`);
+        loadLibrary();
+      });
+      body.appendChild(field(T("Order"), order));
+    }
+
+    // Resume where you left off, or always start from the beginning. For
+    // Spotify lists too (AM-159): the box keeps the bookmark itself, and
+    // "from start" is also the fast start — no skipping to song 44.
+    body.appendChild(segmented(T("When it starts"),
+      [[true, T("Resume where you left off")], [false, T("Always from the start")]],
+      e.resume !== false, async (v) => {
+        e.resume = v;
+        await saveLibrary((lib) => {
+          const t = libEntry(lib, e.id); if (t) t.resume = e.resume;
+        });
+        toast(e.resume ? T("{name}: resumes where you left off", { name: e.name })
+                       : T("{name}: always starts from the beginning", { name: e.name }));
+        loadLibrary();
+      }));
+
+    // Per-entry cache — podcasts: keep newest N episodes offline;
+    // Spotify: pre-download the whole playlist/album so every skip is
+    // instant (on/off — the N has no meaning there). Local folders:
+    // already offline.
+    const saveCache = async (n) => {
+      e.cache = n;
+      await saveLibrary((lib) => {
+        const t = libEntry(lib, e.id); if (t) t.cache = e.cache;
+      });
+      const hole = { name: e.name, n: e.cache };
+      toast(kind === "spotify"
+            ? (e.cache ? T("{name}: pre-caching for instant playback", hole)
+                       : T("{name}: no pre-cache", hole))
+            : kind === "storytel"
+            ? (e.cache < 0 ? T("{name}: downloading every book", hole)
+                           : T("{name}: downloading the first {n}", hole))
+            : e.cache < 0 ? T("{name}: keeps every episode offline", hole)
+            : e.cache ? T("{name}: keeps the newest {n} offline", hole)
+                      : T("{name}: no offline copies", hole));
+      loadLibrary();
+    };
+    if (kind === "spotify") {
+      // ANY non-zero value means pre-cache is on (the sweep treats
+      // n !== 0 as enabled) — an entry holding e.g. 50 shows as on
+      body.appendChild(segmented(T("Without internet"),
+        [[-1, T("Download to the box")], [0, T("Don't download")]],
+        (e.cache || 0) !== 0 ? -1 : 0, saveCache));
+    } else if (kind !== "local") {
+      const story = kind === "storytel";
+      const cache = document.createElement("select");
+      // storytel is download-only, so there is no 'no offline' choice —
+      // an entry that keeps nothing offline plays nothing
+      for (const n of (story ? [-1, 5, 10, 20] : CACHE_OPTIONS)) {
+        const o = document.createElement("option");
+        o.value = String(n);
+        o.textContent = story ? (n < 0 ? T("download all") : T("first {n}", { n }))
+                      : n === 0 ? T("no offline") : n < 0 ? T("keep all")
+                      : T("keep {n}", { n });
+        if ((e.cache || 0) === n) o.selected = true;
+        cache.appendChild(o);
+      }
+      cache.addEventListener("change", () => saveCache(Number(cache.value)));
+      body.appendChild(field(story ? T("Books downloaded to the box")
+                                   : T("Episodes kept offline"), cache));
+    }
+  }
+
+  const link = document.createElement("div");
+  link.className = "link";
+  link.textContent = e.target;
+  body.appendChild(field(T("Link or folder"), link));
+
+  if (!locked) {
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "danger wide quiet";
+    del.textContent = T("Remove from the library");
+    del.addEventListener("click", async () => {
+      if (!confirm(T("Remove “{name}” from the library?", { name: e.name }))) return;
+      await saveLibrary((lib) => {
+        for (const x of lib.sections) {
+          x.entries = x.entries.filter((y) => y.id !== e.id);
+        }
+        lib.sections = lib.sections.filter(
+          (x) => x.entries.length || x.spotify_user);
+      });
+      closeSheets();
+      loadLibrary();
+    });
+    body.appendChild(del);
+  }
+  showSheet("#entry-sheet");
 }
+
+/* The category's sheet: its picture for the box's home screen, and the
+   way out of a followed profile. (Was three small text buttons in the
+   category's heading.) */
+function openSection(s) {
+  const body = $("#entry-sheet-body");
+  body.textContent = "";
+  body.appendChild(sheetHead(s.name, s.spotify_user
+    ? T("follows @{user}", { user: s.spotify_user }) : "", null).head);
+  const logo = document.createElement("button");
+  logo.type = "button";
+  logo.className = "wide";
+  logo.textContent = s.image ? T("Change the picture") : T("Choose a picture");
+  logo.addEventListener("click", () => { closeSheets(); pickSectionLogo(s); });
+  const hint = document.createElement("p");
+  hint.className = "dim small";
+  hint.textContent = T("Category picture for the box's home screen");
+  body.append(hint, logo);
+  if (s.image) {
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "wide";
+    rm.textContent = T("Remove the picture");
+    rm.addEventListener("click", async () => {
+      LIB = await api("/library/section-logo",
+                      { method: "POST", body: { id: s.id, data: null } });
+      closeSheets();
+      loadLibrary();
+    });
+    body.appendChild(rm);
+  }
+  if (s.spotify_user) {
+    const un = document.createElement("button");
+    un.type = "button";
+    un.className = "danger wide quiet";
+    un.textContent = T("Stop following @{user}", { user: s.spotify_user });
+    un.addEventListener("click", async () => {
+      if (!confirm(T("Stop following @{user}? The section and its playlists leave the box.",
+                     { user: s.spotify_user }))) return;
+      await saveLibrary((lib) => {
+        lib.sections = lib.sections.filter((x) => x.id !== s.id);
+      });
+      closeSheets();
+      loadLibrary();
+    });
+    body.appendChild(un);
+  }
+  showSheet("#entry-sheet");
+}
+
+/* "Add": one sheet, the link form first (what is added nine times out of
+   ten), the three other ways behind it. Their forms are the same ones as
+   before, with the same ids — only where they live changed. */
+const PANE_TITLE = {
+  menu: N("Add"), own: N("Your own audio"),
+  storytel: N("Storytel audiobooks"), follow: N("Follow a Spotify profile"),
+};
+function showPane(name) {
+  document.querySelectorAll("#add-sheet .pane").forEach((p) => {
+    p.hidden = p.dataset.pane !== name;
+  });
+  $("#add-back").hidden = name === "menu";
+  const label = PANE_TITLE[name];
+  $("#add-title").textContent = T(label);
+  if (name === "own") loadMedia();
+  if (name === "storytel") loadStorytelStatus();
+}
+$("#btn-add-open").addEventListener("click", () => {
+  showPane("menu");
+  showSheet("#add-sheet");
+});
+$("#add-back").addEventListener("click", () => showPane("menu"));
+document.querySelectorAll("[data-open-pane]").forEach((b) => {
+  b.addEventListener("click", () => showPane(b.dataset.openPane));
+});
 
 async function saveLibrary(mutate) {
   // Read-modify-write: EVERY save re-fetches the server's current
@@ -745,6 +1054,7 @@ $("#add-form").addEventListener("submit", async (ev) => {
     });
     $("#add-name").value = $("#add-target").value = "";
     toast(T("Added “{name}”", { name: entry.name }));
+    closeSheets();
     loadLibrary();
   } catch (e) {
     toast(e.message);
@@ -789,6 +1099,7 @@ $("#follow-form").addEventListener("submit", async (ev) => {
     $("#follow-user").value = "";
     toast(T("Following @{user} — {n} public playlist(s) on the way to the box",
             { user: preview.user, n: preview.playlists.length }));
+    closeSheets();
     loadLibrary();
     setTimeout(loadLibrary, 4000);  // show the sweeper's fill-in
   } catch (e) {
@@ -1723,7 +2034,22 @@ async function loadMedia() {
         loadMedia();
       } catch (e) { toast(e.message); }
     };
-    el.appendChild(del);
+    const acts = document.createElement("div");
+    acts.className = "entry-actions";
+    if (!LIB.sections.some((x) => x.entries.some((y) => y.target === c.path))) {
+      // not in the library yet: hand its folder and name to the link form
+      const add = document.createElement("button");
+      add.textContent = T("Add to library");
+      add.onclick = () => {
+        $("#add-target").value = c.path;
+        $("#add-name").value = c.name;
+        showPane("menu");
+        $("#add-section").focus();
+      };
+      acts.appendChild(add);
+    }
+    acts.appendChild(del);
+    el.appendChild(acts);
     box.appendChild(el);
   }
   if (typeof r.free === "number") {
@@ -1754,7 +2080,7 @@ $("#btn-upload")?.addEventListener("click", async () => {
       done += f.size;
       bar.style.width = (100 * done / total).toFixed(1) + "%";
     }
-    status.textContent = T("Done — add it as a library entry below.");
+    status.textContent = T("Done — tap “Add to library” on the collection.");
     $("#up-files").value = "";
     toast(files.length === 1 ? T("Uploaded {n} file", { n: 1 })
                             : T("Uploaded {n} files", { n: files.length }));

@@ -62,83 +62,11 @@
 </section>
 
 <section id="tab-library" hidden>
+  <!-- AM-174: the list is one row per entry; everything that can be
+       changed about an entry is behind a tap on its row, and everything
+       that adds something is behind this one button. -->
+  <button id="btn-add-open" type="button" class="primary wide"><span aria-hidden="true">+</span> <span data-i18n>Add</span></button>
   <div id="sections"></div>
-  <div class="card">
-    <h2 data-i18n>Your own audio</h2>
-    <p class="dim small" data-i18n>Upload audiobooks, ripped CDs or the kids' own
-      recordings straight to the box — no subscription, works offline.
-      Group files into a collection, then add it below as a library entry
-      using the folder path shown.</p>
-    <input id="up-collection" list="collection-names"
-           placeholder="Collection (e.g. Ronja)" data-i18n-placeholder>
-    <datalist id="collection-names"></datalist>
-    <input id="up-files" type="file" multiple
-           accept="audio/*,.m4b,.opus,.flac,image/jpeg,image/png">
-    <div id="up-progress" hidden>
-      <div class="bar"><div id="up-bar"></div></div>
-      <p id="up-status" class="dim small"></p>
-    </div>
-    <div class="controls">
-      <button id="btn-upload" data-i18n>Upload</button>
-    </div>
-    <div id="media-list"></div>
-  </div>
-  <div class="card">
-    <h2 data-i18n>Add</h2>
-    <form id="add-form">
-      <input id="add-section" list="section-names" placeholder="Section (e.g. Stories)" data-i18n-placeholder required>
-      <datalist id="section-names"></datalist>
-      <input id="add-name" placeholder="Name (what the kid sees)" data-i18n-placeholder required>
-      <input id="add-target" placeholder="Link or folder (Spotify, NRK, RSS, /path)" data-i18n-placeholder required>
-      <select id="add-order">
-        <option value="auto" data-i18n>Order: automatic</option>
-        <option value="oldest_first" data-i18n>Start at the oldest (bottom)</option>
-        <option value="newest_first" data-i18n>Start at the newest (top)</option>
-      </select>
-      <select id="add-cache">
-        <option value="0" data-i18n>Offline: don't download episodes</option>
-        <option value="5" data-i18n>Offline: keep newest 5</option>
-        <option value="10" data-i18n>Offline: keep newest 10</option>
-        <option value="25" data-i18n>Offline: keep newest 25</option>
-        <option value="50" data-i18n>Offline: keep newest 50</option>
-        <option value="-1" data-i18n>Offline: keep all</option>
-      </select>
-      <select id="add-resume">
-        <option value="1" data-i18n>Resume where you left off</option>
-        <option value="0" data-i18n>Always start from the beginning</option>
-      </select>
-      <button type="submit" data-i18n>Add</button>
-    </form>
-  </div>
-  <div class="card">
-    <h2 data-i18n>Follow a Spotify profile</h2>
-    <form id="follow-form">
-      <input id="follow-user" placeholder="Profile link or username" data-i18n-placeholder required>
-      <input id="follow-section" list="section-names"
-             placeholder="Section on the box (e.g. Dad's picks)" data-i18n-placeholder required>
-      <button type="submit" data-i18n>Follow</button>
-    </form>
-    <p class="dim small" data-i18n-html>The section mirrors that profile's <strong>public</strong>
-    playlists: make a playlist public in the Spotify app and it shows up on
-    the box by itself; make it private and it disappears. Private playlists,
-    Liked Songs and Spotify-made editorial lists are never visible. Needs the
-    one-time Spotify API setup in install.sh.</p>
-  </div>
-  <div class="card">
-    <h2 data-i18n>Storytel audiobooks</h2>
-    <p id="storytel-lib-status" class="dim small" data-i18n>Add your Storytel account
-      under Settings first.</p>
-    <div class="controls">
-      <button id="btn-storytel-load" type="button" data-i18n>Show my audiobooks</button>
-      <label class="small"><input type="checkbox" id="storytel-kids" checked> <span data-i18n>Kids' books only</span></label>
-    </div>
-    <input id="storytel-section" list="section-names"
-           placeholder="Section on the box (e.g. Audiobooks)" data-i18n-placeholder>
-    <div id="storytel-shelf"></div>
-    <p class="dim small" data-i18n>One tile per series. Books download to the box and
-    play offline — the phone only fetches them. Add a book to your shelf in
-    the Storytel app, then check it here to send it to the box.</p>
-  </div>
 </section>
 
 <section id="tab-settings" hidden>
@@ -374,6 +302,108 @@
 </section>
 
 </main>
+<!-- The library's two sheets. NOT dialog elements: a modal dialog sits in the
+     browser's top layer, above #toast, and every change here answers
+     with a toast. -->
+<div id="add-sheet" class="sheet-wrap" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="add-title">
+    <div class="sheet-head">
+      <button type="button" id="add-back" class="round" title="Back" data-i18n-title hidden>‹</button>
+      <h2 id="add-title" data-i18n>Add</h2>
+      <button type="button" class="round" data-sheet-close title="Close" data-i18n-title>✕</button>
+    </div>
+    <div class="pane" data-pane="menu">
+    <form id="add-form">
+      <input id="add-target" placeholder="Link or folder (Spotify, NRK, RSS, /path)" data-i18n-placeholder required>
+      <input id="add-name" placeholder="Name (what the kid sees)" data-i18n-placeholder required>
+      <input id="add-section" list="section-names" placeholder="Section (e.g. Stories)" data-i18n-placeholder required>
+      <datalist id="section-names"></datalist>
+      <details class="more">
+        <summary data-i18n>More choices</summary>
+        <select id="add-order">
+          <option value="auto" data-i18n>Order: automatic</option>
+          <option value="oldest_first" data-i18n>Start at the oldest (bottom)</option>
+          <option value="newest_first" data-i18n>Start at the newest (top)</option>
+        </select>
+        <select id="add-cache">
+          <option value="0" data-i18n>Offline: don't download episodes</option>
+          <option value="5" data-i18n>Offline: keep newest 5</option>
+          <option value="10" data-i18n>Offline: keep newest 10</option>
+          <option value="25" data-i18n>Offline: keep newest 25</option>
+          <option value="50" data-i18n>Offline: keep newest 50</option>
+          <option value="-1" data-i18n>Offline: keep all</option>
+        </select>
+        <select id="add-resume">
+          <option value="1" data-i18n>Resume where you left off</option>
+          <option value="0" data-i18n>Always start from the beginning</option>
+        </select>
+      </details>
+      <button type="submit" class="primary" data-i18n>Add</button>
+    </form>
+      <div class="or"><span data-i18n>or</span></div>
+      <button type="button" class="opt" data-open-pane="own">
+        <strong data-i18n>Your own audio</strong>
+        <small data-i18n>Audiobooks, CDs or the kids' own recordings</small>
+      </button>
+      <button type="button" class="opt" data-open-pane="storytel">
+        <strong data-i18n>Storytel audiobooks</strong>
+        <small data-i18n>Pick from your Storytel bookshelf</small>
+      </button>
+      <button type="button" class="opt" data-open-pane="follow">
+        <strong data-i18n>Follow a Spotify profile</strong>
+        <small data-i18n>Public playlists show up by themselves</small>
+      </button>
+    </div>
+    <div class="pane" data-pane="own" hidden>
+    <p class="dim small" data-i18n>Upload audiobooks, ripped CDs or the kids' own
+      recordings straight to the box — no subscription, works offline.
+      Group files into a collection, then tap “Add to library” on it.</p>
+    <input id="up-collection" list="collection-names"
+           placeholder="Collection (e.g. Ronja)" data-i18n-placeholder>
+    <datalist id="collection-names"></datalist>
+    <input id="up-files" type="file" multiple
+           accept="audio/*,.m4b,.opus,.flac,image/jpeg,image/png">
+    <div id="up-progress" hidden>
+      <div class="bar"><div id="up-bar"></div></div>
+      <p id="up-status" class="dim small"></p>
+    </div>
+    <div class="controls">
+      <button id="btn-upload" data-i18n>Upload</button>
+    </div>
+    <div id="media-list"></div>
+    </div>
+    <div class="pane" data-pane="storytel" hidden>
+    <p id="storytel-lib-status" class="dim small" data-i18n>Add your Storytel account
+      under Settings first.</p>
+    <div class="controls">
+      <button id="btn-storytel-load" type="button" data-i18n>Show my audiobooks</button>
+      <label class="small"><input type="checkbox" id="storytel-kids" checked> <span data-i18n>Kids' books only</span></label>
+    </div>
+    <input id="storytel-section" list="section-names"
+           placeholder="Section on the box (e.g. Audiobooks)" data-i18n-placeholder>
+    <div id="storytel-shelf"></div>
+    <p class="dim small" data-i18n>One tile per series. Books download to the box and
+    play offline — the phone only fetches them. Add a book to your shelf in
+    the Storytel app, then check it here to send it to the box.</p>
+    </div>
+    <div class="pane" data-pane="follow" hidden>
+    <form id="follow-form">
+      <input id="follow-user" placeholder="Profile link or username" data-i18n-placeholder required>
+      <input id="follow-section" list="section-names"
+             placeholder="Section on the box (e.g. Dad's picks)" data-i18n-placeholder required>
+      <button type="submit" data-i18n>Follow</button>
+    </form>
+    <p class="dim small" data-i18n-html>The section mirrors that profile's <strong>public</strong>
+    playlists: make a playlist public in the Spotify app and it shows up on
+    the box by itself; make it private and it disappears. Private playlists,
+    Liked Songs and Spotify-made editorial lists are never visible. Needs the
+    one-time Spotify API setup in install.sh.</p>
+    </div>
+  </div>
+</div>
+<div id="entry-sheet" class="sheet-wrap" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" id="entry-sheet-body"></div>
+</div>
 <div id="toast" hidden></div>
 <script src="i18n.js"></script>
 <script src="app.js"></script>
