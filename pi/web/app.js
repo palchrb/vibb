@@ -655,6 +655,7 @@ function showSheet(sel) {
 function closeSheets() {
   document.querySelectorAll(".sheet-wrap").forEach((w) => { w.hidden = true; });
   document.body.classList.remove("sheet-open");
+  addLookupReset();   // a name the box filled in does not outlive the sheet
 }
 document.querySelectorAll(".sheet-wrap").forEach((w) => {
   w.addEventListener("click", (ev) => {   // a tap on the dimmed page
@@ -1066,6 +1067,101 @@ function libEntry(lib, id) {
   return null;
 }
 
+/* The name of a pasted link. The box looks it up (GET /lookup: Spotify,
+   NRK, a feed, a folder) and the name field fills itself, so adding is
+   paste, category, Add. Three rules:
+   - a name the parent typed is never touched. Only an empty field is
+     filled, or one still holding exactly what was filled in here — and
+     that one is emptied again when its link goes, so a link never keeps
+     the name of the one before it;
+   - nothing here can fail loudly: no toast, at most one quiet line, and
+     the name can always be typed;
+   - a phone that is not linked asks nothing (the lookup is the box
+     fetching an address for whoever asks, so it needs the token). */
+const ADD_LOOKUP_WAIT_MS = 400;       // typing; a paste is asked at once
+const ADD_LOOKUP_GIVE_UP_MS = 10000;  // the box gives up after 8 s itself
+const ADD_LOOKS_LIKE = /^(https?:\/\/\S+|spotify:\S+|\/\S.*)$/;
+const addLookup = { timer: 0, seq: 0, asked: "", filled: "", ctl: null };
+
+function addLookupHint(text, image, v) {
+  const img = $("#add-hint-img");
+  const src = text ? artSrc(image, v) : null;
+  img.hidden = !src;
+  if (src) img.src = src; else img.removeAttribute("src");
+  $("#add-hint-text").textContent = text;
+  $("#add-hint").hidden = !text;
+}
+
+/* the box's guess goes when its link goes: it was never the parent's */
+function addLookupForget() {
+  const name = $("#add-name");
+  if (addLookup.filled && name.value === addLookup.filled) name.value = "";
+  addLookup.filled = "";
+}
+
+function addLookupReset() {
+  clearTimeout(addLookup.timer);
+  addLookup.seq += 1;                 // an answer still on its way is dropped
+  if (addLookup.ctl) addLookup.ctl.abort();
+  addLookup.ctl = null;
+  addLookupForget();
+  addLookup.asked = "";
+  addLookupHint("");
+}
+
+async function addLookupRun() {
+  clearTimeout(addLookup.timer);
+  const target = String($("#add-target").value || "").trim();
+  // one paste is a paste, an input and (on leaving the field) a change
+  if (target === addLookup.asked) return;
+  addLookup.asked = target;
+  const seq = addLookup.seq += 1;
+  if (addLookup.ctl) addLookup.ctl.abort();
+  addLookup.ctl = null;
+  addLookupForget();
+  addLookupHint("");
+  const name = $("#add-name");
+  if (!TOKEN || !ADD_LOOKS_LIKE.test(target) || String(name.value).trim()) return;
+  addLookupHint(T("Looking up the name …"));
+  const ctl = typeof AbortController === "undefined" ? null : new AbortController();
+  addLookup.ctl = ctl;
+  const giveUp = setTimeout(() => { if (ctl) ctl.abort(); }, ADD_LOOKUP_GIVE_UP_MS);
+  let found = null, unlinked = false;
+  try {
+    found = await api("/lookup?target=" + encodeURIComponent(target),
+                      ctl ? { signal: ctl.signal } : {});
+  } catch (e) {
+    // quiet. A 401 already raised the "not linked" banner in api().
+    unlinked = e.code === "token_required" || e.code === "token_invalid";
+  }
+  clearTimeout(giveUp);
+  if (seq !== addLookup.seq) return;  // another link by now, or the sheet closed
+  addLookup.ctl = null;
+  const got = found && typeof found.name === "string" ? found.name.trim() : "";
+  if (!got) {
+    addLookupHint(unlinked ? "" : T("No name found — type one yourself"));
+    return;
+  }
+  if (!String(name.value).trim()) {   // typed while the box was asking: theirs
+    name.value = got;
+    addLookup.filled = got;
+  }
+  addLookupHint(T("Found: {name}", { name: got }), found.image, found.image_v);
+}
+
+$("#add-target").addEventListener("input", () => {
+  clearTimeout(addLookup.timer);
+  addLookup.timer = setTimeout(addLookupRun, ADD_LOOKUP_WAIT_MS);
+});
+$("#add-target").addEventListener("change", () => { addLookupRun(); });
+$("#add-target").addEventListener("paste", () => {
+  // The field has the pasted text only after this event. Not the typing
+  // timer: the input event that follows a paste would push it back.
+  setTimeout(addLookupRun, 0);
+});
+// a link left in the form without a name is asked about again
+$("#btn-add-open").addEventListener("click", () => { addLookupRun(); });
+
 $("#add-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const sectionName = $("#add-section").value.trim();
@@ -1092,6 +1188,7 @@ $("#add-form").addEventListener("submit", async (ev) => {
       s2.entries.push(entry);
     });
     $("#add-name").value = $("#add-target").value = "";
+    addLookupReset();
     toast(T("Added “{name}”", { name: entry.name }));
     closeSheets();
     loadLibrary();

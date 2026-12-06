@@ -4207,6 +4207,36 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # expansion hits the network; stay alive
                 log(f"expand failed for {target}: {e!r}")
                 self._send(502, {"error": str(e)})
+        elif url.path == "/lookup":
+            # What a link is CALLED, for the app's Add sheet: the parent
+            # pastes, the name field fills itself. SAFE["GET"] is True,
+            # so this gates itself, and always: like /expand?target= it
+            # makes the box fetch an address of the caller's choosing
+            # and says whether a folder exists on the box. content.lookup
+            # asks only what playing the link would ask (the fixed
+            # Spotify/NRK hosts, or the feed's own address), once, and
+            # gives up after LOOKUP_BUDGET_S whatever the network does.
+            if not self._require_token():
+                return
+            target = (urllib.parse.parse_qs(url.query).get("target")
+                      or [""])[0].strip()
+            try:
+                found = content.lookup(target)
+                img = found.get("image")
+                if img and not artwork_allowed(img):
+                    # only a cover /artwork will hand out: a folder that
+                    # is not in the library yet has none to show
+                    found["image"] = img = None
+                v = _library._image_v(img) if img else None
+                if v:
+                    found["image_v"] = v
+                self._send(200, found)
+            except content.LookupRefused as e:
+                self._send(400, {"error": str(e)})
+            except Exception as e:  # the internet, or no internet
+                log(f"lookup failed for {target[:120]!r}: {e!r}")
+                self._send(502, {"error": (str(e) if isinstance(
+                    e, content.LookupFailed) else "") or "lookup failed"})
         elif url.path == "/media":
             self._send(200, {"collections": media_collections(),
                              "free": _free_bytes(MEDIA_DIR),

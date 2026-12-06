@@ -42,6 +42,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -450,21 +451,36 @@ def _is_spotify(target):
             or "spotify.link/" in target)
 
 
+def _spotify_share_url(target):
+    """The share-link form oEmbed wants, or None for a URI that has none
+    (spotify:user:<id>:collection)."""
+    if target.startswith("spotify:"):
+        parts = target.split(":")
+        if len(parts) != 3:
+            return None
+        return f"https://open.spotify.com/{parts[1]}/{parts[2]}"
+    return target
+
+
+def _spotify_oembed(url, timeout=8):
+    """Spotify's oEmbed answer for one share link (network!): a dict
+    with thumbnail_url (the cover) and title."""
+    return json.loads(_get("https://open.spotify.com/oembed?url="
+                           + urllib.parse.quote(url, safe=""),
+                           timeout=timeout))
+
+
 def fetch_spotify_art(target):
     """Download the cover for one Spotify link via oEmbed (network!).
     Returns the local path, or None. Already-downloaded art is kept."""
     dest = spotify_art_path(target)
     if os.path.exists(dest):
         return dest
-    url = target
-    if url.startswith("spotify:"):  # oEmbed wants the share-link form
-        parts = url.split(":")
-        if len(parts) != 3:
-            return None
-        url = f"https://open.spotify.com/{parts[1]}/{parts[2]}"
+    url = _spotify_share_url(target)
+    if not url:
+        return None
     try:
-        d = json.loads(_get("https://open.spotify.com/oembed?url="
-                            + urllib.parse.quote(url, safe="")))
+        d = _spotify_oembed(url)
         thumb = d.get("thumbnail_url")
         if not thumb:
             return None
@@ -782,11 +798,11 @@ def _episode_image_file(dirname, eid):
     return os.path.join(CACHE_DIR, dirname, f"{eid}.jpg")
 
 
-def _download_image(url, dest, size=300):
+def _download_image(url, dest, size=300, timeout=30):
     """Fetch artwork downscaled to <=size px — podcast art is often
     1500-3000px, ~50x what the 240px screen and PWA thumbnails need.
     Falls back to storing the original bytes when PIL is unavailable."""
-    raw = _get(url, timeout=30)
+    raw = _get(url, timeout=timeout)
     try:
         import io
         from PIL import Image
@@ -1155,6 +1171,245 @@ def _sniffs_like_feed(url):
         return s.startswith(b"<?xml") or b"<rss" in s
     except OSError:
         return False
+
+
+# --- the name of a link (the phone app's Add sheet) ------------------------------
+# A parent pastes a link; the box says what it is called and the name
+# field fills itself. Asked by a person who is waiting, so: ONE request
+# to the source (Spotify: plus its cover, which the entry's row then has
+# at once), on a budget for the whole thing, and an offline box answers
+# after the 2 s probe instead of after a row of timeouts.
+#
+# What is asked is exactly what the box would ask to PLAY the link — the
+# fixed Spotify/NRK hosts, or the feed's own address — never more.
+
+LOOKUP_BUDGET_S = 8.0          # probe + request + cover, everything
+LOOKUP_REQUEST_S = 6.0         # one request's share of it
+LOOKUP_NAME_MAX = 80
+LOOKUP_FEED_BYTES = 256 * 1024  # a channel's title is at the top of its feed
+LOOKUP_TARGET_MAX = 2000
+
+
+class LookupRefused(ValueError):
+    """Not something the link form can add (the route answers 400)."""
+
+
+class LookupFailed(Exception):
+    """The source could not be asked (the route answers 502)."""
+
+
+def _clean_name(s):
+    if not isinstance(s, str):
+        return None
+    return " ".join(s.split())[:LOOKUP_NAME_MAX].strip() or None
+
+
+def _why(e):
+    """A fetch error in a few words: what the journal and the 502 carry."""
+    code = getattr(e, "code", None)
+    if isinstance(code, int):
+        return f"HTTP {code}"
+    reason = getattr(e, "reason", e)
+    if isinstance(reason, (socket.timeout, TimeoutError)) \
+            or isinstance(e, (socket.timeout, TimeoutError)):
+        return "timed out"
+    if isinstance(reason, socket.gaierror):
+        return "no such host"
+    return type(reason if isinstance(reason, BaseException) else e).__name__
+
+
+def _nrk_source(target):
+    """Where an NRK link's name is: (psapi url, key of the titles'
+    parent). (None, channel) for live radio, which has no request to
+    make. None when it is not one of the links expand_entries knows."""
+    pre = r"https?://radio\.nrk\.no/"
+    m = re.match(pre + r"podkast/[a-z0-9_-]+/([A-Za-z0-9_-]+)/?$", target, re.I)
+    if m:   # one episode: its own title
+        return f"{PSAPI}/playback/metadata/podcast/{m.group(1)}", "preplay"
+    m = re.match(pre + r"podkast/([a-z0-9_-]+)/?$", target, re.I)
+    if m:   # the catalog root _series_image already reads
+        return f"{PSAPI}/radio/catalog/podcast/{m.group(1)}", "series"
+    m = re.match(pre + r"direkte/([a-z0-9_-]+)/?$", target, re.I)
+    if m:
+        return None, m.group(1)
+    m = re.match(pre + r"serie/([a-z0-9_-]+)/?$", target, re.I)
+    if m:
+        return f"{PSAPI}/radio/catalog/series/{m.group(1)}", "series"
+    m = re.match(pre + r"serie/[^/]+/([A-Za-z0-9_-]+)/?$", target, re.I)
+    if m:   # the series from this episode on (_series): the series' title
+        return f"{PSAPI}/playback/metadata/program/{m.group(1)}", "preplay"
+    return None
+
+
+def lookup_kind(target):
+    """spotify | nrk | feed | local | storytel for a target the box can
+    play, None for anything else. No network, no disk."""
+    if not isinstance(target, str) or not target \
+            or len(target) > LOOKUP_TARGET_MAX \
+            or any(ord(c) < 32 for c in target):
+        return None
+    if target.startswith("storytel:"):
+        return "storytel"
+    if target.startswith("/"):
+        return "local"
+    from vibb import spotify
+    if spotify.URI_RE.match(target):
+        return "spotify"
+    # the schemes expand_entries takes, spelled the way it takes them
+    if not target.startswith(("http://", "https://")) or " " in target:
+        return None
+    try:
+        host = (urllib.parse.urlsplit(target).hostname or "").lower()
+    except ValueError:
+        return None
+    if host == "open.spotify.com":
+        # a Spotify address that names nothing playable is not a feed
+        return "spotify" if spotify.LINK_RE.search(target) else None
+    if host == "spotify.link":
+        return "spotify"
+    if _is_spotify(target):   # "open.spotify.com" somewhere in another
+        return None           # host's address: the box would treat it as
+        #                       Spotify and never play it
+    if _nrk_source(target):
+        return "nrk"
+    return "feed"
+
+
+def _feed_head(url, timeout):
+    """The top of what `url` serves, enough for a feed's channel title.
+    Anything that does not open like XML is dropped after 2 kB — a radio
+    stream pasted here never ends, and its bytes would keep the socket's
+    timeout from ever firing."""
+    req = urllib.request.Request(url, headers={"User-Agent": "vibb/0.1"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        head = r.read(2048)
+        s = head.lstrip()[:300].lower()
+        if not (s.startswith(b"<?xml") or b"<rss" in s):
+            return b""
+        return head + r.read(LOOKUP_FEED_BYTES - len(head))
+
+
+def _feed_title(head):
+    """<rss><channel><title> out of the first bytes of a feed. The feed
+    is cut off mid-way on purpose, so this reads what is there instead
+    of parsing a whole document."""
+    parser = ET.XMLPullParser(events=("start", "end"))
+    try:
+        parser.feed(head)
+    except ET.ParseError:
+        pass  # what came before the bad byte is still read below
+    path = []
+    try:
+        for ev, el in parser.read_events():
+            if ev == "start":
+                path.append(el.tag)
+                continue
+            if path == ["rss", "channel", "title"]:
+                return el.text
+            if path:
+                path.pop()
+    except ET.ParseError:
+        pass
+    return None
+
+
+def _lookup_network(target, kind, deadline):
+    def left():
+        t = deadline - time.monotonic()
+        if t <= 0.2:
+            raise LookupFailed("timed out")
+        return min(LOOKUP_REQUEST_S, t)
+
+    if not _online():
+        raise LookupFailed("no internet")
+    if kind == "spotify":
+        dest = spotify_art_path(target)
+        url = _spotify_share_url(target)
+        if not url:   # Liked Songs: nothing to ask oEmbed about
+            return None, None
+        d = _spotify_oembed(url, timeout=left())
+        if not isinstance(d, dict):
+            raise ValueError("oEmbed answered something else")
+        name = d.get("title")
+        # A SHOW's oEmbed title is one of its episodes' (seen 2026-12-06:
+        # "#2592 - Taylor McMahon" for the show itself) — no name beats
+        # that one. iframe_url says what a spotify.link turned out to be.
+        if re.search(r"open\.spotify\.com/(?:intl-[a-z-]+/)?show/", url) \
+                or "/embed/show/" in str(d.get("iframe_url") or ""):
+            name = None
+        thumb = d.get("thumbnail_url")
+        if not os.path.exists(dest) and isinstance(thumb, str) \
+                and thumb.startswith("https://"):
+            # the cover from the same answer, where the library looks
+            # for it. Best effort: the sweeper fetches it anyway.
+            try:
+                spare = deadline - time.monotonic() - 0.5
+                if spare >= 1:
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    _download_image(thumb, dest,
+                                    timeout=min(LOOKUP_REQUEST_S, spare))
+            except Exception as e:
+                _log(f"lookup: no cover for {url} ({_why(e)})")
+        return name, dest if os.path.exists(dest) else None
+    if kind == "nrk":
+        url, key = _nrk_source(target)
+        d = json.loads(_get(url, timeout=left()))
+        titles = ((d.get(key) or {}).get("titles") or {}) \
+            if isinstance(d, dict) else {}
+        return titles.get("title"), collection_image(target)
+    # a feed: the address itself, as expand_entries would fetch it
+    local = os.path.join(CACHE_DIR, feed_key(target), "cover.jpg")
+    return (_feed_title(_feed_head(target, left())),
+            local if os.path.exists(local) else None)
+
+
+def lookup(target):
+    """{"name", "kind", "image"} for a link or folder the parent wants to
+    add. name is None when the source has none worth showing, image is a
+    file on the box or None. LookupRefused: not a target the link form
+    adds. LookupFailed: the source could not be asked — raised no later
+    than LOOKUP_BUDGET_S after the call, whatever the network does (a
+    hanging DNS answer is not covered by any socket timeout, so the
+    request runs in a thread this one stops waiting for)."""
+    target = target.strip() if isinstance(target, str) else ""
+    kind = lookup_kind(target)
+    if kind is None:
+        raise LookupRefused("not a link or folder the box can play")
+    if kind == "storytel":
+        raise LookupRefused("Storytel is added from its own picker")
+    if kind == "local":
+        if not os.path.isdir(target):
+            raise LookupRefused("no such folder on the box")
+        return {"name": _clean_name(os.path.basename(target.rstrip("/"))),
+                "kind": kind, "image": collection_image(target)}
+    if kind == "nrk" and _nrk_source(target)[0] is None:
+        # live radio: the box's own name for it (expand_entries), no request
+        chan = _nrk_source(target)[1].replace("_", " ").upper()
+        return {"name": _clean_name(f"NRK {chan}"), "kind": kind,
+                "image": None}
+    box = {}
+    deadline = time.monotonic() + LOOKUP_BUDGET_S
+
+    def work():
+        try:
+            box["found"] = _lookup_network(target, kind, deadline)
+        except BaseException as e:  # handed to the waiting thread below
+            box["error"] = e
+
+    t = threading.Thread(target=work, daemon=True, name="lookup")
+    t.start()
+    t.join(max(0.0, deadline - time.monotonic()))
+    if t.is_alive():
+        raise LookupFailed("timed out")
+    if "error" in box:
+        e = box["error"]
+        if isinstance(e, LookupFailed):
+            raise e
+        raise LookupFailed(f"{kind}: {_why(e)}")
+    name, image = box["found"]
+    if not (isinstance(image, str) and image.startswith("/")):
+        image = None   # an internet address is not the phone's to fetch
+    return {"name": _clean_name(name), "kind": kind, "image": image}
 
 
 if __name__ == "__main__":

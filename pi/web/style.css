@@ -287,6 +287,17 @@ button.opt {
 .opt small { color: var(--dim); font-size: 0.8rem; }
 details.more summary { color: var(--dim); padding: 0.5rem 0; cursor: pointer; }
 details.more select { width: 100%; margin-top: 0.55rem; }
+/* the name the box found for a pasted link: one quiet line, with the
+   cover when the box has it */
+.add-hint {
+  display: flex; align-items: center; gap: 0.5rem; min-height: 1.75rem;
+  color: var(--dim); font-size: 0.8rem;
+}
+.add-hint img {
+  width: 1.75rem; height: 1.75rem; border-radius: 0.35rem; object-fit: cover;
+  flex: none;
+}
+.add-hint span { min-width: 0; overflow-wrap: anywhere; }
 
 form { display: flex; flex-direction: column; gap: 0.55rem; }
 input, select {
