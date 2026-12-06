@@ -298,6 +298,11 @@ details.more select { width: 100%; margin-top: 0.55rem; }
   flex: none;
 }
 .add-hint span { min-width: 0; overflow-wrap: anywhere; }
+/* how much of an entry is on the box (GET /library/status): a line in
+   its sheet, and the danger colour — there and on its row — for one
+   the box cannot get */
+.on-box { color: var(--dim); font-size: 0.85rem; }
+.lib-info small.trouble, .on-box.trouble { color: var(--danger); }
 
 form { display: flex; flex-direction: column; gap: 0.55rem; }
 input, select {

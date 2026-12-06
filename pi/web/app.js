@@ -458,17 +458,131 @@ function coverEl(e, big) {
   return box;
 }
 
-/* One line under the name: what it is and what was CHOSEN for it. Not
-   how much of it is on the box yet — the app is not told that. */
-function entryMeta(e) {
+/* What the box says is really on it: GET /library/status, one record
+   per entry id — {unit, have, want, state, active, ...}, all of it
+   optional. Asked after the rows are drawn; {} until then, and for good
+   on a box that cannot say. */
+let LIB_STATUS = {};
+const isNum = (v) => typeof v === "number";
+
+function unitCount(unit, n) {
+  if (unit === "episodes") return n === 1 ? T("1 episode") : T("{n} episodes", { n });
+  if (unit === "books") return n === 1 ? T("1 book") : T("{n} books", { n });
+  if (unit === "files") return n === 1 ? T("{n} file", { n }) : T("{n} files", { n });
+  return n === 1 ? T("1 song") : T("{n} songs", { n });
+}
+
+/* An entry the box cannot get: the words for its row, shown in the
+   danger colour — or "". Parked (AM-172) is the box's own word for a
+   Spotify list it asked for three rounds running and never got whole;
+   WHY it does not come, the box does not know. */
+function entryTrouble(e, st) {
+  if (!st) return "";
+  if (st.state === "missing") return T("the folder is not on the box");
+  if (st.state === "parked" && (e.cache || 0)) {
+    return st.parked && st.parked.what === "no track"
+      ? T("the box does not get it — download on hold")
+      : T("the download does not finish — on hold");
+  }
+  return "";
+}
+
+/* The words a status adds to a row, or null when it says nothing this
+   row can use (then the row keeps the line it had). Only what the box
+   knows: a Spotify show is never "downloaded" (`unsure` — the box has
+   been through its episodes, it cannot tell that long ones are whole). */
+function onBoxBits(k, c, st) {
+  if (!st) return null;
+  const have = st.have, want = st.want;
+  if (k === "local") return isNum(have) ? [unitCount("files", have)] : null;
+  if (!c) return k === "spotify" && isNum(st.count) ? [unitCount(st.unit, st.count)] : null;
+  if (!isNum(have)) return null;
+  if (st.active) {
+    return [isNum(want) ? T("downloading {have} of {want}", { have, want })
+                        : T("downloading — {n} so far", { n: have })];
+  }
+  if (k === "spotify") {
+    if (st.state === "done" && isNum(want)) return [unitCount(st.unit, want), T("downloaded")];
+    if (!have) return [T("not downloaded yet")];
+    if (st.unsure) {
+      if (!isNum(want)) return null;
+      return [unitCount(st.unit, want), st.state === "walked"
+        ? T("downloads to the box") : T("not finished downloading")];
+    }
+    return [isNum(want)
+      ? T("{have} of {count} on the box", { have, count: unitCount(st.unit, want) })
+      : T("{count} on the box so far", { count: unitCount(st.unit, have) })];
+  }
+  // episodes and books: said after what was chosen for them
+  if (!isNum(want)) return [have ? T("{n} on the box", { n: have }) : T("not downloaded yet")];
+  if (st.state === "done") return [want === 1 ? T("on the box") : T("all {n} on the box", { n: want })];
+  return [T("{have} of {want} on the box", { have, want })];
+}
+
+/* The same in a sentence, for the entry's sheet ("" = nothing to say). */
+function onBoxSentence(e, st, locked) {
+  if (!st) return "";
+  const k = entryKind(e.target), have = st.have, want = st.want;
+  if (st.state === "missing") return T("The box cannot find this folder.");
+  if (k === "local") {
+    return isNum(have) ? T("In the folder: {count}.", { count: unitCount("files", have) }) : "";
+  }
+  if (!(e.cache || 0)) return "";
+  const out = [];
+  if (st.state === "parked") {
+    const p = st.parked || {};
+    const days = Math.ceil((p.retry_s || 0) / 86400);
+    out.push(p.what === "no track"
+      ? T("The box has asked Spotify for this {n} times in a row and got nothing. Maybe the account has no access to it.", { n: p.rounds })
+      : T("The download has stopped before the end {n} times in a row.", { n: p.rounds }));
+    out.push(days > 1 ? T("The box tries again in {days} days.", { days })
+                      : T("The box tries again within a day."));
+    if (!locked) out.push(T("Turning the download off and on makes it ask sooner."));
+  } else if (st.active) {
+    out.push(T("Downloading now."));
+  }
+  // a list that never came has no count worth a line of its own
+  if (!isNum(have) || (st.state === "parked" && !have)) return out.join(" ");
+  if (!have && !isNum(want)) {
+    out.push(T("Nothing of it is on the box yet."));
+  } else if (st.unsure) {
+    out.push(isNum(want)
+      ? T("The box has been through {have} of {count}.", { have, count: unitCount(st.unit, want) })
+      : T("The box has been through {count} so far.", { count: unitCount(st.unit, have) }));
+    if (have) out.push(T("It cannot tell whether long episodes are whole on it."));
+  } else {
+    out.push(isNum(want)
+      ? T("On the box: {have} of {count}.", { have, count: unitCount(st.unit, want) })
+      : T("On the box so far: {count}.", { count: unitCount(st.unit, have) }));
+  }
+  return out.join(" ");
+}
+function onBoxLine(e, st, locked) {
+  const text = onBoxSentence(e, st, locked);
+  if (!text) return null;
+  const p = document.createElement("p");
+  p.className = entryTrouble(e, st) ? "on-box trouble" : "on-box";
+  p.textContent = text;
+  return p;
+}
+
+/* One line under the name: what it is and what was CHOSEN for it — and,
+   with `st` (the entry's record from the box), how much of it is really
+   there. Without `st` it is the chosen line alone: that is how every
+   row is first drawn, and all an older box can ever give. */
+function entryMeta(e, st) {
   const k = entryKind(e.target), c = e.cache || 0;
+  const bad = entryTrouble(e, st);
+  if (bad) return kindLabel(k) + " · " + bad;
+  const on = onBoxBits(k, c, st) || [];
   const bits = [kindLabel(k)];
-  if (k === "spotify") { if (c) bits.push(T("downloads to the box")); }
+  if (k === "spotify") { if (c && !on.length) bits.push(T("downloads to the box")); }
   else if (k === "storytel") bits.push(c < 0 ? T("all books") : T("first {n} books", { n: c }));
   else if (k !== "local") {
     bits.push(c < 0 ? T("all episodes kept") : c ? T("newest {n} kept", { n: c })
                     : T("streamed"));
-  }
+  } else if (on.length) bits.pop();   // "18 files" says whose they are
+  bits.push(...on);
   if (k !== "spotify" && e.order && e.order !== "auto" && ORDER_LABEL[e.order]) {
     bits.push(T(ORDER_LABEL[e.order]));
   }
@@ -573,6 +687,32 @@ async function loadLibrary() {
     card.appendChild(p);
     wrap.appendChild(card);
   }
+  loadLibraryStatus();   // not awaited: the rows are there already
+}
+
+/* How much of each entry is on the box — asked each time the rows are
+   drawn (the tab is opened, something is saved), never on a timer. The
+   rows do not wait for it. A box that does not answer, or an older one
+   without the route, leaves every row with its chosen line. */
+async function loadLibraryStatus() {
+  let got = null;
+  try { got = await api("/library/status"); } catch (e) { /* the rows stay */ }
+  LIB_STATUS = (got && got.entries) || {};
+  document.querySelectorAll("#sections small[data-entry]").forEach((meta) => {
+    const e = libEntry(LIB, meta.dataset.entry);
+    if (e) paintMeta(meta, e);
+  });
+}
+function paintMeta(meta, e) {
+  const st = LIB_STATUS[e.id];
+  meta.textContent = entryMeta(e, st);
+  meta.classList.toggle("trouble", !!entryTrouble(e, st));
+  if (e.new) {   // the box's own "unheard episode" mark
+    const dot = document.createElement("span");
+    dot.className = "new";
+    dot.textContent = " · " + T("new episode");
+    meta.appendChild(dot);
+  }
 }
 
 /* Category logo: pick an image from the phone, downscale it client-side
@@ -630,13 +770,8 @@ function entryRow(e, s) {
   const name = document.createElement("strong");
   name.textContent = e.name;
   const meta = document.createElement("small");
-  meta.textContent = entryMeta(e);
-  if (e.new) {   // the box's own "unheard episode" mark
-    const dot = document.createElement("span");
-    dot.className = "new";
-    dot.textContent = " · " + T("new episode");
-    meta.appendChild(dot);
-  }
+  meta.dataset.entry = e.id;   // loadLibraryStatus finds the line by it
+  paintMeta(meta, e);
   info.append(name, meta);
   const go = document.createElement("span");
   go.className = "go";
@@ -906,6 +1041,9 @@ function openEntry(e, s) {
                                    : T("Episodes kept offline"), cache));
     }
   }
+
+  const onBox = onBoxLine(e, LIB_STATUS[e.id], locked);   // how much is really there
+  if (onBox) body.appendChild(onBox);
 
   const link = document.createElement("div");
   link.className = "link";

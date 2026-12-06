@@ -19,6 +19,9 @@ coherently instead of guessing at each other. HTTP API on 127.0.0.1:3679:
   GET  /status     unified now-playing (source, title, position, ...)
   GET  /library    the parent-curated library (sections -> named links)
   PUT  /library    replace the library (validated, atomic write)
+  GET  /library/status  how much of each entry is really on the box:
+                   {"entries": {<id>: {unit, have, want, state, ...}}} —
+                   counts and states only, from local files only
   POST /library/section-logo  {"id": <section>, "data": <base64|null>}
                    upload/remove a home-screen logo for a category
   GET  /expand?id=<entry>|target=<url>   entry -> playable episode list
@@ -596,7 +599,8 @@ from vibb import token as _token  # noqa: E402 — privileged-endpoint gate
 from vibb import library as _library  # noqa: E402 — BUSY_CHECK wiring
 from vibb import radio as _radio  # noqa: E402 — shared-radio yield markers
 from vibb.library import (  # noqa: E402
-    artwork_allowed, expand_target, find_entry, library_with_covers,
+    artwork_allowed, expand_target, find_entry, library_status,
+    library_with_covers,
     load_library, normalize_library, save_library, state_key, _cache_sweeper,
     _natural_order, _sync_wake)
 from vibb.netmgmt import (  # noqa: E402
@@ -4047,6 +4051,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, ORCH.get_volume())
         elif url.path == "/library":
             self._send(200, library_with_covers())
+        elif url.path == "/library/status":
+            # How much of each entry is on the box, for the phone app's
+            # rows. Token-free like every GET, so: counts and states, no
+            # paths, no uris. Local files only — it never asks a feed,
+            # Spotify or the engine, and cannot hold this thread.
+            self._send(200, library_status())
         elif url.path == "/output":
             out = current_output()
             out.update(_renderer.read())  # renderer/uid/name ride along

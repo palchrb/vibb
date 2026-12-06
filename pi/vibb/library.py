@@ -490,6 +490,24 @@ def _breathe(worked):
         _sync_wake.clear()
 
 
+# What the sweep is fetching THIS moment, for library_status(): the argv of
+# the running sync child, and the Spotify lists the running pass was asked
+# for. In-process facts — the sweeper is a thread of the daemon — so the
+# phone app's "downloading" is not a guess from file times.
+_NOW = {"sync": None, "warm": frozenset()}
+
+
+def _marks_now(fn):
+    def run(args, mod=None):
+        _NOW["sync"] = list(args)
+        try:
+            return fn(args, mod=mod)
+        finally:
+            _NOW["sync"] = None
+    return run
+
+
+@_marks_now
 def _sync_one(args, mod=None):
     """Run one content.py sync, kept off the audio's back: nice-19, and
     pinned to a single core (taskset) so the ffmpeg transcode can't take
@@ -641,6 +659,9 @@ def _warm_entries(items, aborted=None):
     t0 = time.monotonic()
     budget = WARM_MAX_S * len(pending)
     aborted_by_us = False
+    # for library_status(); it also wants the warming marker fresh, so a
+    # pass that dies in here does not read "downloading" for ever
+    _NOW["warm"] = frozenset(u for u, _n, _t in pending)
     while True:
         _radio.touch_busy()
         _radio.touch_warming()
@@ -656,6 +677,7 @@ def _warm_entries(items, aborted=None):
             aborted_by_us = True
         _sync_wake.wait(WARM_POLL_S)
         _sync_wake.clear()
+    _NOW["warm"] = frozenset()
     done = h.get("warm_done") or {}
     newrows = h.get("warm_new") or {}
     last = h.get("warm_last") or {}
@@ -1359,6 +1381,312 @@ def _expand_target_uncached(target, order, name):
     return {"kind": "list", "name": name, "target": target, "order": order,
             "image": image, "episodes": episodes}
 
+
+
+# --- what is on the box, per entry (GET /library/status) ------------------------
+# The phone app's rows say what was CHOSEN for an entry ("downloads to the
+# box", "newest 10 kept"). This says how much of it is really here.
+#
+# LOCAL by construction — it answers on an HTTP thread of a battery box:
+# state files and directory listings only. Never the network, never a feed,
+# never the Spotify engine (the sidecar's ledger is read from its file; it
+# is written after every track of a pass, so it is as fresh as asking), and
+# nothing here waits on anything. One answer is kept STATUS_TTL_S.
+#
+# Counts and states only — a plain GET is open to the whole LAN: no paths,
+# no uris, no titles.
+#
+# What each number MEANS, because none of them is "every byte is here":
+#   podcasts / NRK / Storytel   the wanted episode's file exists under its
+#       final name. Downloads go to <name>.part and are renamed when the
+#       transfer ends, so a file that is there was fetched to its end.
+#   own files                   audio files in the folder, as the player
+#       lists them.
+#   Spotify (soloistd only)     the rows of the remembered order that the
+#       sidecar's ledger has as `warmed`. The pass marks a row when its
+#       cache file reached most of the size its length implies ("fetched")
+#       OR when nothing new arrived within a few seconds of starting it
+#       ("cached"). The second cannot tell a whole file from one that was
+#       only begun earlier — it is how a track that is already here looks,
+#       and also how an episode Soloist fetches as it plays looks. For
+#       music that is the box's own "done" (Soloist takes a whole track in
+#       a couple of seconds, AM-81), so it is reported as done. For a show
+#       or an episode it is reported as `walked` and `unsure`: the pass has
+#       been through the rows, nothing more is claimed.
+#   Spotify under go-librespot  nothing: that engine keeps no ledger, and
+#       its "queued" stamp only ever meant "asked for" (AM-99).
+
+SOLOIST_STORE = os.path.join(
+    os.environ.get("VIBB_SOLOIST_DATA", "/var/lib/vibb-soloist"), "vibb")
+SOLOIST_CACHE_ID = os.path.join(
+    os.environ.get("VIBB_SOLOIST_CACHE_DIR", "/var/cache/vibb-soloist"),
+    "vibb-cache-id")
+# soloistd's own rules for when a ledger row still counts (_ledger_entry).
+# Repeated here because the sidecar is a program, not a module to import;
+# tests/library_status.py holds the two together.
+LEDGER_V = 2
+LEDGER_TTL_S = 30 * 24 * 3600
+STATUS_TTL_S = float(os.environ.get("VIBB_STATUS_TTL", "5"))
+_STATUS = {"key": None, "at": 0.0, "val": None}
+_STATUS_LOCK = threading.Lock()
+_PICKED = {}   # path -> ((mtime_ns, size), what `pick` kept of the file)
+_ABSENT = object()
+
+
+def _picked(path, pick):
+    """`pick(parsed json)` of a state file, parsed once per version of the
+    file — only what pick keeps stays in memory. _ABSENT for no file, None
+    for one that cannot be read or is not what pick expects."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        _PICKED.pop(path, None)
+        return _ABSENT
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _PICKED.get(path)
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        with open(path, encoding="utf-8") as f:
+            val = pick(json.load(f))
+    except Exception:   # torn, not json, not the shape pick reads
+        val = None
+    _PICKED[path] = (key, val)
+    return val
+
+
+def _names(d):
+    """The file names in a directory, or an empty set."""
+    try:
+        return set(os.listdir(d))
+    except OSError:
+        return set()
+
+
+def _spotify_uri_local(target):
+    """spotify.to_uri without its network leg: a spotify.link short link is
+    only known once something else has resolved it in this process."""
+    if spotify.URI_RE.match(target):
+        return target
+    if "spotify.link/" in target:
+        target = spotify._SHORTLINKS.get(target) or ""
+    m = spotify.LINK_RE.search(target)
+    return f"spotify:{m.group(1)}:{m.group(2)}" if m else None
+
+
+def _pick_order(d):
+    return {"tracks": [u for u in d["tracks"] if isinstance(u, str)],
+            "complete": bool(d.get("complete"))}
+
+
+def _pick_ledger(d):
+    out = {}
+    for uri, e in d.items():
+        if isinstance(e, dict):
+            out[uri] = {k: e.get(k) for k in (
+                "warmed", "unavailable", "result", "complete", "v",
+                "cache_id", "z_mb", "warmed_at")}
+    return out
+
+
+def _spotify_facts():
+    """What every Spotify entry is judged against, read once per answer."""
+    try:
+        with open(SOLOIST_CACHE_ID) as f:
+            cache_id = f.read().strip() or None
+    except OSError:
+        cache_id = None
+    try:
+        z_mb = max(100, int(_paths.read_settings().get("spotify_cache_gb", 20)) * 1024)
+    except (TypeError, ValueError, AttributeError):
+        z_mb = None
+    return {"ledger": _picked(os.path.join(SOLOIST_STORE, "ledger.json"), _pick_ledger),
+            "cache_id": cache_id, "z_mb": z_mb, "strikes": _strikes(),
+            "warming": _radio.warming(), "now": time.time()}
+
+
+def _spotify_status(e, n, facts):
+    if not _soloist():
+        return None     # go-librespot: no ledger — nothing is known
+    uri = _spotify_uri_local(e["target"])
+    if not uri:
+        return None
+    shows = uri.split(":")[1] in ("show", "episode")
+    out = {"unit": "episodes" if shows else "songs"}
+    rec = _picked(os.path.join(
+        SOLOIST_STORE, "order-" + hashlib.sha1(uri.encode()).hexdigest()[:12] + ".json"),
+        _pick_order)
+    if rec is _ABSENT or rec is None:
+        rec = {"tracks": [], "complete": False}
+    tracks = rec["tracks"]
+    ledger = facts["ledger"]
+    if ledger is _ABSENT:
+        ledger = {}     # no pass has ever run: nothing is here, and that IS known
+    row = (ledger.get(uri) if isinstance(ledger, dict) else None) or {}
+    # 'complete' is the pass's word that the order reaches the list's end;
+    # a row from before LEDGER_V judged that from one window (AM-85)
+    complete = bool(rec["complete"] and tracks and row.get("v") == LEDGER_V)
+    if n == 0:
+        if not complete:
+            return None
+        out["count"] = len(tracks)
+        return out
+    now = facts["now"]
+    park = facts["strikes"].get(uri)
+    if (isinstance(park, dict) and (park.get("n") or 0) >= WARM_STRIKES
+            and 0 <= now - (park.get("at") or 0) < WARM_PARK_S):
+        out["state"] = "parked"
+        out["parked"] = {"rounds": int(park["n"]),
+                         "retry_s": int((park.get("at") or 0) + WARM_PARK_S - now)}
+        if park.get("what") in WARM_STRIKE_RESULTS:
+            out["parked"]["what"] = park["what"]
+    if ledger is None:
+        # a ledger that cannot be read: how much is here is not known
+        return out if "state" in out else None
+    warmed = row.get("warmed") if isinstance(row.get("warmed"), list) else []
+    if warmed:
+        if not facts["cache_id"] or facts["z_mb"] is None:
+            # the rows cannot be held against the cache they were made in
+            return out if "state" in out else None
+        at = row.get("warmed_at") or 0
+        if (row.get("cache_id") != facts["cache_id"]
+                or (row.get("z_mb") or 0) > facts["z_mb"]
+                or (at and now - at > LEDGER_TTL_S)):
+            warmed = []     # another cache, a smaller one, or a month old:
+            #                 the sidecar forgets these rows at its next pass
+    got = set(warmed)
+    skip = set(row.get("unavailable") or [])
+    out["have"] = sum(1 for u in tracks if u in got) if tracks else len(got)
+    if complete:
+        out["want"] = len(tracks)
+    whole = bool(complete and warmed and row.get("result") == "done"
+                 and set(tracks) <= got | skip)
+    if "state" not in out:
+        out["state"] = (("walked" if shows else "done") if whole
+                        else "partial" if out["have"] else "none")
+        if not whole and uri in _NOW["warm"] and facts["warming"]:
+            out["active"] = True
+    if shows:
+        out["unsure"] = True
+    return out
+
+
+def _wanted(ids, n, newest_first):
+    """The ids the entry's choice asks for: all, or the newest n."""
+    if n < 0:
+        return ids
+    return ids[:n] if newest_first else ids[len(ids) - min(n, len(ids)):]
+
+
+def _files_status(unit, ids, n, newest_first, names, exts, argv):
+    """Episodes or books: `ids` is the listing the box last saw (None: it
+    has none), `names` the files in the entry's directory."""
+    out = {"unit": unit}
+    if ids is None:
+        # no listing on the box: only what lies in the directory is known
+        out["have"] = sum(1 for f in names if f.endswith(exts))
+        out["state"] = "partial" if out["have"] else "none"
+    else:
+        want = _wanted(ids, n, newest_first)
+        out["want"] = len(want)
+        out["have"] = sum(1 for i in want
+                          if any(f"{i}{x}" in names for x in exts))
+        out["state"] = ("done" if want and out["have"] == len(want)
+                        else "partial" if out["have"] else "none")
+    if out["state"] != "done" and _NOW["sync"] == argv:
+        out["active"] = True
+    return out
+
+
+def _entry_status(e, facts):
+    target, n = e["target"], e.get("cache") or 0
+    if is_spotify(target):
+        if "spotify" not in facts:
+            facts["spotify"] = _spotify_facts() if _soloist() else {}
+        return _spotify_status(e, n, facts["spotify"])
+    if target.startswith("/"):
+        if os.path.isdir(target):
+            have = sum(1 for f in _names(target)
+                       if f.lower().endswith(content.AUDIO_EXTS))
+            return {"unit": "files", "have": have,
+                    "state": "done" if have else "none"}
+        if os.path.isfile(target):
+            return {"unit": "files", "have": 1, "state": "done"}
+        return {"unit": "files", "state": "missing"}
+    if n == 0:
+        return None     # streamed: nothing of it is kept here
+    if storytel.is_storytel(target):
+        # the shelf is in reading order and a count is the FIRST n books
+        d = storytel.cache_dir(target)
+        ids = _picked(os.path.join(d, "shelf.json"), lambda s: [
+            str(b["consumable_id"]) for b in s.get("books") or []
+            if b.get("consumable_id")])
+        return _files_status("books", None if ids in (_ABSENT, None) else ids,
+                             n, True, _names(d), (".mp3",),
+                             ["sync", target, str(n)])
+    argv = _sync_args_for(target, n)
+    if not argv:
+        return None
+    if argv[0] == "sync":                       # NRK: its catalog, oldest first
+        slug, kind = argv[1], argv[3]
+        prefix = "catalog" if kind == "podcast" else f"catalog-{kind}"
+        ids = _picked(os.path.join(CACHE_DIR, f"{prefix}-{slug}.json"), lambda c: [
+            str(ep["id"]) for ep in c["episodes"]])
+        d, newest_first = os.path.join(CACHE_DIR, slug), False
+        exts = (".mp3",) if kind == "podcast" else (".m4a",)
+    else:                                       # a feed: feed.json, newest first
+        d = os.path.join(CACHE_DIR, content.feed_key(target))
+        ids = _picked(os.path.join(d, "feed.json"), lambda c: [
+            content._feed_episode_id(it[0]) for it in c["items"]])
+        newest_first, exts = True, (".mp3",)
+    return _files_status("episodes", None if ids in (_ABSENT, None) else ids,
+                         n, newest_first, _names(d), exts, argv)
+
+
+def library_status():
+    """{"entries": {<entry id>: {...}}} — how much of each library entry is
+    on the box. An entry the box knows nothing more about than the library
+    already says is left out. Per entry (every key but `unit` only when
+    known):
+      unit    "songs" | "episodes" | "books" | "files"
+      have    how many of the wanted ones are on the box
+      want    how many the entry's choice asks for (absent: the box has
+              no listing, or has not seen the list's end)
+      count   Spotify with the download off: the list's length as last seen
+      state   "done"     everything asked for is here
+              "walked"   a Spotify show: the pass has been through every
+                         episode (see the note above — not "whole")
+              "partial"  some of it      "none"  nothing yet
+              "parked"   a Spotify list the sweep has stopped asking for
+                         (AM-172); `parked` = {rounds, retry_s, what}
+              "missing"  an own folder that is not there
+      active  true while the sweep is fetching this very entry
+      unsure  true for Spotify shows: `have` counts rows the pass has been
+              through, not files known to be whole"""
+    try:
+        st = os.stat(LIB_FILE)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    with _STATUS_LOCK:
+        if (_STATUS["val"] is not None and _STATUS["key"] == key
+                and 0 <= time.monotonic() - _STATUS["at"] < STATUS_TTL_S):
+            return _STATUS["val"]
+        entries, facts = {}, {}
+        for s in load_library()["sections"]:
+            for e in s["entries"]:
+                try:
+                    one = _entry_status(e, facts)
+                except Exception as exc:   # one odd entry never takes the rest
+                    log(f"library status: {e.get('name')}: {exc!r}")
+                    one = None
+                if one:
+                    entries[e["id"]] = one
+        val = {"entries": entries}
+        _STATUS.update(key=key, at=time.monotonic(), val=val)
+        return val
 
 
 # --- static files + artwork proxy (the PWA) --------------------------------------
