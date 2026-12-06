@@ -82,53 +82,77 @@
     <p class="dim small" data-i18n>Remembered on this phone only. The box
       screen has its own language under Settings on the box.</p>
   </div>
+  <!-- AM-175: one kind of row. The label takes what is left, the select
+       is one fixed width — eleven selects used to have eleven widths
+       (70-306 px) and the widest pushed its card off the screen. Grouped
+       by what they are about, not one card of eleven. -->
   <div class="card">
-    <h2 data-i18n>Settings</h2>
-    <label><span data-i18n>Screen off after</span>
+    <h2 data-i18n>Screen</h2>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Screen off after</span></span>
       <select id="set-screen">
         <option value="15">15 s</option><option value="30">30 s</option>
         <option value="60">60 s</option><option value="0" data-i18n>never</option>
       </select>
     </label>
-    <label><span data-i18n>Screen brightness</span>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Screen brightness</span></span>
       <select id="set-brightness">
         <option value="25">25%</option><option value="50">50%</option>
         <option value="75">75%</option><option value="100">100%</option>
       </select>
     </label>
-    <label><span data-i18n>Volume cap (child safety, every output)</span>
-      <select id="set-cap">
-        <option>60</option><option>70</option><option>80</option>
-        <option>90</option><option>100</option>
-      </select>
-    </label>
-    <label><span data-i18n>Auto-off when idle</span>
-      <select id="set-idle">
-        <option value="5">5 min</option><option value="15">15 min</option>
-        <option value="30">30 min</option><option value="60">60 min</option>
-        <option value="0" data-i18n>never</option>
-      </select>
-    </label>
-    <label><span data-i18n>Continue after power-on</span>
-      <select id="set-resume">
-        <option value="-1" data-i18n>always</option>
-        <option value="24" data-i18n>if switched off &lt; 24 hours ago</option>
-        <option value="12" data-i18n>if switched off &lt; 12 hours ago</option>
-        <option value="8" data-i18n>if switched off &lt; 8 hours ago</option>
-        <option value="4" data-i18n>if switched off &lt; 4 hours ago</option>
-        <option value="2" data-i18n>if switched off &lt; 2 hours ago</option>
-        <option value="1" data-i18n>if switched off &lt; 1 hour ago</option>
-        <option value="0" data-i18n>never — always start in the menu</option>
-      </select>
-    </label>
-    <label><span data-i18n>Browsing style (on the box screen)</span>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Browsing style (on the box screen)</span></span>
       <select id="set-kidnav">
         <option value="0" data-i18n>text menus</option>
         <option value="1" data-i18n>one big carousel (all)</option>
         <option value="2" data-i18n>category carousel</option>
       </select>
     </label>
-    <label><span data-i18n>Wi-Fi off when no known network</span>
+  </div>
+  <div class="card">
+    <h2 data-i18n>Sound</h2>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Volume cap</span>
+        <small data-i18n>Child safety, every output</small>
+      </span>
+      <select id="set-cap">
+        <option>60</option><option>70</option><option>80</option>
+        <option>90</option><option>100</option>
+      </select>
+    </label>
+  </div>
+  <div class="card">
+    <h2 data-i18n>Power</h2>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Auto-off when idle</span></span>
+      <select id="set-idle">
+        <option value="5">5 min</option><option value="15">15 min</option>
+        <option value="30">30 min</option><option value="60">60 min</option>
+        <option value="0" data-i18n>never</option>
+      </select>
+    </label>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Continue after power-on</span>
+        <small data-i18n>If it was off for less than this — otherwise the menu</small>
+      </span>
+      <select id="set-resume">
+        <option value="-1" data-i18n>always</option>
+        <option value="24" data-i18n>under 24 hours</option>
+        <option value="12" data-i18n>under 12 hours</option>
+        <option value="8" data-i18n>under 8 hours</option>
+        <option value="4" data-i18n>under 4 hours</option>
+        <option value="2" data-i18n>under 2 hours</option>
+        <option value="1" data-i18n>under 1 hour</option>
+        <option value="0" data-i18n>never</option>
+      </select>
+    </label>
+  </div>
+  <div class="card">
+    <h2 data-i18n>Wi-Fi saving</h2>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Wi-Fi off when no known network</span></span>
       <select id="set-wifioff">
         <option value="5" data-i18n>after 5 min</option>
         <option value="15" data-i18n>after 15 min</option>
@@ -137,30 +161,42 @@
         <option value="0" data-i18n>never</option>
       </select>
     </label>
-    <label><span data-i18n>Keep Wi-Fi awake while Bluetooth plays</span>
-      <select id="set-psbt">
-        <option value="0" data-i18n>off (longer battery)</option>
-        <option value="1" data-i18n>on (steadier Bluetooth)</option>
-      </select>
-    </label>
-    <p class="dim small" data-i18n>On: Wi-Fi skips its power-save naps during
-    Bluetooth playback — fewer radio handovers that can glitch the
-    Bluetooth chip, at the cost of roughly 15–20% shorter listening
-    time on battery. Irrelevant when Wi-Fi is off entirely.</p>
-    <label><span data-i18n>Look for known Wi-Fi while off</span>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Look for known Wi-Fi while off</span></span>
       <select id="set-wifiprobe">
         <option value="1" data-i18n>every 10 min</option>
         <option value="0" data-i18n>only when I reconnect</option>
       </select>
     </label>
-    <label><span data-i18n>Spotify cache size</span>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Keep Wi-Fi awake</span>
+        <small data-i18n>While Bluetooth plays</small>
+      </span>
+      <select id="set-psbt">
+        <option value="0" data-i18n>off</option>
+        <option value="1" data-i18n>on</option>
+      </select>
+    </label>
+    <details class="more">
+      <summary data-i18n>What does this mean?</summary>
+      <p class="dim small" data-i18n>On: Wi-Fi skips its power-save naps during
+    Bluetooth playback — fewer radio handovers that can glitch the
+    Bluetooth chip, at the cost of roughly 15–20% shorter listening
+    time on battery. Irrelevant when Wi-Fi is off entirely.</p>
+    </details>
+  </div>
+  <div class="card">
+    <h2>Spotify</h2>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Spotify cache size</span></span>
       <select id="set-spotcache">
         <option value="5">5 GB</option><option value="10">10 GB</option>
         <option value="20">20 GB</option><option value="50">50 GB</option>
         <option value="100">100 GB</option>
       </select>
     </label>
-    <label><span data-i18n>Spotify sound quality</span>
+    <label class="set-row">
+      <span class="set-label"><span data-i18n>Spotify sound quality</span></span>
       <select id="set-bitrate" disabled>
         <option value="96" data-i18n>96 kbps (saver data)</option>
         <option value="160" data-i18n>160 kbps (normal)</option>
@@ -174,23 +210,21 @@
     <p id="bitrate-note-soloist" class="dim small" hidden data-i18n>The sound
     quality on this box follows the download quality you have chosen in
     the Spotify app (Settings → Audio quality → Download).</p>
-  </div>
-  <div class="card">
-    <h2>Spotify</h2>
     <p id="spotify-current" class="dim">–</p>
     <p id="spotify-state" class="dim small" hidden></p>
-    <div class="controls">
-      <button id="btn-spotify-logout" data-i18n>Switch account</button>
-    </div>
-    <form id="soloist-key-form" hidden>
-      <input id="soloist-key" type="password" placeholder="Soloist API key" data-i18n-placeholder
-             autocomplete="off" spellcheck="false">
-      <button type="submit" data-i18n>Save key</button>
-      <button type="button" id="btn-soloist-key-forget" class="danger" data-i18n>Forget key</button>
-    </form>
     <div class="controls" id="soloist-pair" hidden>
       <button id="btn-soloist-pair" data-i18n>Pair with the Spotify app</button>
     </div>
+    <div class="controls">
+      <button id="btn-spotify-logout" data-i18n>Switch account</button>
+    </div>
+    <details class="more">
+      <summary data-i18n>About switching account</summary>
+      <p class="dim small" data-i18n>The box locks to one account so no passing phone can
+    take it over. Switch account opens it briefly: pick the box under Devices
+    in the Spotify app (same Wi-Fi) with the account you want — it logs in,
+    stays remembered, and re-locks on its own.</p>
+    </details>
     <p id="soloist-version" class="dim small" hidden></p>
     <p id="soloist-available" class="small" hidden></p>
     <p id="soloist-rejected" class="small" hidden></p>
@@ -198,13 +232,21 @@
       <button id="btn-soloist-update" data-i18n>Update Spotify now</button>
     </div>
     <p id="soloist-asked" class="dim small" hidden></p>
-    <p id="soloist-key-help" class="dim small" hidden data-i18n>Generated on Spotify's
+    <!-- the key is typed once in the box's life: on a Soloist box it is
+         always reachable here, and opened by itself when the engine
+         asks for one -->
+    <details class="more" id="soloist-advanced" hidden>
+      <summary data-i18n>Advanced: the Soloist key</summary>
+    <form id="soloist-key-form">
+      <input id="soloist-key" type="password" placeholder="Soloist API key" data-i18n-placeholder
+             autocomplete="off" spellcheck="false">
+      <button type="submit" data-i18n>Save key</button>
+      <button type="button" id="btn-soloist-key-forget" class="danger" data-i18n>Forget key</button>
+    </form>
+    <p id="soloist-key-help" class="dim small" data-i18n>Generated on Spotify's
     developer dashboard by the account this box should play for (Premium).
     Saved on the box only; the engine restarts with it.</p>
-    <p class="dim small" data-i18n>The box locks to one account so no passing phone can
-    take it over. Switch account opens it briefly: pick the box under Devices
-    in the Spotify app (same Wi-Fi) with the account you want — it logs in,
-    stays remembered, and re-locks on its own.</p>
+    </details>
   </div>
   <div class="card">
     <h2>Storytel</h2>
@@ -220,10 +262,13 @@
       <label class="small"><input type="checkbox" id="storytel-sync"> <span data-i18n>Back up listening positions to Storytel</span></label>
       <button id="btn-storytel-logout" class="danger" hidden data-i18n>Forget account</button>
     </div>
-    <p class="dim small" data-i18n>Stored only on the box, to download the audiobooks
-    you pick. Positions can sync back as a backup; the box never reads them
-    back, so a book heard on your phone won't move the box. Google/Apple
-    sign-in accounts don't work here — use e-mail and password.</p>
+    <details class="more">
+      <summary data-i18n>What does this mean?</summary>
+      <p class="dim small" data-i18n>Stored only on the box, to download the audiobooks
+      you pick. Positions can sync back as a backup; the box never reads them
+      back, so a book heard on your phone won't move the box. Google/Apple
+      sign-in accounts don't work here — use e-mail and password.</p>
+    </details>
   </div>
   <div class="card">
     <h2 data-i18n>Bluetooth speaker</h2>
@@ -235,11 +280,14 @@
       <button id="btn-visible" data-i18n>Pair from car</button>
     </div>
     <div id="bt-found"></div>
-    <p class="dim small" data-i18n>Put the speaker in pairing mode first. “Scan” lists
-    nearby devices so you can pick one; “Pair nearest” automatically connects
-    to the single audio device in pairing mode (~30–60 s). “Pair from car”
-    makes the box visible for ~2 minutes — start the pairing from the car’s
-    Bluetooth menu, then pick the car as speaker when it appears above.</p>
+    <details class="more">
+      <summary data-i18n>What does this mean?</summary>
+      <p class="dim small" data-i18n>Put the speaker in pairing mode first. “Scan” lists
+      nearby devices so you can pick one; “Pair nearest” automatically connects
+      to the single audio device in pairing mode (~30–60 s). “Pair from car”
+      makes the box visible for ~2 minutes — start the pairing from the car’s
+      Bluetooth menu, then pick the car as speaker when it appears above.</p>
+    </details>
   </div>
   <div class="card">
     <h2>Wi-Fi</h2>
@@ -257,13 +305,16 @@
              placeholder="Password (blank = open network)" data-i18n-placeholder>
       <button type="submit" data-i18n>Save network</button>
     </form>
-    <p class="dim small" data-i18n>“Save network” stores it without needing it in
-    range — pre-add the cabin or grandparent Wi-Fi before travelling, and
-    the box joins it by itself on arrival.
-    Joining another network moves the box: reconnect your
-    phone to that network and reopen this page (vibb.local or the new IP).
-    “Reconnect” turns the radio back on and restarts the auto-off timer —
-    same as toggling Wi-Fi on from the box’s screen.</p>
+    <details class="more">
+      <summary data-i18n>What does this mean?</summary>
+      <p class="dim small" data-i18n>“Save network” stores it without needing it in
+      range — pre-add the cabin or grandparent Wi-Fi before travelling, and
+      the box joins it by itself on arrival.
+      Joining another network moves the box: reconnect your
+      phone to that network and reopen this page (vibb.local or the new IP).
+      “Reconnect” turns the radio back on and restarts the auto-off timer —
+      same as toggling Wi-Fi on from the box’s screen.</p>
+    </details>
   </div>
   <div class="card">
     <h2 data-i18n>This phone</h2>

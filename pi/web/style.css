@@ -307,6 +307,31 @@ select:disabled { color: var(--dim); opacity: 0.6; }
   align-items: center;
   padding: 0.4rem 0;
 }
+/* AM-175: one kind of settings row. The label takes what is left and
+   may wrap; the select is ONE width for every row and cuts a long choice
+   with an ellipsis (the phone's own picker shows it whole). `hidden` is
+   enforced here too: .controls and form are display:flex, which beat the
+   attribute — the Soloist key form and the pair button sat on the page,
+   one on top of the other, when they were meant to be gone. */
+#tab-settings [hidden] { display: none !important; }
+#tab-settings .set-row {
+  display: grid;
+  /* half the row on a narrow phone, never wider than the longest short choice */
+  grid-template-columns: minmax(0, 1fr) clamp(7.5rem, 50%, 10.5rem);
+  align-items: center; gap: 0.75rem;
+  min-height: 3.4rem; padding: 0.35rem 0; border-top: 1px solid #26262f;
+}
+#tab-settings .card h2 + .set-row { border-top: none; }
+.set-label { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.set-label small { color: var(--dim); font-size: 0.78rem; }
+.set-row select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+#tab-settings .card h2 {   /* a quiet label: the rows are the content */
+  font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em;
+  margin-bottom: 0.4rem;
+}
+#tab-settings .card form { margin-bottom: 0.8rem; }
+#tab-settings .card details.more { border-top: 1px solid #26262f; }
+#tab-settings .card details.more form { margin-top: 0.3rem; }
 dl {
   display: grid;
   grid-template-columns: auto 1fr;

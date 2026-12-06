@@ -273,7 +273,7 @@ for k in same:
 for en, no in (("Screen off after", "Skjerm av etter"), ("Library", "Bibliotek"),
                ("Settings", "Innstillinger"), ("Shuffle on", "Blanding på")):
     assert NO[en] == no, (en, NO[en])
-assert NO["Volume cap (child safety, every output)"].startswith("Maks volum")
+assert NO["Volume cap"].startswith("Maks volum")
 assert NO["Auto-off when idle"].startswith("Slå av selv")
 assert NO["Browsing style (on the box screen)"].startswith("Visning")
 print(f"5. {len(same)} texts shared with the box's menus read the same OK")

@@ -23,6 +23,10 @@ app (the real app.js under node)
 markup and style
  7. every id the old cards had is still there exactly once; the sheets
     are not <dialog>; the toast is above them; rows fetch covers lazily.
+ 8. AM-176: a category's sheet renames it — any category, also one that
+    follows a profile or holds the Storytel books; its id (and picture)
+    stay, a name already taken is refused, and the Storytel picker
+    proposes the category the books are in.
 """
 import json
 import os
@@ -234,5 +238,28 @@ assert "Date.now()" not in js[js.index("async function loadLibrary"):
                               js.index("function pickSectionLogo")], \
     "a logo address with the time in it is fetched again at every look"
 print("7. ids kept, sheets are not <dialog>, toast on top, covers lazy OK")
+
+# 8. a category can be renamed — every category
+doc = library.load_library()
+sec = doc["sections"][0]
+kept_id = sec["id"]
+sec["name"] = "Sanger vi liker"
+clean = library.normalize_library(doc)
+assert clean["sections"][0]["id"] == kept_id == "musikk", clean["sections"][0]
+assert clean["sections"][0]["image"] == logo, "the picture is the id's, not the name's"
+fn = js[js.index("function openSection(s)"):]
+fn = fn[:fn.index("\n}\n")]
+assert 'field(T("Category name"), name)' in fn
+assert "x.id === s.id" in fn and "t.name = v" in fn, "renamed by id, through saveLibrary"
+assert "x.id !== s.id" in fn and "toLowerCase() === v.toLowerCase()" in fn, \
+    "two categories with one name are refused: adding finds a category by name"
+i = fn.index('field(T("Category name"), name)')
+assert "spotify_user" not in fn[fn.index("const name"):i], \
+    "a followed category is renamed like any other"
+pane = js[js.index("function showPane(name)"):]
+pane = pane[:pane.index("\n}\n")]
+assert "isStorytel(y.target)" in pane and '$("#storytel-section").value = home.name' in pane, \
+    "the Storytel picker proposes the category the books are in, whatever it is called"
+print("8. any category renames (id and picture stay); Storytel follows it OK")
 
 print("\nall pwa_library_rows checks passed")

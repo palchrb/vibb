@@ -939,8 +939,38 @@ function openEntry(e, s) {
 function openSection(s) {
   const body = $("#entry-sheet-body");
   body.textContent = "";
-  body.appendChild(sheetHead(s.name, s.spotify_user
-    ? T("follows @{user}", { user: s.spotify_user }) : "", null).head);
+  const { head, h } = sheetHead(s.name, s.spotify_user
+    ? T("follows @{user}", { user: s.spotify_user }) : "", null);
+  body.appendChild(head);
+  // Any category can be renamed — one that follows a profile and the one
+  // the Storytel books live in too. Its id (and with it the picture's
+  // file and the box's memory of it) stays; only the word changes. Two
+  // categories with one name are refused: adding looks a category up by
+  // its name.
+  const name = document.createElement("input");
+  name.value = s.name;
+  name.addEventListener("change", async () => {
+    const v = name.value.trim();
+    if (!v) { name.value = s.name; toast(T("It needs a name")); return; }
+    if (v === s.name) return;
+    if (LIB.sections.some((x) => x.id !== s.id
+                                 && x.name.toLowerCase() === v.toLowerCase())) {
+      name.value = s.name;
+      toast(T("There is already a category called “{name}”", { name: v }));
+      return;
+    }
+    try {
+      await saveLibrary((lib) => {
+        const t = lib.sections.find((x) => x.id === s.id);
+        if (t) t.name = v;
+      });
+      s.name = v;
+      h.textContent = v;
+      toast(T("Renamed to “{name}”", { name: v }));
+      loadLibrary();
+    } catch (err) { name.value = s.name; toast(err.message); }
+  });
+  body.appendChild(field(T("Category name"), name));
   const logo = document.createElement("button");
   logo.type = "button";
   logo.className = "wide";
@@ -997,7 +1027,16 @@ function showPane(name) {
   const label = PANE_TITLE[name];
   $("#add-title").textContent = T(label);
   if (name === "own") loadMedia();
-  if (name === "storytel") loadStorytelStatus();
+  if (name === "storytel") {
+    loadStorytelStatus();
+    // the books go where the books already are — whatever that category
+    // is called now (a renamed "Audiobooks" must not grow a twin)
+    const home = LIB.sections.find((x) => !x.spotify_user
+      && x.entries.some((y) => isStorytel(y.target)));
+    if (home && !$("#storytel-section").value.trim()) {
+      $("#storytel-section").value = home.name;
+    }
+  }
 }
 $("#btn-add-open").addEventListener("click", () => {
   showPane("menu");
@@ -1154,9 +1193,16 @@ function renderSpotifyState(state) {
   // The key form shows for the soloist engine only: it is the one that
   // reports the key states. Remembered, so a green 'ok' keeps it reachable.
   if (state && state !== "ok" && state !== "offline") p.dataset.soloist = "1";
-  const show = p.dataset.soloist === "1";
-  if ($("#soloist-key-form")) $("#soloist-key-form").hidden = !show;
-  if ($("#soloist-key-help")) $("#soloist-key-help").hidden = !show;
+  // AM-175: the form lives behind "Advanced" — there on every Soloist
+  // box (the engine's name from /status says so too, not only a key
+  // state seen since the page loaded), and opened by itself when the
+  // engine is asking for a key.
+  const show = p.dataset.soloist === "1" || soloistBox;
+  const adv = $("#soloist-advanced");
+  if (adv) {
+    adv.hidden = !show;
+    if (state === "needs-key" || state === "bad-key") adv.open = true;
+  }
   if ($("#soloist-pair")) $("#soloist-pair").hidden = state !== "needs-pair";
   // AM-163: on a Soloist box the button is always there — it installs
   // the newer version the rows above it show (or fetches the newest)
