@@ -20,13 +20,28 @@ server owns the library. Three parts:
   /wifi/add path: no scan, no switch) and confirmed (`POST wifi/<id>`),
   after which the server deletes the password. The password goes no
   further than that call: never logged, never sent back.
+- remote control (phase 4a, docs/PLAN-server-phase4.md): with `ops` the
+  wait says `c=1`; its answer may carry `cmds` (handed to vibb.remote's
+  executor at once) and `watch` (the lease: someone has the player card
+  open in the server app, so vibb.remote pushes the status on its own
+  side connection).
 
 The link's cost rules (PLAN-server.md) are this module's contract: it
 runs only while the box is on a network and not in hotspot, never wakes
 Wi-Fi or holds it, never touches the power-save governor, never counts
 as activity for auto-off (nothing here touches paths.ACTIVITY_FILE or
-the sweep's flags), and waits on library.BUSY_CHECK before anything
-heavier than a small JSON body.
+the sweep's flags; only a remote player op the parent tapped does, in
+vibb.remote), and sends nothing heavier than a small JSON body while
+library.BUSY_CHECK says audio needs the radio. Phase 4a: that check no
+longer HOLDS the loop (the wait must stay on the wire through a whole
+Bluetooth session, or a command finds the box "offline" exactly while a
+child listens): cover PUTs that meet it are owed and sent with a later
+report, section pictures are fetched later and the library applied
+without them meanwhile. Only the first-link import still waits.
+
+The 24 h field log (PLAN-server-phase4, "Before 4a"): one line an hour
+with the waits' count and durations, failures and new connections;
+each failure's line says which request failed and how long it had run.
 
 Never logged: the box key, the pairing secret, the Authorization header.
 """
@@ -46,6 +61,7 @@ import urllib.parse
 
 from vibb import library as _library
 from vibb import listings as _listings
+from vibb import remote as _remote
 from vibb import spotify_web
 from vibb import token as _token
 from vibb.paths import ART_DIR, STATE_DIR
@@ -66,6 +82,7 @@ STATE_DEBOUNCE_S = float(os.environ.get("VIBB_LINK_DEBOUNCE_S", "30"))
 STATE_FLOOR_S = float(os.environ.get("VIBB_LINK_FLOOR_S", "300"))
 NET_POLL_S = float(os.environ.get("VIBB_LINK_NET_POLL_S", "15"))
 BUSY_POLL_S = float(os.environ.get("VIBB_LINK_BUSY_POLL_S", "30"))
+HOUR_S = 3600.0                     # the link's hourly field-log line
 COVER_MAX = 512 * 1024              # the server's cap on a cover PUT
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 WIFI_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -236,8 +253,10 @@ class Conn:
         self.timeout = timeout
         self.auth = auth        # "Bearer <box_id>.<key>" — never logged
         self.c = None
+        self.opened = 0         # new connections (the hourly field log)
 
     def _open(self):
+        self.opened += 1
         if self.https:
             return http.client.HTTPSConnection(
                 self.host, self.port, timeout=self.timeout,
@@ -380,7 +399,8 @@ class Link:
     link asks for no networks."""
 
     def __init__(self, apply, net_ok, report, busy=None, server_url=None,
-                 save_wifi=None):
+                 save_wifi=None, ops=None, live_status=None,
+                 a2dp_active=None):
         self.apply = apply
         self.net_ok = net_ok
         self.report = report
@@ -405,6 +425,14 @@ class Link:
         self.pairing = None
         self.listings = None        # AM-183: vibb.listings.BoxListings
         self._listing_map = None    # the last wait's (listings, l)
+        # phase 4a: remote control (None = the wait never says c=1)
+        self.remote = (_remote.Remote(ops, live_status, a2dp_active,
+                                      conn=Conn)
+                       if ops else None)
+        self._covers_owed = False   # cover PUTs that met BUSY: next report
+        self._art_owed = False      # section pictures that met BUSY
+        self._hour = {"at": time.monotonic(), "waits": [], "fail": 0,
+                      "opened": 0}
 
     # -- helpers ---------------------------------------------------------------
 
@@ -419,6 +447,7 @@ class Link:
     def _close(self):
         if self.conn is not None:
             self.conn.close()
+            self._hour["opened"] += self.conn.opened
         self.conn, self._conn_key, self._fresh = None, None, True
 
     def _conn_for(self, cfg):
@@ -428,10 +457,17 @@ class Link:
             self.conn = Conn(cfg["url"], WAIT_S + SLACK_S,
                              auth=f"Bearer {cfg['box_id']}.{cfg['key']}")
             self._conn_key = key
+            if self.remote is not None:
+                self.remote.bind(cfg["url"],
+                                 f"Bearer {cfg['box_id']}.{cfg['key']}")
         return self.conn
+
+    _req_at = None
+    _req_what = None
 
     def _req(self, method, path, body=None, headers=None, ok=(200,),
              ctype="application/json"):
+        self._req_at, self._req_what = time.monotonic(), path.split("?")[0]
         st, hdrs, data = self.conn.request(method, path, body, headers,
                                            ctype=ctype)
         if st == 401:
@@ -441,9 +477,10 @@ class Link:
         return st, hdrs, data
 
     def _quiet(self):
-        """Hold while audio needs the radio (library.BUSY_CHECK): covers
-        and the import are the link's only heavy bodies. Returns False
-        when the box got unlinked meanwhile."""
+        """Hold while audio needs the radio (library.BUSY_CHECK). Only the
+        first-link import uses it now (it runs once); covers are owed
+        instead (phase 4a). Returns False when the box got unlinked
+        meanwhile."""
         while self._busy_now():
             self._sleep(BUSY_POLL_S)
             if not linked():
@@ -498,6 +535,8 @@ class Link:
             v = self.wait()
             if v != self.version:
                 self.sync_library()
+            elif self._art_owed and not self._busy_now():
+                self.sync_library(force=True)   # the pictures left out
             self.sync_listings()
             self.sync_wifi()
             if self._state_due():
@@ -509,15 +548,38 @@ class Link:
             return "revoked"
         except (OSError, http.client.HTTPException, LinkError,
                 ValueError) as e:
+            ran = time.monotonic() - self._req_at if self._req_at else 0.0
             self._close()
             self.failures += 1
+            self._hour["fail"] += 1
             delay = backoff_delay(self.failures)
             self.state = "retrying"
             log(f"{e.__class__.__name__}"
                 + (f" ({e})" if isinstance(e, LinkError) else "")
+                + f" in {self._req_what or 'a request'} after {ran:.1f} s"
                 + f" — retry in {delay:.0f} s (failure {self.failures})")
+            self._hour_line()
             self._sleep(delay)
             return "retry"
+
+    def _hour_line(self, now=None):
+        """The 24 h field log: one line an hour - the waits (count,
+        median and shortest seconds), failures, new connections."""
+        now = time.monotonic() if now is None else now
+        h = self._hour
+        if now - h["at"] < HOUR_S:
+            return None
+        live = self.conn.opened if self.conn is not None else 0
+        d = sorted(h["waits"])
+        line = (f"last hour {len(d)} waits"
+                + (f" (median {d[len(d) // 2]:.1f} s, shortest {d[0]:.1f} s)"
+                   if d else "")
+                + f", {h['fail']} failures, "
+                + f"{h['opened'] + live} new connections")
+        # the open connection's count so far belongs to this hour
+        self._hour = {"at": now, "waits": [], "fail": 0, "opened": -live}
+        log(line)
+        return line
 
     def _ok(self):
         if self.failures:
@@ -534,12 +596,22 @@ class Link:
         # the same, so the wait is held and the next turn tries again
         w = ("&w=" + urllib.parse.quote(self._wifi[1], safe="")
              if self.save_wifi else "")
+        c = "&c=1" if self.remote is not None else ""   # phase 4a
+        t0 = time.monotonic()
         _st, _h, data = self._req(
-            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}{w}")
+            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}{w}{c}")
+        if len(self._hour["waits"]) < 2000:
+            self._hour["waits"].append(time.monotonic() - t0)
+        self._hour_line()
         d = _json(data)
         ver = d.get("version")
         if not isinstance(ver, str):
             raise LinkError(200, "wait: no version")
+        if self.remote is not None:
+            # first: the commands run while this thread goes on with the
+            # library, listings and Wi-Fi this answer may also bring
+            self.remote.submit(d.get("cmds"))
+            self.remote.lease(d.get("watch"))
         # AM-183: a server without listings leaves the box listing itself
         self._listing_map = ((d["listings"], d.get("listings_version"))
                              if isinstance(d.get("listings"), dict) else None)
@@ -601,9 +673,12 @@ class Link:
         listings, lv = self._listing_map
         return self._box_listings().apply(listings, lv)
 
-    def sync_library(self):
-        """GET library (If-None-Match) -> covers -> the apply path."""
-        hdrs = {"If-None-Match": f'"{self.version}"'} if self.version else {}
+    def sync_library(self, force=False):
+        """GET library (If-None-Match) -> covers -> the apply path.
+        force: once more although the version is the same - the section
+        pictures left out while the radio was busy (phase 4a)."""
+        hdrs = {"If-None-Match": f'"{self.version}"'} \
+            if self.version and not force else {}
         st, _h, data = self._req("GET", "library", headers=hdrs, ok=(200, 304))
         if st == 304:
             return False
@@ -611,8 +686,9 @@ class Link:
         ver, lib = doc.get("version"), doc.get("library")
         if not isinstance(ver, str) or not isinstance(lib, dict):
             raise LinkError(200, "library: bad shape")
-        if ver == self.version:
+        if ver == self.version and not force:
             return False
+        self._art_owed = False
         lib = self.fetch_section_covers(lib)
         if lib is None:
             return False                       # unlinked while waiting
@@ -629,7 +705,10 @@ class Link:
 
     def fetch_section_covers(self, lib):
         """`cover:<sha>` section images -> files in ART_DIR (downloaded
-        once, hash checked), `image` rewritten to the file."""
+        once, hash checked), `image` rewritten to the file. While audio
+        needs the radio a missing picture is left out (the section shows
+        without it) and fetched later: `_art_owed` (phase 4a - the wait
+        must not stall behind it)."""
         for sec in lib.get("sections", []):
             img = sec.get("image")
             if not isinstance(img, str) or not img.startswith("cover:"):
@@ -640,8 +719,10 @@ class Link:
                 continue
             path = os.path.join(ART_DIR, f"server-{sha}.jpg")
             if not os.path.exists(path):
-                if not self._quiet():
-                    return None
+                if self._busy_now():
+                    sec.pop("image", None)
+                    self._art_owed = True
+                    continue
                 st, _h, data = self._req("GET", f"covers/{sha}",
                                          ok=(200, 404))
                 if st == 404 or hashlib.sha256(data).hexdigest() != sha:
@@ -686,6 +767,8 @@ class Link:
         now = time.monotonic() if now is None else now
         if self._force_state or self._sweep:
             return True
+        if self._covers_owed and not self._busy_now():
+            return True             # covers that met BUSY (phase 4a)
         if now - self._state_at >= STATE_FLOOR_S:
             return True
         key = self._status_now()
@@ -711,11 +794,15 @@ class Link:
         self._changed_at = None
         self._force_state = self._sweep = False
         need = _json(data).get("need") or []
+        self._covers_owed = False
         for sha in need[:50]:
             path = self._cover_paths.get(sha) if isinstance(sha, str) else None
             if not path:
                 continue
-            if not self._quiet():
+            if self._busy_now():
+                # never a cover over A2DP, and never a stalled wait: the
+                # next report when the radio is free asks again
+                self._covers_owed = True
                 return
             try:
                 with open(path, "rb") as f:
@@ -786,6 +873,8 @@ class Link:
         _listings.forget()
         self.listings = self._listing_map = None
         self._wifi = ([], "")
+        if self.remote is not None:
+            self.remote.reset()
         self._close()
         self.failures = 0
         self.state = "revoked"
@@ -802,6 +891,8 @@ class Link:
         _listings.forget()
         self.listings = self._listing_map = None
         self._wifi = ([], "")
+        if self.remote is not None:
+            self.remote.reset()
         self.state = "unlinked"
         self.kick()          # the thread closes its connection and idles
         log("unlinked on the box — standalone")
@@ -905,11 +996,15 @@ class Pairing:
 LINK = None
 
 
-def start(apply, net_ok, report, busy=None, server_url=None, save_wifi=None):
-    """The daemon's one link thread (idles while unlinked)."""
+def start(apply, net_ok, report, busy=None, server_url=None, save_wifi=None,
+          ops=None, live_status=None, a2dp_active=None):
+    """The daemon's one link thread (idles while unlinked). Phase 4a:
+    `ops` (daemon.REMOTE_OPS), `live_status` and `a2dp_active` make it a
+    remote-controllable box."""
     global LINK
     LINK = Link(apply, net_ok, report, busy=busy, server_url=server_url,
-                save_wifi=save_wifi)
+                save_wifi=save_wifi, ops=ops, live_status=live_status,
+                a2dp_active=a2dp_active)
     threading.Thread(target=LINK.run, daemon=True,
                      name="vibb-serverlink").start()
     return LINK

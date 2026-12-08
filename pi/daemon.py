@@ -4191,6 +4191,164 @@ def _link_net_ok():
         return False
 
 
+# --- the player routes as functions (phase 4a/4b) ----------------------------
+# docs/PLAN-server-phase4.md, "Box side": do_POST and REMOTE_OPS call the
+# SAME function, so the validation is one piece of code. Each takes the
+# request body and returns (code, obj): exactly what the route answers.
+
+def _op_play(body, target_ok):
+    """POST /play. A RAW target plays whatever URL the caller names — the
+    one open endpoint that can put NEW, uncurated content into a kid's
+    room (and makes the box fetch an attacker-chosen URL). The {"id": ...}
+    form can only ever play something a parent already put in the
+    library, so it stays open for RFID cards, buttons and the phone
+    shortcut. target_ok(): may a raw target play - the HTTP route passes
+    its token check (which has answered 401 itself when it says no);
+    remote control never may (403 target-not-allowed)."""
+    target = body.get("target")
+    if target and not target_ok():
+        return 403, {"error": "target-not-allowed"}
+    reverse = False
+    cache = None  # None = legacy behaviour for raw targets
+    resume = True  # 'from start' entries turn this off
+    if not target and body.get("id"):
+        entry = find_entry(load_library(), body["id"])
+        if not entry:
+            return 404, {"error": f"no library entry {body['id']}"}
+        target = entry["target"]
+        # Play in the same order the menu showed the episodes
+        reverse = (entry["order"] != "auto"
+                   and entry["order"] != _natural_order(target))
+        cache = entry.get("cache", 0)
+        resume = entry.get("resume", True)
+    if not target:
+        return 400, {"error": "target or id required"}
+    _library.acknowledge_new(target)  # played it -> clear its dot
+    return 200, ORCH.play(target, bool(body.get("fresh")),
+                          body.get("episode") or None, reverse, cache, resume)
+
+
+def _op_command(name):
+    """POST /playpause, /next, /prev."""
+    return 200, ORCH.command(name)
+
+
+def _op_pause(body=None):
+    return 200, ORCH.pause()
+
+
+def _op_resume(body=None):
+    return 200, ORCH.unpause()
+
+
+def _op_stop(body):
+    return 200, ORCH.stop(keep_bookmark=bool(body.get("keep")))
+
+
+def _op_shuffle(body):
+    if not isinstance(body.get("enabled"), bool):
+        return 400, {"error": "enabled (bool) required"}
+    return 200, ORCH.shuffle(body["enabled"])
+
+
+def _op_volume(body):
+    if body.get("volume") is None and body.get("delta") is None:
+        return 400, {"error": "volume or delta required"}
+    return 200, ORCH.volume(absolute=body.get("volume"),
+                            delta=body.get("delta"))
+
+
+def _op_seek(body):
+    if body.get("position") is None and body.get("delta") is None:
+        return 400, {"error": "position or delta required"}
+    try:
+        pos, dl = body.get("position"), body.get("delta")
+        pos = None if pos is None else float(pos)
+        dl = None if dl is None else float(dl)
+    except (TypeError, ValueError):
+        return 400, {"error": "position/delta must be numeric"}
+    return 200, ORCH.seek(position=pos, delta=dl)
+
+
+def _op_output(body, target_ok):
+    """POST /output. `target` (the Storytel way home) is the box's own:
+    remote control passes target_ok that says no."""
+    tgt = body.get("target")
+    if tgt and not target_ok():
+        return 403, {"error": "target-not-allowed"}
+    r = ORCH.set_output(body.get("device"),
+                        fallback=bool(body.get("fallback")),
+                        uid=body.get("uid"),
+                        name=body.get("name"),
+                        target=tgt if isinstance(tgt, str) and tgt else None)
+    if r is None:
+        return 400, {"error": "device must be one of "
+                     f"{sorted(OUTPUT_PCMS)} or sonos (with uid)"}
+    return 200, r
+
+
+def _op_sonos(rescan=False, fresh=False):
+    """GET /sonos: the speaker list via the sidecar (uid+name only — GET
+    is token-free by the SAFE rule, and speaker IPs are LAN topology).
+    rescan runs SSDP (3s+); fresh is ONE topology call against a cached
+    ip (~200ms) that also carries the group map; plain serves the cache
+    instantly."""
+    path = "/players" + ("?rescan=1" if rescan else "?fresh=1" if fresh else "")
+    try:
+        return 200, _renderer.get(path, timeout=20 if rescan else 6 if fresh
+                                  else 3)
+    except _renderer.SidecarDown:
+        return 503, {"error": "sonos-sidecar-down", "players": []}
+
+
+def _never():
+    return False
+
+
+# Phase 4a/4b: what the server app may ask of this box - a fixed table,
+# op -> (handler(args) -> (code, obj), kind, activity, a2dp_guard). The
+# same functions as the routes, minus the raw-target play and the
+# Storytel way home. Nothing maps a path or method the server chose, and
+# the box never makes an HTTP request to itself. `activity`: a parent who
+# presses play or turns the volume from afar is using the box (owner
+# 2026-12-08), as a button press is.
+REMOTE_OPS = {
+    "player.play": (lambda a: _op_play(a, _never), "quick", True, False),
+    "player.playpause": (lambda a: _op_command("playpause"), "quick", True,
+                         False),
+    "player.next": (lambda a: _op_command("next"), "quick", True, False),
+    "player.prev": (lambda a: _op_command("prev"), "quick", True, False),
+    "player.pause": (_op_pause, "quick", True, False),
+    "player.resume": (_op_resume, "quick", True, False),
+    "player.stop": (_op_stop, "quick", True, False),
+    "player.shuffle": (_op_shuffle, "quick", True, False),
+    "player.volume": (_op_volume, "quick", True, False),
+    "player.seek": (_op_seek, "quick", True, False),
+    "player.output": (lambda a: _op_output(a, _never), "quick", True, False),
+    # the cached list: no rescan from afar (SSDP takes 3 s+)
+    "sonos.list": (lambda a: _op_sonos(fresh=True), "quick", False, False),
+}
+
+# The box's own player routes: a tap on its page (or a card, a button,
+# the car) is someone using the box - auto-off counts it (owner
+# 2026-12-08), as it counts the screen's buttons.
+PLAYER_ROUTES = frozenset({"/play", "/playpause", "/next", "/prev", "/pause",
+                           "/resume", "/shuffle", "/volume", "/stop", "/seek",
+                           "/output"})
+
+
+def _live_status():
+    """The player card's status for the server app (phase 4a pushes):
+    ORCH.status() and the volume - local reads, what the box's own page
+    asks every 2 s."""
+    st = ORCH.status()
+    try:
+        st["volume"] = ORCH.get_volume().get("volume")
+    except Exception:  # noqa: BLE001 — a volume read never stops a push
+        st["volume"] = None
+    return st
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep the journal clean
         pass
@@ -4274,22 +4432,11 @@ class Handler(BaseHTTPRequestHandler):
             out.update(_renderer.read())  # renderer/uid/name ride along
             self._send(200, out)
         elif url.path == "/sonos":
-            # speaker list via the sidecar (uid+name only — GET is token-
-            # free by the SAFE rule, and speaker IPs are LAN topology).
-            # ?rescan=1 runs SSDP (3s+); ?fresh=1 is ONE topology call
-            # against a cached ip (~200ms) that also carries the group
-            # map; plain GET serves the cache instantly.
+            # the speaker list (_op_sonos; remote's sonos.list is fresh=1)
             q = urllib.parse.parse_qs(url.query)
-            try:
-                rescan = (q.get("rescan") or ["0"])[0] == "1"
-                fresh = (q.get("fresh") or ["0"])[0] == "1"
-                path = "/players" + ("?rescan=1" if rescan
-                                     else "?fresh=1" if fresh else "")
-                self._send(200, _renderer.get(
-                    path, timeout=20 if rescan else 6 if fresh else 3))
-            except _renderer.SidecarDown:
-                self._send(503, {"error": "sonos-sidecar-down",
-                                 "players": []})
+            self._send(*_op_sonos(
+                rescan=(q.get("rescan") or ["0"])[0] == "1",
+                fresh=(q.get("fresh") or ["0"])[0] == "1"))
         elif url.path == "/settings":
             self._send(200, load_settings())
         elif url.path == "/bt/crashes":
@@ -4717,82 +4864,29 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n)) if n else {}
         except ValueError:
             body = {}
+        if self.path in PLAYER_ROUTES:
+            paths.touch_activity()   # someone is using the box (owner 2026-12-08)
         try:
+            # the player routes: one function each, shared with REMOTE_OPS
             if self.path == "/play":
-                target = body.get("target")
-                # A RAW target plays whatever URL the caller names — the
-                # one open endpoint that can put NEW, uncurated content
-                # into a kid's room (and makes the box fetch an
-                # attacker-chosen URL). The {"id": ...} form can only
-                # ever play something a parent already put in the
-                # library, so it stays open for RFID cards, buttons and
-                # the phone shortcut.
-                if target and not self._require_token():
-                    return
-                reverse = False
-                cache = None  # None = legacy behaviour for raw targets
-                resume = True  # 'from start' entries turn this off
-                if not target and body.get("id"):
-                    entry = find_entry(load_library(), body["id"])
-                    if not entry:
-                        self._send(404, {"error": f"no library entry {body['id']}"})
-                        return
-                    target = entry["target"]
-                    # Play in the same order the menu showed the episodes
-                    reverse = (entry["order"] != "auto"
-                               and entry["order"] != _natural_order(target))
-                    cache = entry.get("cache", 0)
-                    resume = entry.get("resume", True)
-                if not target:
-                    self._send(400, {"error": "target or id required"})
-                    return
-                _library.acknowledge_new(target)  # played it -> clear its dot
-                self._send(200, ORCH.play(target, bool(body.get("fresh")),
-                                          body.get("episode") or None, reverse,
-                                          cache, resume))
+                code, obj = _op_play(body, self._require_token)
+                if code == 403 and obj.get("error") == "target-not-allowed":
+                    return            # _require_token has answered 401
+                self._send(code, obj)
             elif self.path in ("/playpause", "/next", "/prev"):
-                self._send(200, ORCH.command(self.path[1:]))
+                self._send(*_op_command(self.path[1:]))
             elif self.path == "/pause":
-                self._send(200, ORCH.pause())
+                self._send(*_op_pause(body))
             elif self.path == "/resume":
-                self._send(200, ORCH.unpause())
+                self._send(*_op_resume(body))
             elif self.path == "/shuffle":
-                if not isinstance(body.get("enabled"), bool):
-                    self._send(400, {"error": "enabled (bool) required"})
-                    return
-                self._send(200, ORCH.shuffle(body["enabled"]))
+                self._send(*_op_shuffle(body))
             elif self.path == "/volume":
-                if body.get("volume") is None and body.get("delta") is None:
-                    self._send(400, {"error": "volume or delta required"})
-                    return
-                self._send(200, ORCH.volume(absolute=body.get("volume"),
-                                            delta=body.get("delta")))
+                self._send(*_op_volume(body))
             elif self.path == "/seek":
-                if body.get("position") is None and body.get("delta") is None:
-                    self._send(400, {"error": "position or delta required"})
-                    return
-                try:
-                    pos, dl = body.get("position"), body.get("delta")
-                    pos = None if pos is None else float(pos)
-                    dl = None if dl is None else float(dl)
-                except (TypeError, ValueError):
-                    self._send(400, {"error": "position/delta must be numeric"})
-                    return
-                self._send(200, ORCH.seek(position=pos, delta=dl))
+                self._send(*_op_seek(body))
             elif self.path == "/output":
-                tgt = body.get("target")
-                r = ORCH.set_output(body.get("device"),
-                                    fallback=bool(body.get("fallback")),
-                                    uid=body.get("uid"),
-                                    name=body.get("name"),
-                                    target=tgt if isinstance(tgt, str)
-                                    and tgt else None)
-                if r is None:
-                    self._send(400, {"error": "device must be one of "
-                                     f"{sorted(OUTPUT_PCMS)} or sonos "
-                                     "(with uid)"})
-                    return
-                self._send(200, r)
+                self._send(*_op_output(body, lambda: True))
             elif self.path == "/system/wifi":
                 if not isinstance(body.get("enabled"), bool):
                     self._send(400, {"error": "enabled (bool) required"})
@@ -5245,8 +5339,7 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"media: removed {coll}" + (f"/{name}" if name else ""))
                 self._send(200, {"ok": True})
             elif self.path == "/stop":
-                self._send(200, ORCH.stop(
-                    keep_bookmark=bool(body.get("keep"))))
+                self._send(*_op_stop(body))
             else:
                 self._send(404, {"error": "not found"})
         except Exception as e:  # never let one request kill the daemon
@@ -7349,7 +7442,10 @@ def main():
     _serverlink.start(apply_library, _link_net_ok, _server_report,
                       busy=_sweep_busy_now,
                       server_url=lambda: load_settings().get("server_url", ""),
-                      save_wifi=_server_save_wifi)   # AM-188
+                      save_wifi=_server_save_wifi,   # AM-188
+                      # phase 4a/4b: the server app's player card
+                      ops=REMOTE_OPS, live_status=_live_status,
+                      a2dp_active=_bt_playback_active)
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
     _btcrash_start()
     # Settle the session verdict in its own thread. It used to hang off

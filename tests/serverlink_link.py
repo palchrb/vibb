@@ -12,7 +12,8 @@ downloaded and rewritten to files; If-None-Match -> 304 applies nothing;
 the state report carries the version, status and covers, and the covers
 the server needs are PUT; 401 -> server.json.revoked and standalone; the
 backoff schedule; nothing reaches the server while the box is off-network
-or in hotspot; cover transfers wait for a quiet radio; one kept-alive
+or in hotspot; no cover transfer while the radio is busy, and no
+stalled loop either (phase 4a); one kept-alive
 connection; the key and the secret never reach the log."""
 import hashlib
 import io
@@ -356,22 +357,33 @@ link._changed_at = None
 assert link._state_due(link._state_at + serverlink.STATE_FLOOR_S + 1)
 print("5b. reports: after a sweep, a debounced change, the 5-min floor OK")
 
-# 6. cover transfers wait for a quiet radio (library.BUSY_CHECK)
+# 6. no cover transfer while audio needs the radio (library.BUSY_CHECK),
+#    and (phase 4a) no stalled loop either: the library is applied
+#    without the picture at once, the picture comes on a later turn
 cov2 = jpeg("busy-cover")
 sha2 = hashlib.sha256(cov2).hexdigest()
 F.covers[sha2] = cov2
 F.lib["sections"][0]["image"] = f"cover:{sha2}"
 BUSY[0] = True
 F.reqs.clear()
-th = threading.Thread(target=link.cycle)
-th.start()
-time.sleep(0.4)
+t0 = time.monotonic()
+assert link.cycle() == "ok"
+assert time.monotonic() - t0 < 2, "the loop waited for the radio"
 assert not any(p.endswith(sha2) for m, p, h, b in F.reqs), \
     "a cover was fetched while audio needed the radio"
+assert link._art_owed and link.version == version_of(F.lib)
+assert not library.load_library()["sections"][0].get("image"), \
+    "applied without the picture meanwhile"
+assert link.cycle() == "ok" and not any(
+    p.endswith(sha2) for m, p, h, b in F.reqs), "still busy: still owed"
 BUSY[0] = False
-th.join(5)
+assert link.cycle() == "ok"
 assert any(p.endswith(sha2) for m, p, h, b in F.reqs)
-print("6. cover downloads wait while the radio is busy OK")
+assert not link._art_owed
+assert library.load_library()["sections"][0]["image"].endswith(
+    f"server-{sha2}.jpg")
+print("6. no cover download while the radio is busy, and no stall: "
+      "applied without it, fetched later OK")
 
 # 7. off-network / hotspot: nothing reaches the server
 F.reqs.clear()

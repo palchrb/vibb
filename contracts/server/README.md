@@ -22,7 +22,7 @@ Written by hand. A new file needs a row here and a test that reads it by name
 | `wifi_done.json` | `POST wifi/<id>`: the box's `{ok}` and the answer (AM-188) | box `Link.sync_wifi`; server `_wifi_done` | `tests/server_wifi.py`, `tests/serverlink_wifi.py` |
 | `wifi_add.json` | `POST /wifi` (phone app): the request and the write-only answer (AM-188) | PWA `#srv-wifi-form`; server `_wifi_add` | `tests/server_wifi.py`, `tests/pwa_server_wifi.py` |
 | `wifi_answer.json` | `GET /wifi?box=` (phone app): known names, waiting networks (AM-188) | server `_wifi_view` | `tests/server_wifi.py`, `tests/pwa_server_wifi.py` |
-| `wait_answer_phase4.json` | `GET wait?v=&l=&c=1`: with `cmds` (taps from the phone app) and `watch` (the lease, seconds) (phase 4a) | server `_wait` (`remote.take`) | `tests/server_remote.py` |
-| `live_request.json` | `POST live`: the box's results and status, and the `{watch}` answer (phase 4a) | box `vibb.remote` (push loop); server `_live` | `tests/server_remote.py` |
+| `wait_answer_phase4.json` | `GET wait?v=&l=&c=1`: with `cmds` (taps from the phone app) and `watch` (the lease, seconds) (phase 4a) | server `_wait` (`remote.take`) | `tests/server_remote.py`, `tests/serverlink_remote.py` |
+| `live_request.json` | `POST live`: the box's results and status, and the `{watch}` answer (phase 4a) | box `vibb.remote` (push loop); server `_live` | `tests/server_remote.py`, `tests/serverlink_remote.py` |
 | `do_answers.json` | `POST /boxes/<id>/do` (phone app): `{op, args}` and every answer by status (phase 4a) | server `_do` (`remote.submit`) | `tests/server_remote.py` |
 | `remote_views.json` | `GET /boxes/<id>/live` (the player card's poll, holds the lease) and `GET /boxes/<id>/timing` (phase 4a) | server `_live_view`, `remote.timing` | `tests/server_remote.py` |
