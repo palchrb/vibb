@@ -78,6 +78,35 @@ The phone port stays on the tailnet: publish it on the host's tailnet IP
 (`VIBB_PWA_PUBLISH=100.x.y.z:3680`) or put `tailscale serve` in front
 for HTTPS, and list the names phones use in `VIBB_PWA_HOSTS`.
 
+## Sjekk oppsettet
+
+One command checks the chain from a machine on the tailnet (the docker
+host will do; Python 3 stdlib, no repo setup):
+
+```sh
+python3 server/check.py https://sync-pi.vibb.me http://vibb-server:3680
+python3 server/check.py                      # both addresses from server/.env
+python3 server/check.py --public-ip-check    # + the line for a phone on mobile data
+```
+
+It checks, one ✓/✗ line each, with what to fix under a ✗:
+
+1. the sync address answers `GET /api/box/v1/healthz` with
+   `{"ok": true}` over HTTPS, its TLS certificate is valid (and not
+   within 14 days of running out), and it does not show the phone app;
+2. a request held 55 s (`GET /api/box/v1/hold?s=55`, longer than the
+   box's 50 s long-poll) comes back through every proxy. A 502/504 is
+   Caddy's `read_timeout`; a connection cut with no answer is usually the
+   L4 edge's idle timeout (set it above 90 s);
+3. the phone app answers on its address, in server mode (a `403 host not
+   allowed` means its name is missing from `VIBB_PWA_HOSTS`);
+4. `--public-ip-check`: the phone port must NOT answer from the internet.
+   That cannot be seen from inside the tailnet, so it prints the `curl`
+   line to run from a phone on mobile data (Wi-Fi and Tailscale off).
+
+Exit 0 when all passed. `--hold <s>` (max 60) shortens the wait;
+`--allow-http` takes a plain-http sync address (tests only).
+
 ## Data and backup
 
 Everything lives in `./data`:
@@ -110,6 +139,8 @@ python3 tests/server_pairing.py
 python3 tests/server_sync.py
 python3 tests/server_pwa.py
 python3 tests/server_netguard.py
+python3 tests/server_remove_box.py
+python3 tests/server_check.py
 ```
 
 Each starts the server in-process on ephemeral ports with a temp data dir
@@ -140,6 +171,10 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
 **Box API**
 - Unknown routes are `404` before auth; known ones are `401
   {"error": "unlinked"}` without a valid key.
+- `GET hold?s=<seconds>` (AM-187, for `check.py`): no key; waits `s`
+  (capped at 60), then `{"ok": true, "s"}`; `400` without a number. At
+  most 2 held at once and 30 an hour, globally (`429`): a held request
+  costs a thread.
 - `GET wait` without `v` answers at once. A box unlinked while its wait
   is held gets `401`. A box counts as online while a wait is held or
   for `VIBB_WAIT_S` + 30 s after its last request.

@@ -53,6 +53,41 @@ def _printable(s, n):
     return s[:n] if s else None
 
 
+# GET hold?s=<n> (AM-187): a token-free request that just waits, so
+# server/check.py can see a long-poll-length request survive the proxies.
+# Capped, and limited globally (behind a proxy every caller has the
+# proxy's address): a held request costs a thread.
+HOLD_MAX_S = 60
+HOLD_MAX_AT_ONCE = 2
+HOLD_MAX_PER_HOUR = 30
+
+
+class HoldGate:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.held = 0
+        self.starts = []
+
+    def enter(self):
+        """-> True when this hold may start (then leave() after it)."""
+        with self.lock:
+            now = time.monotonic()
+            self.starts = [t for t in self.starts if now - t < 3600]
+            if (self.held >= HOLD_MAX_AT_ONCE
+                    or len(self.starts) >= HOLD_MAX_PER_HOUR):
+                return False
+            self.held += 1
+            self.starts.append(now)
+            return True
+
+    def leave(self):
+        with self.lock:
+            self.held -= 1
+
+
+HOLDS = HoldGate()
+
+
 class App:
     """What the handlers share: the store and the profile syncer."""
 
@@ -192,6 +227,8 @@ class SyncHandler(Base):
         p = path[len(BOX_PREFIX):]
         if method == "GET" and p == "healthz":
             return self.send_json(200, {"ok": True})
+        if method == "GET" and p == "hold":
+            return self._hold(q)
         if method == "POST" and p == "pair/start":
             return self._pair_start()
         m = re.fullmatch(f"pair/({_ID})", p)
@@ -220,6 +257,26 @@ class SyncHandler(Base):
         if m:
             return handler(box, m.group(1))
         return handler(box, q)
+
+    def _hold(self, q):
+        """Wait s seconds (cap HOLD_MAX_S), then {"ok": true, "s"}: no
+        auth, no body, nothing touched. For server/check.py."""
+        try:
+            secs = float(self.q1(q, "s"))
+        except ValueError:
+            secs = -1.0
+        if not 0 <= secs < float("inf"):
+            return self.send_json(400, {"error": "s (seconds) required"})
+        secs = min(secs, HOLD_MAX_S)
+        gate = HOLDS
+        if not gate.enter():
+            return self.send_json(429, {"error": "too many holds"})
+        try:
+            time.sleep(secs)
+        finally:
+            gate.leave()
+        self.send_json(200, {"ok": True, "s": secs},
+                       [("Cache-Control", "no-store")])
 
     def _pair_start(self):
         body = self.json_body(cfg.CAP_SMALL)
