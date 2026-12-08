@@ -74,7 +74,7 @@ st, _h, b = pwa("GET", "/boxes")
 assert [x["id"] for x in b["boxes"]] == [r["box_id"]]
 one = b["boxes"][0]
 assert set(one) == {"id", "name", "host", "online", "last_seen", "battery",
-                    "disk", "sw", "retained"}, one
+                    "disk", "sw", "retained", "storytel"}, one
 assert one["name"] == "Kjøkken" and one["host"] == "k.local"
 
 # five wrong proofs drop a pairing

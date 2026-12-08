@@ -491,7 +491,8 @@ class Store:
                         "last_seen": r["last_seen"],
                         "battery": rep.get("battery"),
                         "disk": rep.get("disk"), "sw": rep.get("sw"),
-                        "retained": rep.get("retained")})
+                        "retained": rep.get("retained"),
+                        "storytel": rep.get("storytel")})
         return out
 
     def rename(self, box_id, name):

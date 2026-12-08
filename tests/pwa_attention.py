@@ -39,7 +39,7 @@ sys.path.insert(0, HERE)
 from contract_server_files import load  # noqa: E402
 
 BOXES = load("boxes_answer.json")
-NOT_SENT_YET = {"storytel"}   # GET /boxes lacks the report's `storytel`
+NOT_SENT_YET = set()   # every field the lines read is on GET /boxes
 
 HARNESS = r"""
 "use strict";

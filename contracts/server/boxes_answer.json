@@ -9,7 +9,8 @@
       "battery": {"pct": 64, "charging": false},
       "disk": {"free": 812345344, "total": 31268536320},
       "sw": null,
-      "retained": {"count": 1, "bytes": 52428800}
+      "retained": {"count": 1, "bytes": 52428800},
+      "storytel": "ok"
     }
   ],
   "pending": [
