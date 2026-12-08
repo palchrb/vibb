@@ -648,6 +648,20 @@
     "The library is empty — add things in the server app.":
       "Biblioteket er tomt — legg til i server-appen.",
     "Upload your own audio": "Last opp egne lydfiler",
+    // AM-188: Wi-Fi in advance, on the server
+    "Network name": "Navn på nettet",
+    "Hidden network": "Skjult nett",
+    "Add network": "Legg til nett",
+    "Each box saves it the next time it is on. Then the password is deleted here.":
+      "Hver boks lagrer nettet neste gang den er på. Da slettes passordet her.",
+    "Networks {box} knows": "Nett {box} kjenner",
+    "{box} has not said yet which networks it knows": "{box} har ikke sagt ennå hvilke nett den kjenner",
+    "connected now": "tilkoblet nå",
+    "Waiting for {box}": "Venter på {box}",
+    "Not saved on {box}": "Ikke lagret på {box}",
+    "Remove": "Fjern",
+    "Pick at least one box": "Velg minst én boks",
+    "“{name}” is saved on the server": "«{name}» er lagret på serveren",
   };
 
   const LANGS = ["no", "en"];

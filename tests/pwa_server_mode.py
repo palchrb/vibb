@@ -86,6 +86,7 @@ Object.defineProperty(El.prototype, "innerHTML", {
 Object.defineProperty(El.prototype, "firstChild", { get() { return this.children[0] || null; } });
 const byId = {};
 byId['#add-sheet [data-pane="own"]'] = Object.assign(new El("div"), { hidden: true });
+byId["#tab-settings"] = Object.assign(new El("section"), { hidden: true });   // as the page opens
 const meta = new El("meta");
 meta.attrs.content = MODE === "server" ? "server" : "";
 global.document = {
@@ -331,9 +332,10 @@ settings = html[html.index('<section id="tab-settings"'):]
 settings = settings[:settings.index("\n</section>")]
 cards = re.findall(r'<div class="card"([^>]*)>\s*<h2[^>]*>([^<]+)</h2>', settings)
 shown = [h for attrs, h in cards if "data-box-only" not in attrs]
-assert shown == ["Språk / Language", "Boxes", "Storytel"], shown
+assert shown == ["Språk / Language", "Boxes", "Wi-Fi", "Storytel"], shown   # AM-188
 assert 'id="boxes-card" data-server-only' in settings
-for i in ("box-picker", "srv-player", "up-box-link", "boxes-card"):
+for i in ("box-picker", "srv-player", "up-box-link", "boxes-card",
+          "srv-wifi-card"):
     assert re.search(rf'id="{i}"[^>]*data-server-only', html), i
 assert re.search(r'class="card nowplaying" data-box-only', html)
 assert re.search(r'id="storytel-sync"', html) and re.search(

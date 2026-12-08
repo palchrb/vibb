@@ -26,7 +26,7 @@ form = form[:form.index("</form>")]
 assert '<div id="add-boxes" class="field" hidden></div>' in form
 
 # 2
-fn = js[js.index("function renderAddBoxes()"):]
+fn = js[js.index("function renderAddBoxes("):]
 fn = fn[:fn.index("\n}\n")]
 assert "f.hidden = !SERVER || !BOXES.length;" in fn
 assert "cb.checked = !!BOX && b.id === BOX.id;" in fn

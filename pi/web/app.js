@@ -161,6 +161,7 @@ function redrawTexts() {
   const quiet = () => {};
   if (SERVER) {
     renderBoxes();
+    renderWifi();
   } else {
     renderLinkState();
     if ($("#link-banner")) { linkBanner(false); linkBanner(true); }
@@ -197,7 +198,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     });
     if (btn.dataset.tab === "library") { loadLibrary(); loadStorytelStatus(); }
     if (btn.dataset.tab === "settings" && SERVER) {
-      loadBoxes(); loadStorytelStatus();
+      loadBoxes().then(loadWifi); loadStorytelStatus();
     } else if (btn.dataset.tab === "settings") {
       loadSettings(); loadSystem(); loadBt(); loadStorytelStatus();
       loadSoloistUpdate(); loadServerLink();
@@ -1262,9 +1263,9 @@ $("#btn-add-open").addEventListener("click", () => {
 });
 
 /* On the server the link form picks its boxes as it adds (owner
-   2026-12-08): a switch per box, the chosen box on. */
-function renderAddBoxes() {
-  const f = $("#add-boxes");
+   2026-12-08): a switch per box, the chosen box on. The Wi-Fi card's
+   form has the same switches (AM-188). */
+function renderAddBoxes(f = $("#add-boxes")) {
   f.textContent = "";
   f.hidden = !SERVER || !BOXES.length;
   if (f.hidden) return;
@@ -1291,8 +1292,8 @@ function renderAddBoxes() {
     f.appendChild(row);
   }
 }
-function addBoxesChosen() {
-  return Array.from(document.querySelectorAll("#add-boxes input"))
+function addBoxesChosen(wrap = "#add-boxes") {
+  return Array.from(document.querySelectorAll(wrap + " input"))
     .filter((cb) => cb.checked).map((cb) => cb.dataset.box);
 }
 /* a managed box's page: the library is the server's, but the box's own
@@ -2481,6 +2482,7 @@ function chooseBox(id) {
 
 function refreshForBox() {
   loadLibrary().catch(() => {});
+  if (!$("#tab-settings").hidden) loadWifi();   // asked where it is shown
   const own = document.querySelector('#add-sheet [data-pane="own"]');
   if (own && !own.hidden) loadMedia();
 }
@@ -2677,6 +2679,104 @@ function renderBoxesCard() {
     list.appendChild(row);
   }
 }
+
+/* --- Wi-Fi in advance (AM-188) ---------------------------------------------
+   The chosen box's networks as its last report named them, and what waits
+   for it here. A network added here waits on the server until each box
+   saves it at its next contact; its password never comes back to this
+   page. Taking one off a box is a live action (phase 4), not here. */
+let SRV_WIFI = null;   // GET /wifi?box= for BOX
+
+async function loadWifi() {
+  if (!SERVER) return;
+  const box = BOX;
+  let w = null;
+  if (box) {
+    try { w = await api("/wifi?box=" + encodeURIComponent(box.id)); }
+    catch (e) { w = null; }
+  }
+  if (box !== BOX) return;            // another box was chosen meanwhile
+  SRV_WIFI = w;
+  renderWifi();
+}
+
+function wifiRow(name, note, cls) {
+  const row = document.createElement("div");
+  row.className = "box-row net-row";
+  const info = document.createElement("span");
+  info.className = "lib-info";
+  const n = document.createElement("strong");
+  n.textContent = name;
+  info.appendChild(n);
+  if (note) {
+    const s = document.createElement("small");
+    s.textContent = note;
+    if (cls) s.className = cls;
+    info.appendChild(s);
+  }
+  row.appendChild(info);
+  return row;
+}
+
+function renderWifi() {
+  if (!SERVER) return;
+  const card = $("#srv-wifi-card");
+  card.hidden = !BOX;
+  if (!BOX) return;
+  const w = SRV_WIFI || {};
+  const known = Array.isArray(w.saved) ? w.saved : null;
+  $("#srv-wifi-known").textContent = known
+    ? T("Networks {box} knows", { box: BOX.name })
+    : T("{box} has not said yet which networks it knows", { box: BOX.name });
+  const list = $("#srv-wifi-list");
+  list.textContent = "";
+  for (const name of known || []) {
+    list.appendChild(wifiRow(name, name === w.current ? T("connected now") : "", ""));
+  }
+  for (const p of Array.isArray(w.pending) ? w.pending : []) {
+    const failed = p.state === "failed";
+    const row = wifiRow(p.ssid, failed
+      ? T("Not saved on {box}", { box: BOX.name })
+      : T("Waiting for {box}", { box: BOX.name }), failed ? "trouble" : "hint");
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "round quiet";
+    x.textContent = "✕";
+    x.title = T("Remove");
+    x.addEventListener("click", () => removeWifi(p));
+    row.appendChild(x);
+    list.appendChild(row);
+  }
+  renderAddBoxes($("#srv-wifi-boxes"));
+}
+
+async function removeWifi(p) {
+  try {
+    await api("/wifi/" + encodeURIComponent(p.id) + "/remove",
+              { method: "POST", body: {} });
+  } catch (e) { toast(e.message); }
+  loadWifi();
+}
+
+$("#srv-wifi-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const ssid = $("#srv-wifi-ssid").value.trim();
+  const password = $("#srv-wifi-pass").value;
+  const hidden = $("#srv-wifi-hidden").checked;
+  const boxes = addBoxesChosen("#srv-wifi-boxes");
+  if (password && (password.length < 8 || password.length > 63)) {
+    toast(T("WPA password must be 8-63 characters")); return;
+  }
+  if (!boxes.length) { toast(T("Pick at least one box")); return; }
+  try {
+    await api("/wifi", { method: "POST", body: { ssid, password, hidden, boxes } });
+    $("#srv-wifi-ssid").value = "";
+    $("#srv-wifi-pass").value = "";
+    $("#srv-wifi-hidden").checked = false;
+    toast(T("“{name}” is saved on the server", { name: ssid }));
+  } catch (e) { toast(e.message); }
+  loadWifi();
+});
 
 /* --- what needs the parent (AM-185) ----------------------------------------
    Say nothing when all is well; one short orange line for each thing a

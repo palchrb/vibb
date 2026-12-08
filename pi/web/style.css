@@ -467,6 +467,14 @@ body:not(.server-mode) [data-server-only] { display: none !important; }
 .pending-row .lib-info { flex: 1 1 12rem; }
 .pending-row .lib-info .hint { color: var(--hilite); font-size: 0.8rem; }
 
+/* settings on the server: a box's Wi-Fi networks (AM-188) */
+.net-row { min-height: 2.9rem; padding: 0.25rem 0; }
+#srv-wifi-list .net-row:first-child { border-top: none; }
+#srv-wifi-list { margin-bottom: 0.75rem; }
+.net-row .lib-info small.hint { color: var(--hilite); }
+.net-row .lib-info small.trouble { color: var(--danger); }
+#srv-wifi-known { margin-bottom: 0.25rem; }
+
 /* a linked box's own page: the library is the server's */
 .banner-card {
   display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem;
