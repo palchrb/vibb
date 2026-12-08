@@ -86,6 +86,23 @@ most every 5 min while linked):
 
 No secrets, no SSIDs.
 
+### The link's cost (assessed 2026-12-08, not measured)
+
+The box is on only while used (idle shutdown, default 5 min) and draws ~240 mA playing over Bluetooth
+(5 h 04 min on the 1200 mAh cell, `battledger.py`). At home Wi-Fi stays associated anyway (auto-off acts only
+without a known network) with power save on (off only while streaming). A held long-poll adds ~2-4 small
+packets a minute against ~10 beacon wakes a second the radio already does: estimated well under 1 mA, i.e.
+below the ledger's 1 % resolution. The rules that keep it there:
+
+- **One TLS connection, kept alive** (`http.client.HTTPSConnection`, reused): no handshake per poll.
+- **Socket timeout = wait + 15 s**, so a silently dropped NAT/proxy path is noticed; no extra pings.
+- **Never counts as activity** for idle shutdown (`idle.py`), never holds or wakes Wi-Fi, never touches the
+  power-save governor; runs only while the link is up and not in hotspot.
+- **Nothing heavy over A2DP**: cover uploads/downloads and the import wait on `library.BUSY_CHECK`; the
+  library and state bodies are small and gzip-free on the box side.
+- **State reports are change-driven** (debounced) with a 5-min floor, not a timer per second.
+- Field check (AM-180): `wlan0` rx/tx packet counters over 10 idle minutes with the link on and off.
+
 ### Box side
 
 - `/etc/vibb/server.json` (0600 root): `{url, box_id, key, pwa_url, linked_at}`; in `backup.py`'s secrets
