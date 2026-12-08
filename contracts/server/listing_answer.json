@@ -1,0 +1,6 @@
+{
+  "version": "1c0e37397b3a1687",
+  "files": {
+    "catalog-example.json": "{\"fetched_at\": 1765180800.0, \"image\": \"https://gfx.nrk.no/example-300.jpg\", \"episodes\": [{\"id\": \"l_0a1b2c3d-0001\", \"title\": \"Episode 1\", \"image\": \"https://gfx.nrk.no/ep1-300.jpg\", \"url\": \"https://podkast.nrk.no/fil/example/ep1.mp3\"}, {\"id\": \"l_0a1b2c3d-0002\", \"title\": \"Episode 2\", \"image\": \"https://gfx.nrk.no/ep2-300.jpg\", \"url\": \"https://podkast.nrk.no/fil/example/ep2.mp3\"}]}"
+  }
+}

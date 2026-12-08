@@ -1,0 +1,6 @@
+{
+  "version": "d39ca7e3e5b1d734",
+  "files": {
+    "feed-91a1a38e9d18/feed.json": "{\"image\": \"https://feeds.example.org/cover.jpg\", \"items\": [[\"https://feeds.example.org/ep2.mp3\", \"Episode 2\", null], [\"https://feeds.example.org/ep1.mp3\", \"Episode 1\", \"https://feeds.example.org/ep1.jpg\"]]}"
+  }
+}
