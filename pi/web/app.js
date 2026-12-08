@@ -182,7 +182,15 @@ async function bapi(path, opts = {}) {
   if (!box) throw new Error(T("No box is linked yet"));
   const method = opts.method || "GET";
   if (method === "GET" && (path === "/status" || path === "/volume")) {
-    const st = (await liveFor(box)).status || {};
+    const l = await liveFor(box);
+    let st = l.status || {};
+    // the box pushes on a change and every 15 s, so the status can be
+    // seconds old: a playing position moves on by its age, or the bar
+    // jumped back at every 2 s poll (field 2026-12-08)
+    if (path === "/status" && st.playing && typeof st.position === "number"
+        && typeof l.age_s === "number" && l.age_s > 0) {
+      st = Object.assign({}, st, { position: st.position + l.age_s });
+    }
     return path === "/status" ? st : { volume: st.volume == null ? null : st.volume };
   }
   const op = RELAY_OPS[method + " " + path];

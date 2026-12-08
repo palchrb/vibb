@@ -11,7 +11,8 @@ contracts/server/do_answers.json and remote_views.json:
     409 no-remote and 504 no-answer throw words naming the box; a path
     not in RELAY_OPS throws "Not available via the server" and asks
     nothing; the attached status feeds the card at once;
- 2. GET /status + GET /volume = ONE GET /boxes/<id>/live per poll;
+ 2. GET /status + GET /volume = ONE GET /boxes/<id>/live per poll; a
+    playing position moves on by the status's age_s (paused: not);
  3. the card when the box cannot be reached: greyed (.offline), "Not
     online · last seen ...", or "must be updated" for a box that is
     online but does not speak phase 4;
@@ -211,6 +212,18 @@ const since = (n) => calls.slice(n).map((c) => c.method + " " + c.path
   out.poll = since(n);
   out.pollTitle = $("#np-title").textContent;
   out.pollVol = $("#volume").value;
+  // a pushed status is seconds old: a playing position moves on by age_s
+  Date.now = () => realNow() + 12000;
+  LIVE.status = Object.assign({}, LIVE.status, { playing: true, position: 100,
+                                                 duration: 1800 });
+  LIVE.age_s = 12;
+  await t.pollStatus();
+  out.agedPlaying = $("#np-pos").textContent;
+  Date.now = () => realNow() + 14000;
+  LIVE.status = Object.assign({}, LIVE.status, { playing: false });
+  await t.pollStatus();
+  out.agedPaused = $("#np-pos").textContent;
+  LIVE.age_s = 3.4;
   // 3
   Date.now = () => realNow() + 20000;
   LIVE.online = false; LIVE.last_seen = NOW - 600;
@@ -315,6 +328,8 @@ else:
     # 2
     assert srv["poll"] == ["GET /boxes/bx1/live"], srv["poll"]
     assert srv["pollTitle"] == "Fra boksen" and srv["pollVol"] == 35, srv
+    assert srv["agedPlaying"] == "1:52", srv["agedPlaying"]   # 100 + 12 s
+    assert srv["agedPaused"] == "1:40", srv["agedPaused"]     # paused: as is
     print("2. /status + /volume = one GET /boxes/<id>/live OK")
     # 3
     assert "offline" in srv["offClass"].split(), srv["offClass"]

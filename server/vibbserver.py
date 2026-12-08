@@ -67,7 +67,8 @@ def _printable(s, n):
 # server/check.py can see a long-poll-length request survive the proxies.
 # Capped, and limited globally (behind a proxy every caller has the
 # proxy's address): a held request costs a thread.
-HOLD_MAX_S = 60
+# check.py tests the longest wait this server holds, plus a little
+HOLD_MAX_S = max(60, int(cfg.WAIT_S) + 10)
 HOLD_MAX_AT_ONCE = 2
 HOLD_MAX_PER_HOUR = 30
 
@@ -348,6 +349,18 @@ class SyncHandler(Base):
         self.send_json(200, {"version": version, "library": doc},
                        [("ETag", etag), ("Cache-Control", "no-cache")])
 
+    def _hold_s(self, q):
+        """How long this wait is held: the box's own t= (how long its
+        socket waits), never past VIBB_WAIT_S (what the proxies allow).
+        No t, or a bad one: LEGACY_WAIT_S, what boxes before t= expect."""
+        try:
+            t = float(self.q1(q, "t"))
+        except ValueError:
+            t = 0.0
+        if not 1 <= t <= 3600:          # also rules out nan
+            t = cfg.LEGACY_WAIT_S
+        return min(cfg.WAIT_S, t)
+
     def _wait(self, box, q):
         st = self.app.store
         given = self.q1(q, "v")
@@ -371,7 +384,7 @@ class SyncHandler(Base):
         # the answer carry `settings_rev` / `soloist_key_version`
         given_s = blank.get("s", [None])[0]
         given_k = blank.get("k", [None])[0]
-        deadline = time.monotonic() + cfg.WAIT_S
+        deadline = time.monotonic() + self._hold_s(q)
         began = rm.clock()
         token = rm.wait_begin(box, c)
         early = False
@@ -666,9 +679,15 @@ class PwaHandler(Base):
                 break
         else:
             return self.send_json(404, {"error": f"no box {box!r}"})
+        # age_s: how old the pushed status is, by the server's own clock
+        # (a phone's clock may be off). The box pushes on a change and
+        # every 15 s; the card moves a playing position on by this much
+        age_s = (round(max(0.0, self.app.remote.wall() - status_at), 2)
+                 if status_at else None)
         self.send_json(200, {"online": online, "last_seen": last_seen,
                              "remote": remote, "status": status,
-                             "status_at": status_at, "watching": watching},
+                             "status_at": status_at, "age_s": age_s,
+                             "watching": watching},
                        [("Cache-Control", "no-store")])
 
     def _wifi_view(self, box):
