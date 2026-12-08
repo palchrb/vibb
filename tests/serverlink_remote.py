@@ -302,7 +302,7 @@ ANSWER = [dict(WAIT4)]
 
 
 def fake_req(method, path, body=None, headers=None, ok=(200,),
-             ctype="application/json"):
+             ctype="application/json", timeout=None):
     sent.append((method, path.split("?")[0], path))
     if path.startswith("wait"):
         return 200, {}, json.dumps(ANSWER[0]).encode()

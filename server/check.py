@@ -7,7 +7,8 @@
   1. the sync address answers GET /api/box/v1/healthz with {"ok": true}
      over HTTPS, with a valid TLS certificate, and does not show the
      phone app;
-  2. a request held as long as the box's long-poll (GET hold?s=55)
+  2. a request held as long as the server holds a box's long-poll
+     (VIBB_WAIT_S from .env + 5 s, 55 s by default; GET hold?s=)
      comes back through every proxy - not a 502/504 or a reset;
   3. the phone app answers on its address (tailnet), in server mode;
   4. --public-ip-check: the phone port must NOT answer from the
@@ -184,28 +185,30 @@ def check_hold(rep, url, secs):
     rep.note(f"Holder en forespørsel i {secs:.0f} s, som boksens "
              "long-poll ...")
     wait = secs + 30
+    lim = f"{90 if secs <= 60 else int(secs) + 60}s"   # the proxy timeouts
     t0 = time.monotonic()
     try:
         st, body, _c = get(url, f"{BOX}hold?s={secs:g}", wait)
     except (TimeoutError, socket.timeout):
         rep.bad(f"Ingen svar etter {wait:.0f} s",
                 "en proxy holder forbindelsen uten å svare; sjekk Caddy "
-                "(`flush_interval -1`, `read_timeout 90s`) og L4-kanten")
+                f"(`flush_interval -1`, `read_timeout {lim}`) og L4-kanten")
         return
     except (OSError, http.client.HTTPException) as e:
         took = time.monotonic() - t0
         rep.bad(f"Den lange forespørselen ble brutt etter {took:.0f} s: "
                 f"{why(e, url, wait)}",
                 "som regel L4-kanten (OCI-noden) sin idle-timeout: sett den "
-                "over 90 s. Er den høy nok, se Caddy `read_timeout` "
-                "(90s, server/README.md)")
+                f"over {lim}. Er den høy nok, se Caddy `read_timeout` og "
+                f"`write_idle` ({lim}, server/README.md)")
         return
     took = time.monotonic() - t0
     if st in (502, 504):
         rep.bad(f"En proxy svarte {st} etter {took:.0f} s i stedet for å "
                 "vente",
-                "øk Caddy `read_timeout` (og `write_timeout`) til 90s i "
-                "reverse_proxy-blokken (server/README.md). Svarer den "
+                f"øk Caddy `read_timeout` (og `write_timeout`) til {lim} i "
+                "reverse_proxy-blokken, og `write_idle` i servers-blokken "
+                "(server/README.md). Svarer den "
                 f"fortsatt etter ~{took:.0f} s, er grensen der")
     elif st == 404:
         rep.bad("Serveren kjenner ikke /api/box/v1/hold (eldre versjon)",
@@ -221,7 +224,7 @@ def check_hold(rep, url, secs):
                 "/api/box/v1/* til port 3681")
     else:
         rep.ok(f"En forespørsel holdt i {took:.0f} s kom gjennom proxyene "
-               "(boksens long-poll er 50 s)")
+               "(like lenge som serveren holder boksens long-poll)")
 
 
 def check_pwa(rep, url, timeout):
@@ -276,8 +279,10 @@ def main(argv=None):
                     help="telefon-appens adresse (VIBB_PWA_URL)")
     ap.add_argument("--env", default=os.path.join(HERE, ".env"),
                     help="docker compose .env (default: server/.env)")
-    ap.add_argument("--hold", type=float, default=55,
-                    help="sekunder den lange forespørselen holdes (maks 60)")
+    ap.add_argument("--hold", type=float, default=None,
+                    help="sekunder den lange forespørselen holdes "
+                         "(standard: VIBB_WAIT_S i .env + 5, ellers 55; "
+                         "maks 300)")
     ap.add_argument("--timeout", type=float, default=10)
     ap.add_argument("--allow-http", action="store_true",
                     help="godta http:// for synk-adressen (tester)")
@@ -288,8 +293,13 @@ def main(argv=None):
     env = read_env(a.env)
     sync_url = (a.sync_url or env.get("VIBB_PUBLIC_URL") or "").rstrip("/")
     pwa_url = (a.pwa_url or env.get("VIBB_PWA_URL") or "").rstrip("/")
-    if not 0 < a.hold <= 60:
-        ap.error("--hold må være mellom 0 og 60")
+    if a.hold is None:
+        try:
+            a.hold = float(env.get("VIBB_WAIT_S") or 50) + 5
+        except ValueError:
+            a.hold = 55.0
+    if not 0 < a.hold <= 300:
+        ap.error("--hold må være mellom 0 og 300")
     rep = Report()
     print("vibb-server: sjekker oppsettet", flush=True)
     rep.note(f"synk-adresse: {sync_url or '(mangler)'}")

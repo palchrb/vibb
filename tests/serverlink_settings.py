@@ -87,7 +87,7 @@ SERVED = {"settings": ANS}
 
 
 def fake_req(method, path, body=None, headers=None, ok=(200,),
-             ctype="application/json"):
+             ctype="application/json", timeout=None):
     sent.append((method, path, body))
     if path.startswith("wait"):
         return 200, {}, json.dumps(WAIT).encode()

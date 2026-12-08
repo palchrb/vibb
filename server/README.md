@@ -61,7 +61,7 @@ VIBB_SERVER_DATA=/tmp/vibb-data VIBB_PWA_URL=http://localhost:3680 \
 | `VIBB_PUBLIC_URL` | | the sync address boxes use (`https://sync.example.com`) |
 | `VIBB_PWA_URL` | | the address phones open; goes into the box's pairing QR |
 | `VIBB_PWA_HOSTS` | host of `VIBB_PWA_URL`, `localhost`, `127.0.0.1`, `::1` | allowed `Host` names on the phone port (comma-separated, no port) |
-| `VIBB_WAIT_S` | `50` | long-poll length |
+| `VIBB_WAIT_S` | `50` | the longest a box's long-poll is held: what your proxies allow. A box asks for its own length (`t=`, 240 s) and gets the shorter; a box without `t=` gets at most 50 s. Raise to `240` once the proxies pass it (below) |
 | `VIBB_REMOTE_TIMEOUT_S` | `10` | phase 4a: how long a tap from the phone app lives (never queued past it) |
 | `VIBB_SPOTIFY_DEFAULT_CACHE` | `1` | a new Spotify entry's offline choice (others: 0) |
 | `VIBB_PROFILE_SYNC_S` | `21600` | follow-profile sections, every 6 h (and on change) |
@@ -72,18 +72,43 @@ VIBB_SERVER_DATA=/tmp/vibb-data VIBB_PWA_URL=http://localhost:3680 \
 ## The sync side behind a proxy
 
 The box holds one keep-alive connection with a long-poll on it
-(`GET /api/box/v1/wait`, up to `VIBB_WAIT_S` = 50 s). The proxy's read
-timeout must be longer than that, or every poll ends in a 502/504. Caddy
-(on the Proxmox host or a VM in front of the container; the OCI node is a
-layer-4 edge that passes TLS through to it):
+(`GET /api/box/v1/wait?...&t=240`). The server holds it for the shorter
+of the box's `t` and `VIBB_WAIT_S` (50 s by default). Every answer wakes
+the box's Wi-Fi radio from its power-save nap, so a long hold saves
+battery: with `VIBB_WAIT_S=240` a quiet box is woken by the link about
+once in four minutes instead of every 50 s. Commands from the phone app
+still answer the held wait at once.
+
+Every proxy on the way must let a quiet response sit that long, or every
+poll ends in a 502/504 or a cut connection. For 240 s: Caddy's
+`read_timeout`/`write_timeout` and the server-wide `write_idle` (1 min by
+default in Caddy 2.11+) at 5 min, and the L4 edge's idle timeout no
+shorter. A TCP keepalive probe every 15 s from the edge
+(caddy-l4's listener default) wakes the box's radio too: give it minutes.
+Then set `VIBB_WAIT_S=240` and run `server/check.py`, which holds a
+request `VIBB_WAIT_S` + 5 s.
+
+Caddy (on the Proxmox host or a VM in front of the container; the OCI
+node is a layer-4 edge that passes TLS through to it), for
+`VIBB_WAIT_S=240`:
+
+```caddyfile
+{
+	servers {
+		timeouts {
+			write_idle 5m
+		}
+	}
+}
+```
 
 ```caddyfile
 sync.example.com {
 	reverse_proxy 10.0.0.20:3681 {
 		transport http {
-			read_timeout 90s
-			write_timeout 90s
-			keepalive 120s
+			read_timeout 5m
+			write_timeout 5m
+			keepalive 6m
 		}
 		flush_interval -1
 	}
@@ -111,10 +136,11 @@ It checks, one ✓/✗ line each, with what to fix under a ✗:
 1. the sync address answers `GET /api/box/v1/healthz` with
    `{"ok": true}` over HTTPS, its TLS certificate is valid (and not
    within 14 days of running out), and it does not show the phone app;
-2. a request held 55 s (`GET /api/box/v1/hold?s=55`, longer than the
-   box's 50 s long-poll) comes back through every proxy. A 502/504 is
-   Caddy's `read_timeout`; a connection cut with no answer is usually the
-   L4 edge's idle timeout (set it above 90 s);
+2. a request held `VIBB_WAIT_S` + 5 s (55 s by default;
+   `GET /api/box/v1/hold?s=`, `--hold` to choose) comes back through
+   every proxy. A 502/504 is Caddy's `read_timeout`; a connection cut
+   with no answer is usually the L4 edge's idle timeout or Caddy's
+   `write_idle`;
 3. the phone app answers on its address, in server mode (a `403 host not
    allowed` means its name is missing from `VIBB_PWA_HOSTS`);
 4. `--public-ip-check`: the phone port must NOT answer from the internet.
@@ -194,9 +220,12 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
 - Unknown routes are `404` before auth; known ones are `401
   {"error": "unlinked"}` without a valid key.
 - `GET hold?s=<seconds>` (AM-187, for `check.py`): no key; waits `s`
-  (capped at 60), then `{"ok": true, "s"}`; `400` without a number. At
+  (capped at `VIBB_WAIT_S` + 10, at least 60), then `{"ok": true, "s"}`; `400` without a number. At
   most 2 held at once and 30 an hour, globally (`429`): a held request
   costs a thread.
+- `GET wait?t=<seconds>`: how long the box will wait (1-3600); held
+  for the shorter of it and `VIBB_WAIT_S`. Without it, or a bad one: at
+  most 50 s (boxes before `t=`).
 - `GET wait` without `v` answers at once. A box unlinked while its wait
   is held gets `401`. A box counts as online while a wait is held or
   for `VIBB_WAIT_S` + 30 s after its last request.

@@ -88,8 +88,14 @@ SERVER_FILE = os.environ.get("VIBB_SERVER_FILE", "/etc/vibb/server.json")
 LINK_STATE_FILE = os.path.join(STATE_DIR, "server-link.json")
 API = "/api/box/v1/"
 
-WAIT_S = float(os.environ.get("VIBB_LINK_WAIT_S", "50"))   # the server's long-poll
-SLACK_S = float(os.environ.get("VIBB_LINK_SLACK_S", "15"))  # socket timeout = wait + this
+# The long-poll the box asks for (t=). The server holds the shorter of
+# this and its own VIBB_WAIT_S (what the owner's proxies allow; 50 s
+# unless raised), so a longer ask is safe against any server. Long holds
+# are the battery's friend: each answer wakes the Wi-Fi radio from its
+# power-save nap (field tcpdump 2026-12-08).
+WAIT_S = float(os.environ.get("VIBB_LINK_WAIT_S", "240"))
+SLACK_S = float(os.environ.get("VIBB_LINK_SLACK_S", "15"))  # wait socket = wait + this
+REQ_TIMEOUT_S = float(os.environ.get("VIBB_LINK_REQ_TIMEOUT_S", "65"))  # every other request
 BACKOFF_S = (5, 15, 60, 300, 900)   # then 900 (the cap) for good
 JITTER = 0.2
 PAIR_POLL_S = float(os.environ.get("VIBB_PAIR_POLL_S", "3"))
@@ -322,9 +328,10 @@ class Conn:
         self.c = None
 
     def request(self, method, path, body=None, headers=None,
-                ctype="application/json"):
+                ctype="application/json", timeout=None):
         """-> (status, headers dict lower-case, bytes). path is relative
-        to the API prefix."""
+        to the API prefix. timeout: this request's socket timeout (the
+        long-poll's), else the connection's own."""
         h = {"Accept": "application/json"}
         if self.auth:
             h["Authorization"] = self.auth
@@ -338,6 +345,10 @@ class Conn:
             reused = self.c is not None
             if self.c is None:
                 self.c = self._open()
+            t = self.timeout if timeout is None else timeout
+            self.c.timeout = t              # used if it connects now
+            if self.c.sock is not None:
+                self.c.sock.settimeout(t)   # a reused connection
             try:
                 self.c.request(method, full, body=body, headers=h)
                 r = self.c.getresponse()
@@ -527,7 +538,7 @@ class Link:
         key = (cfg["url"], cfg["box_id"], cfg["key"])
         if self._conn_key != key:
             self._close()
-            self.conn = Conn(cfg["url"], WAIT_S + SLACK_S,
+            self.conn = Conn(cfg["url"], REQ_TIMEOUT_S,
                              auth=f"Bearer {cfg['box_id']}.{cfg['key']}")
             self._conn_key = key
             if self.remote is not None:
@@ -539,10 +550,10 @@ class Link:
     _req_what = None
 
     def _req(self, method, path, body=None, headers=None, ok=(200,),
-             ctype="application/json"):
+             ctype="application/json", timeout=None):
         self._req_at, self._req_what = time.monotonic(), path.split("?")[0]
         st, hdrs, data = self.conn.request(method, path, body, headers,
-                                           ctype=ctype)
+                                           ctype=ctype, timeout=timeout)
         if st == 401:
             raise Unlinked()
         if st not in ok:
@@ -683,7 +694,8 @@ class Link:
         c = "&c=1" if self.remote is not None else ""   # phase 4a
         t0 = time.monotonic()
         _st, _h, data = self._req(
-            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}{w}{c}")
+            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}"
+            f"&t={WAIT_S:g}{w}{c}", timeout=WAIT_S + SLACK_S)
         if len(self._hour["waits"]) < 2000:
             self._hour["waits"].append(time.monotonic() - t0)
         self._hour_line()

@@ -69,7 +69,13 @@ def _hosts():
 
 
 PWA_HOSTS = _hosts()
+# The longest a box's wait is held: as long as the owner's proxy chain
+# lets a quiet response sit (Caddy's write_idle, the edge's idle timeout).
+# A box asks for its own length (t=) and gets the shorter of the two.
 WAIT_S = float(os.environ.get("VIBB_WAIT_S", "50"))
+# A box that names no length was built for a 50 s hold (its socket gives
+# up at 65 s): it never gets more than this.
+LEGACY_WAIT_S = 50.0
 ALLOW_PRIVATE_FETCH = os.environ.get("VIBB_ALLOW_PRIVATE_FETCH") == "1"
 WEB_DIR = os.path.abspath(os.environ.get(
     "VIBB_WEB_DIR", os.path.join(REPO, "pi", "web")))
