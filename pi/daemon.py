@@ -4108,8 +4108,9 @@ def _sw_label():
 
 def _server_report():
     """The link's state report (PLAN-server.md), minus library_version and
-    covers (serverlink adds those). Local reads only: no secrets, no
-    SSIDs, nothing that wakes a radio."""
+    covers (serverlink adds those). Local reads only: no secrets, nothing
+    that wakes a radio. AM-188 (owner 2026-12-08): the NAMES of the saved
+    Wi-Fi networks and the one it is on, never a password."""
     try:
         import shutil
         du = shutil.disk_usage(paths.CACHE_DIR if os.path.isdir(paths.CACHE_DIR) else "/")
@@ -4146,7 +4147,26 @@ def _server_report():
         "host": _netmgmt.mdns_host(),
         "name": _box_name(),
         "retained": _serverlink.retained_usage(),
+        "wifi": _server_wifi_names(),
     }
+
+
+def _server_wifi_names():
+    """AM-188: {saved: [names], current: name|None} — NetworkManager's
+    saved profiles and the snapshot's network (the /system answer, kept
+    two minutes): process reads, no scan."""
+    try:
+        return {"saved": _netmgmt.saved_wifi(),
+                "current": _netmgmt.wifi_snapshot()[1] or None}
+    except Exception:
+        return None
+
+
+def _server_save_wifi(ssid, password, hidden):
+    """AM-188: a network from the server app -> a saved profile, as
+    POST /wifi/add does (no scan, no switch: no Bluetooth quiesce
+    needed). None = another Wi-Fi operation runs; the link tries again."""
+    return _netmgmt.wifi_add(ssid, password, hidden=hidden)
 
 
 def _link_net_ok():
@@ -7317,7 +7337,8 @@ def main():
     _library.SWEEP_DONE = _serverlink.note_sweep  # ... and hears after each sweep
     _serverlink.start(apply_library, _link_net_ok, _server_report,
                       busy=_sweep_busy_now,
-                      server_url=lambda: load_settings().get("server_url", ""))
+                      server_url=lambda: load_settings().get("server_url", ""),
+                      save_wifi=_server_save_wifi)   # AM-188
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
     _btcrash_start()
     # Settle the session verdict in its own thread. It used to hang off

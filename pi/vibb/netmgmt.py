@@ -60,6 +60,7 @@ _snap = {"at": 0.0, "val": None}
 
 def invalidate_snapshot():
     _snap["val"] = None
+    _saved["val"] = None
 
 
 def wifi_snapshot():
@@ -228,6 +229,22 @@ def _known_wifi_names():
         if ctype == "802-11-wireless":
             known.add(_nm_unescape(name))
     return known
+
+
+# AM-188: the saved networks' names for the server link's report. Same
+# rule as the snapshot: kept SNAP_TTL_S, dropped by every one of the
+# box's own Wi-Fi operations (they all invalidate the snapshot).
+_saved = {"at": 0.0, "val": None}
+
+
+def saved_wifi():
+    """The saved Wi-Fi profiles' names, sorted, the setup hotspot left
+    out. One NetworkManager read (no radio), cached; names only."""
+    now = time.monotonic()
+    if _saved["val"] is None or now - _saved["at"] > SNAP_TTL_S:
+        _saved["val"] = sorted(_known_wifi_names() - {HOTSPOT_CON})
+        _saved["at"] = now
+    return list(_saved["val"])
 
 
 def hotspot_active():
@@ -500,11 +517,19 @@ def _hotspot_profile_exists():
     return HOTSPOT_CON in [_nm_unescape(x) for x in out.splitlines()]
 
 
-def wifi_add(ssid, password=None):
+def wifi_add(ssid, password=None, hidden=False):
     """Save a network profile WITHOUT the network being in range —
     pre-provision the cabin/grandparent wifi before travelling there.
     NetworkManager auto-joins when it first sees it (and the auto-off
-    prober finds it too). None = busy."""
+    prober finds it too). None = busy.
+
+    Only writes a profile: no scan, no switch (a box on a network stays
+    on it; NM autoconnects only a device that has no connection), so it
+    needs no Bluetooth quiesce. `hidden` (AM-188, the server's networks):
+    the profile probes for the name, which a hidden network needs. Saved
+    already: the password (and hidden) are updated in place, so adding
+    the same network twice never makes a second profile; with nothing to
+    update the answer is not ok, with "known": True."""
     invalidate_snapshot()
     if not WIFI_LOCK.acquire(blocking=False):
         return None
@@ -513,17 +538,19 @@ def wifi_add(ssid, password=None):
             return {"ok": False,
                     "output": "WPA password must be 8-63 characters"}
         known = ssid in _known_wifi_names()
-        if known and password:
+        hide = ["802-11-wireless.hidden", "yes"] if hidden else []
+        if known and (password or hidden):
+            sec = ["802-11-wireless-security.key-mgmt", "wpa-psk",
+                   "802-11-wireless-security.psk", password] if password else []
             code, out = _nmcli("connection", "modify", "id", ssid,
-                               "802-11-wireless-security.key-mgmt", "wpa-psk",
-                               "802-11-wireless-security.psk", password,
-                               timeout=15)
-            action = "password updated"
+                               *sec, *hide, timeout=15)
+            action = "password updated" if password else "updated"
         elif known:
-            return {"ok": False, "output": f"{ssid!r} is already saved"}
+            return {"ok": False, "output": f"{ssid!r} is already saved",
+                    "known": True}
         else:
             args = ["connection", "add", "type", "wifi", "ifname", "wlan0",
-                    "con-name", ssid, "ssid", ssid]
+                    "con-name", ssid, "ssid", ssid, *hide]
             if password:
                 args += ["802-11-wireless-security.key-mgmt", "wpa-psk",
                          "802-11-wireless-security.psk", password]

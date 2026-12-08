@@ -14,6 +14,12 @@ server owns the library. Three parts:
   is standalone again.
 - first-link migration: the box's own library goes up once (`POST
   import`), its section logos first as covers.
+- Wi-Fi in advance (AM-188): the wait names the networks the parent
+  added in the server app for this box; each is fetched (`GET
+  wifi/<id>`), saved as a profile through the daemon's `save_wifi` (the
+  /wifi/add path: no scan, no switch) and confirmed (`POST wifi/<id>`),
+  after which the server deletes the password. The password goes no
+  further than that call: never logged, never sent back.
 
 The link's cost rules (PLAN-server.md) are this module's contract: it
 runs only while the box is on a network and not in hotspot, never wakes
@@ -62,6 +68,7 @@ NET_POLL_S = float(os.environ.get("VIBB_LINK_NET_POLL_S", "15"))
 BUSY_POLL_S = float(os.environ.get("VIBB_LINK_BUSY_POLL_S", "30"))
 COVER_MAX = 512 * 1024              # the server's cap on a cover PUT
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+WIFI_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def log(msg):
@@ -367,14 +374,20 @@ class Link:
     """The link thread's state and loop. `apply(lib)` is the daemon's
     apply path (the one PUT /library uses); `net_ok()` says the box is on
     a network and not in hotspot; `report()` gives the state report minus
-    library_version and covers; `busy()` is library.BUSY_CHECK's answer."""
+    library_version and covers; `busy()` is library.BUSY_CHECK's answer;
+    `save_wifi(ssid, password, hidden)` saves a network profile (the
+    daemon's, AM-188: {"ok", "known"?}, None = busy) — without it the
+    link asks for no networks."""
 
-    def __init__(self, apply, net_ok, report, busy=None, server_url=None):
+    def __init__(self, apply, net_ok, report, busy=None, server_url=None,
+                 save_wifi=None):
         self.apply = apply
         self.net_ok = net_ok
         self.report = report
         self.busy = busy or _library._busy
         self.server_url = server_url or (lambda: "")
+        self.save_wifi = save_wifi
+        self._wifi = ([], "")       # AM-188: the last wait's (ids, version)
         self.kicked = threading.Event()
         self.state = "standalone"
         self.last_ok = None
@@ -486,6 +499,7 @@ class Link:
             if v != self.version:
                 self.sync_library()
             self.sync_listings()
+            self.sync_wifi()
             if self._state_due():
                 self.send_state()
             self._ok()
@@ -515,8 +529,13 @@ class Link:
     def wait(self):
         v = urllib.parse.quote(self.version or "", safe="")
         lv = self._box_listings().lv or ""
+        # AM-188: w = the wifi_version of the last answer. A network that
+        # could not be saved yet (another Wi-Fi operation ran) keeps it
+        # the same, so the wait is held and the next turn tries again
+        w = ("&w=" + urllib.parse.quote(self._wifi[1], safe="")
+             if self.save_wifi else "")
         _st, _h, data = self._req(
-            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}")
+            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}{w}")
         d = _json(data)
         ver = d.get("version")
         if not isinstance(ver, str):
@@ -524,7 +543,47 @@ class Link:
         # AM-183: a server without listings leaves the box listing itself
         self._listing_map = ((d["listings"], d.get("listings_version"))
                              if isinstance(d.get("listings"), dict) else None)
+        ids, wv = d.get("wifi"), d.get("wifi_version")
+        self._wifi = (
+            [i for i in ids if isinstance(i, str) and WIFI_ID_RE.match(i)][:20]
+            if isinstance(ids, list) else [],
+            wv if isinstance(wv, str) and len(wv) <= 64 else "")
         return ver
+
+    def sync_wifi(self):
+        """AM-188: each network the last wait named -> GET wifi/<id> ->
+        save_wifi -> POST wifi/<id> {ok}. Saving twice (a confirm lost on
+        the way) updates the same profile. Busy (None): no confirm, the
+        next turn tries again. -> the ids confirmed."""
+        if self.save_wifi is None:
+            return []
+        done = []
+        for wid in self._wifi[0]:
+            st, _h, data = self._req("GET", f"wifi/{wid}", ok=(200, 404))
+            if st == 404:
+                continue                  # taken back, or saved already
+            item = _json(data)
+            ssid, hidden = item.get("ssid"), item.get("hidden")
+            pw = item.get("password")
+            if isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32 \
+                    and ssid.isprintable() and isinstance(hidden, bool) \
+                    and (pw is None or isinstance(pw, str)):
+                try:
+                    r = self.save_wifi(ssid, pw or None, hidden)
+                except Exception:  # noqa: BLE001 — its text may hold argv
+                    r = {"ok": False}
+                if r is None:
+                    continue              # another Wi-Fi operation: later
+                ok = bool(r.get("ok") or r.get("known"))
+            else:
+                ok = False
+            item = pw = None
+            self._req("POST", f"wifi/{wid}", {"ok": ok}, ok=(200, 404))
+            log(f"wifi {wid}: {'saved' if ok else 'could not be saved'}")
+            if ok:
+                self._force_state = True  # the server app shows it at once
+            done.append(wid)
+        return done
 
     def _box_listings(self):
         if self.listings is None:
@@ -726,6 +785,7 @@ class Link:
         _CFG["key"] = None
         _listings.forget()
         self.listings = self._listing_map = None
+        self._wifi = ([], "")
         self._close()
         self.failures = 0
         self.state = "revoked"
@@ -741,6 +801,7 @@ class Link:
         _CFG["key"] = None
         _listings.forget()
         self.listings = self._listing_map = None
+        self._wifi = ([], "")
         self.state = "unlinked"
         self.kick()          # the thread closes its connection and idles
         log("unlinked on the box — standalone")
@@ -844,10 +905,11 @@ class Pairing:
 LINK = None
 
 
-def start(apply, net_ok, report, busy=None, server_url=None):
+def start(apply, net_ok, report, busy=None, server_url=None, save_wifi=None):
     """The daemon's one link thread (idles while unlinked)."""
     global LINK
-    LINK = Link(apply, net_ok, report, busy=busy, server_url=server_url)
+    LINK = Link(apply, net_ok, report, busy=busy, server_url=server_url,
+                save_wifi=save_wifi)
     threading.Thread(target=LINK.run, daemon=True,
                      name="vibb-serverlink").start()
     return LINK
