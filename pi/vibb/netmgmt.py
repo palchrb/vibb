@@ -220,30 +220,57 @@ def _nm_unescape(s):
     return s.replace("\\\\", "\0").replace("\\:", ":").replace("\0", "\\")
 
 
-def _known_wifi_names():
-    _code, out = _nmcli("-t", "-f", "NAME,TYPE", "connection", "show",
+def _wifi_profiles():
+    """[(uuid, profile name, ssid)] for the saved Wi-Fi profiles, the
+    setup hotspot left out. A profile's NAME is not the network's: the
+    Wi-Fi typed into Raspberry Pi Imager arrives through netplan as
+    'netplan-wlan0-<SSID>' (field 2026-12-08), so the SSID is read from
+    each profile (no radio: NetworkManager's saved settings). A profile
+    whose SSID can't be read keeps its name as the best guess."""
+    _code, out = _nmcli("-t", "-f", "UUID,TYPE,NAME", "connection", "show",
                         timeout=10)
-    known = set()
+    profiles = []
     for line in out.splitlines():
-        name, _, ctype = line.rpartition(":")
-        if ctype == "802-11-wireless":
-            known.add(_nm_unescape(name))
-    return known
+        uuid, _, rest = line.partition(":")   # UUID, TYPE: never a ':'
+        ctype, _, name = rest.partition(":")
+        name = _nm_unescape(name)
+        if ctype != "802-11-wireless" or not uuid or name == HOTSPOT_CON:
+            continue
+        code, ssid = _nmcli("-g", "802-11-wireless.ssid", "connection",
+                            "show", "uuid", uuid, timeout=10)
+        ssid = _nm_unescape(ssid.strip()) if code == 0 else ""
+        profiles.append((uuid, name, ssid or name))
+    return profiles
 
 
-# AM-188: the saved networks' names for the server link's report. Same
-# rule as the snapshot: kept SNAP_TTL_S, dropped by every one of the
-# box's own Wi-Fi operations (they all invalidate the snapshot).
+def _known_wifi_names():
+    """The SSIDs of the saved networks (not the profiles' names)."""
+    return {ssid for _uuid, _name, ssid in _wifi_profiles()}
+
+
+def _uuids_for(ssid):
+    """The saved profiles for this network, the one named after it first
+    (the box's own), then any other (netplan's)."""
+    hits = [(name != ssid, uuid) for uuid, name, s in _wifi_profiles()
+            if s == ssid]
+    return [uuid for _other, uuid in sorted(hits)]
+
+
+# AM-188: the saved networks' names for the server link's report, kept
+# until one of the box's own Wi-Fi operations drops it (they all
+# invalidate the snapshot).
 _saved = {"at": 0.0, "val": None}
 
 
 def saved_wifi():
-    """The saved Wi-Fi profiles' names, sorted, the setup hotspot left
-    out. One NetworkManager read (no radio), cached; names only."""
-    now = time.monotonic()
-    if _saved["val"] is None or now - _saved["at"] > SNAP_TTL_S:
+    """The saved networks' SSIDs, sorted, the setup hotspot left out.
+    NetworkManager reads (no radio: one list plus one per profile),
+    cached until one of the box's own Wi-Fi operations drops the cache
+    (invalidate_snapshot) — the only way a profile comes or goes while
+    the daemon runs, so no timer re-reads it every few minutes."""
+    if _saved["val"] is None:
         _saved["val"] = sorted(_known_wifi_names() - {HOTSPOT_CON})
-        _saved["at"] = now
+        _saved["at"] = time.monotonic()
     return list(_saved["val"])
 
 
@@ -461,7 +488,10 @@ def wifi_connect(ssid, password=None):
         if password:
             code, out = _nmcli("dev", "wifi", "connect", ssid,
                                "password", password, timeout=75)
-        elif ssid in _known_wifi_names():
+        elif (uuids := _uuids_for(ssid)):
+            code, out = _nmcli("connection", "up", "uuid", uuids[0],
+                               timeout=75)
+        elif ssid in _known_wifi_names():   # read again: a race, a stub
             code, out = _nmcli("connection", "up", "id", ssid, timeout=75)
         else:
             code, out = _nmcli("dev", "wifi", "connect", ssid, timeout=75)
@@ -488,7 +518,7 @@ def wifi_connect(ssid, password=None):
         WIFI_LOCK.release()
 
 
-def _tune_profile(name):
+def _tune_profile(ssid):
     """Best-effort NM tuning for every profile the portal/PWA creates
     (install.sh does the same for profiles present at install time):
 
@@ -506,10 +536,13 @@ def _tune_profile(name):
       bgscan strip); dual-stack networks just use IPv4 there too.
 
     Both settle in one nmcli call. Older NM lacking a property exits
-    nonzero — fine, the box loses nothing either way."""
-    _nmcli("connection", "modify", "id", name,
-           "802-11-wireless.bgscan", "",
-           "ipv6.method", "disabled", timeout=10)
+    nonzero — fine, the box loses nothing either way. Every saved
+    profile for the network (netplan's too), by uuid; none found -> by
+    name, as before."""
+    for ref in [("uuid", u) for u in _uuids_for(ssid)] or [("id", ssid)]:
+        _nmcli("connection", "modify", *ref,
+               "802-11-wireless.bgscan", "",
+               "ipv6.method", "disabled", timeout=10)
 
 
 def _hotspot_profile_exists():
@@ -537,12 +570,14 @@ def wifi_add(ssid, password=None, hidden=False):
         if password is not None and not 8 <= len(password) <= 63:
             return {"ok": False,
                     "output": "WPA password must be 8-63 characters"}
-        known = ssid in _known_wifi_names()
+        uuids = _uuids_for(ssid)
+        known = bool(uuids) or ssid in _known_wifi_names()
+        ref = ("uuid", uuids[0]) if uuids else ("id", ssid)
         hide = ["802-11-wireless.hidden", "yes"] if hidden else []
         if known and (password or hidden):
             sec = ["802-11-wireless-security.key-mgmt", "wpa-psk",
                    "802-11-wireless-security.psk", password] if password else []
-            code, out = _nmcli("connection", "modify", "id", ssid,
+            code, out = _nmcli("connection", "modify", *ref,
                                *sec, *hide, timeout=15)
             action = "password updated" if password else "updated"
         elif known:
@@ -573,7 +608,11 @@ def wifi_forget(ssid):
     if not WIFI_LOCK.acquire(blocking=False):
         return None
     try:
-        code, out = _nmcli("connection", "delete", "id", ssid, timeout=15)
+        # every saved profile for the network: netplan's has another name
+        uuids = _uuids_for(ssid)
+        code, out = _nmcli("connection", "delete",
+                           *([x for u in uuids for x in ("uuid", u)]
+                             or ["id", ssid]), timeout=15)
         log(f"wifi forget {ssid!r} -> exit {code}")
         return {"ok": code == 0,
                 "output": "\n".join(out.splitlines()[-2:])}
