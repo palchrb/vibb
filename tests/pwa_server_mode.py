@@ -335,7 +335,11 @@ settings = html[html.index('<section id="tab-settings"'):]
 settings = settings[:settings.index("\n</section>")]
 cards = re.findall(r'<div class="card"([^>]*)>\s*<h2[^>]*>([^<]+)</h2>', settings)
 shown = [h for attrs, h in cards if "data-box-only" not in attrs]
-assert shown == ["Språk / Language", "Boxes", "Wi-Fi", "Storytel"], shown   # AM-188
+# AM-188: Wi-Fi; 4c: the chosen box's settings (shown once they have come)
+# and the server's Soloist key
+assert shown == ["Språk / Language", "Boxes", "Wi-Fi", "Screen", "Sound",
+                 "Power", "Wi-Fi saving", "Spotify", "Spotify (Soloist)",
+                 "Storytel"], shown
 assert 'id="boxes-card" data-server-only' in settings
 for i in ("box-picker", "srv-player", "up-box-link", "boxes-card",
           "srv-wifi-card"):

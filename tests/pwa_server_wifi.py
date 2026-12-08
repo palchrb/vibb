@@ -57,9 +57,12 @@ assert "if (!SERVER) return;" in load_fn
 assert re.findall(r'api\("([^"]+)"', load_fn) == ["/wifi?box="]
 assert "if (box !== BOX) return;" in load_fn, "a late answer for another box"
 tab = js[js.index('if (btn.dataset.tab === "settings" && SERVER) {'):]
-assert tab[:tab.index("}")].count("loadBoxes().then(loadWifi);") == 1
+tab = tab[:tab.index("\n    }")]
+assert tab.count("loadBoxes().then(() => { loadWifi();") == 1   # 4c: + settings
 refresh = fn("function refreshForBox()")
-assert 'if (!$("#tab-settings").hidden) loadWifi();' in refresh
+assert 'if (!$("#tab-settings").hidden) {' in refresh
+assert refresh[refresh.index('if (!$("#tab-settings").hidden) {'):].split(
+    "}")[0].count("loadWifi();") == 1
 boot = js[js.index("if (SERVER) {   // opened from a box's QR code"):]
 assert "loadWifi" not in boot, "not asked at boot"
 print("2. GET /wifi?box= only where the card is shown OK")

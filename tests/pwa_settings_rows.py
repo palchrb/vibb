@@ -45,8 +45,11 @@ for h in ("Screen", "Sound", "Power", "Wi-Fi saving", "Spotify"):
 assert "Settings" not in heads, "one card of eleven is what this replaced"
 group = {}
 for card in tab.split('<div class="card"')[1:]:
+    sids = re.findall(r'<select id="(set-[^"]+)"', card)
+    if not sids:
+        continue      # 4c: the server app's title card has no rows (and no fixed h2)
     h = re.search(r"<h2[^>]*>([^<]+)</h2>", card).group(1)
-    for sid in re.findall(r'<select id="(set-[^"]+)"', card):
+    for sid in sids:
         group[sid] = h
 assert group == {"set-screen": "Screen", "set-brightness": "Screen",
                  "set-kidnav": "Screen", "set-cap": "Sound",
@@ -81,7 +84,7 @@ for i in ("soloist-pair", "soloist-update", "soloist-advanced", "spotify-state")
 print("3. hidden is enforced in the settings tab OK")
 
 # 4. the key behind Advanced
-adv = tab[tab.index('<details class="more" id="soloist-advanced" hidden>'):]
+adv = tab[tab.index('<details class="more" id="soloist-advanced" hidden data-box-only>'):]
 adv = adv[:adv.index("</details>")]
 for i in ("soloist-key-form", "soloist-key", "btn-soloist-key-forget", "soloist-key-help"):
     assert f'id="{i}"' in adv and not re.search(rf'id="{i}"[^>]*\bhidden\b', adv), i

@@ -145,11 +145,18 @@
     </form>
     <p class="dim small" data-i18n>Each box saves it the next time it is on. Then the password is deleted here.</p>
   </div>
+  <!-- 4c: the cards below are the chosen box's settings, kept on the
+       server; the box takes a change the next time it is on, and a change
+       made on the box comes back here. -->
+  <div class="card" id="srv-settings-card" data-server-only hidden>
+    <h2 id="srv-settings-title"></h2>
+    <p id="srv-settings-note" class="dim small"></p>
+  </div>
   <!-- AM-175: one kind of row. The label takes what is left, the select
        is one fixed width — eleven selects used to have eleven widths
        (70-306 px) and the widest pushed its card off the screen. Grouped
        by what they are about, not one card of eleven. -->
-  <div class="card" data-box-only>
+  <div class="card" data-box-settings>
     <h2 data-i18n>Screen</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Screen off after</span></span>
@@ -174,7 +181,7 @@
       </select>
     </label>
   </div>
-  <div class="card" data-box-only>
+  <div class="card" data-box-settings>
     <h2 data-i18n>Sound</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Volume cap</span>
@@ -186,7 +193,7 @@
       </select>
     </label>
   </div>
-  <div class="card" data-box-only>
+  <div class="card" data-box-settings>
     <h2 data-i18n>Power</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Auto-off when idle</span></span>
@@ -212,7 +219,7 @@
       </select>
     </label>
   </div>
-  <div class="card" data-box-only>
+  <div class="card" data-box-settings>
     <h2 data-i18n>Wi-Fi saving</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Wi-Fi off when no known network</span></span>
@@ -248,7 +255,7 @@
     time on battery. Irrelevant when Wi-Fi is off entirely.</p>
     </details>
   </div>
-  <div class="card" data-box-only>
+  <div class="card" id="spotify-card" data-box-settings>
     <h2>Spotify</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Spotify cache size</span></span>
@@ -273,32 +280,34 @@
     <p id="bitrate-note-soloist" class="dim small" hidden data-i18n>The sound
     quality on this box follows the download quality you have chosen in
     the Spotify app (Settings → Audio quality → Download).</p>
-    <p id="spotify-current" class="dim">–</p>
-    <p id="spotify-state" class="dim small" hidden></p>
-    <div class="controls" id="soloist-pair" hidden>
+    <!-- 4c: in the server app this card shows the chosen box's two
+         Spotify settings only; the rest is the box's own page's -->
+    <p id="spotify-current" class="dim" data-box-only>–</p>
+    <p id="spotify-state" class="dim small" hidden data-box-only></p>
+    <div class="controls" id="soloist-pair" hidden data-box-only>
       <button id="btn-soloist-pair" data-i18n>Pair with the Spotify app</button>
     </div>
-    <div class="controls">
+    <div class="controls" data-box-only>
       <button id="btn-spotify-logout" data-i18n>Switch account</button>
     </div>
-    <details class="more">
+    <details class="more" data-box-only>
       <summary data-i18n>About switching account</summary>
       <p class="dim small" data-i18n>The box locks to one account so no passing phone can
     take it over. Switch account opens it briefly: pick the box under Devices
     in the Spotify app (same Wi-Fi) with the account you want — it logs in,
     stays remembered, and re-locks on its own.</p>
     </details>
-    <p id="soloist-version" class="dim small" hidden></p>
-    <p id="soloist-available" class="small" hidden></p>
-    <p id="soloist-rejected" class="small" hidden></p>
-    <div class="controls" id="soloist-update" hidden>
+    <p id="soloist-version" class="dim small" hidden data-box-only></p>
+    <p id="soloist-available" class="small" hidden data-box-only></p>
+    <p id="soloist-rejected" class="small" hidden data-box-only></p>
+    <div class="controls" id="soloist-update" hidden data-box-only>
       <button id="btn-soloist-update" data-i18n>Update Spotify now</button>
     </div>
-    <p id="soloist-asked" class="dim small" hidden></p>
+    <p id="soloist-asked" class="dim small" hidden data-box-only></p>
     <!-- the key is typed once in the box's life: on a Soloist box it is
          always reachable here, and opened by itself when the engine
          asks for one -->
-    <details class="more" id="soloist-advanced" hidden>
+    <details class="more" id="soloist-advanced" hidden data-box-only>
       <summary data-i18n>Advanced: the Soloist key</summary>
     <form id="soloist-key-form">
       <input id="soloist-key" type="password" placeholder="Soloist API key" data-i18n-placeholder
@@ -310,6 +319,21 @@
     developer dashboard by the account this box should play for (Premium).
     Saved on the box only; the engine restarts with it.</p>
     </details>
+  </div>
+  <!-- The Soloist key, set once here and given to every Soloist box, also
+       boxes linked later (owner 2026-12-08). Write-only: the server never
+       shows it again, only whether one is set. -->
+  <div class="card" id="srv-soloist-card" data-server-only>
+    <h2>Spotify (Soloist)</h2>
+    <p id="srv-soloist-state" class="dim small"></p>
+    <div id="srv-soloist-boxes"></div>
+    <form id="srv-soloist-form">
+      <input id="srv-soloist-key" type="password" placeholder="Soloist API key" data-i18n-placeholder
+             autocomplete="off" spellcheck="false">
+      <button type="submit" class="primary" data-i18n>Save key</button>
+      <button type="button" id="btn-srv-soloist-remove" class="danger" data-i18n>Remove key</button>
+    </form>
+    <p class="dim small" data-i18n>Kept on the server and given to every Soloist box the next time it is on, also boxes linked later. It is never shown again.</p>
   </div>
   <div class="card" id="storytel-card">
     <h2>Storytel</h2>

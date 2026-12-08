@@ -250,6 +250,8 @@ function redrawTexts() {
     renderBoxes();
     renderWifi();
     if (LIVE) { renderStatus(LIVE.status || {}); renderRemote(); }
+    renderSrvSettings();
+    renderSoloistKey();
   } else {
     renderLinkState();
     if ($("#link-banner")) { linkBanner(false); linkBanner(true); }
@@ -287,7 +289,8 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "library") { loadLibrary(); loadStorytelStatus(); }
     if (btn.dataset.tab === "player" && SERVER) pollStatus();   // holds the lease
     if (btn.dataset.tab === "settings" && SERVER) {
-      loadBoxes().then(loadWifi); loadStorytelStatus();
+      loadBoxes().then(() => { loadWifi(); loadSettings(); loadSoloistKey(); });
+      loadStorytelStatus();
     } else if (btn.dataset.tab === "settings") {
       loadSettings(); loadSystem(); loadBt(); loadStorytelStatus();
       loadSoloistUpdate(); loadServerLink();
@@ -2151,8 +2154,76 @@ async function addCheckedStorytel() {
 
 /* --- settings + system ---------------------------------------------------- */
 
+/* 4c: in the server app the same rows are the chosen box's settings, kept
+   on the server (GET/PUT /boxes/<id>/settings) and taken by the box the
+   next time it is on; a row the box has not taken yet says "Waiting for
+   <box>". The sync address (server_url) stays on the box's own page. */
+const SET_ROWS = [["#set-screen", "screen_timeout_s"],
+                  ["#set-brightness", "screen_brightness"],
+                  ["#set-cap", "volume_cap"],
+                  ["#set-idle", "idle_shutdown_min"],
+                  ["#set-spotcache", "spotify_cache_gb"],
+                  ["#set-bitrate", "spotify_bitrate"],
+                  ["#set-resume", "resume_window_h"],
+                  ["#set-kidnav", "simple_nav"],
+                  ["#set-wifioff", "wifi_auto_off_min"],
+                  ["#set-wifiprobe", "wifi_probe"],
+                  ["#set-psbt", "wifi_ps_bt_off"]];
+let SRV_SETTINGS = null;   // GET /boxes/<id>/settings for BOX
+
+function settingsPath() {
+  return SERVER ? "/boxes/" + encodeURIComponent(BOX.id) + "/settings" : "/settings";
+}
+
 async function loadSettings() {
-  const s = await api("/settings");
+  if (SERVER) {
+    const box = BOX;
+    let v = null;
+    if (box) {
+      try { v = await api(settingsPath()); } catch (e) { v = null; }
+    }
+    if (box !== BOX) return;          // another box was chosen meanwhile
+    SRV_SETTINGS = v;
+    renderSrvSettings();
+    return;
+  }
+  fillSettings(await api("/settings"));
+}
+
+function renderSrvSettings() {
+  if (!SERVER) return;
+  const v = SRV_SETTINGS;
+  const have = !!(BOX && v && v.values);
+  $("#srv-settings-card").hidden = !BOX;
+  document.querySelectorAll("[data-box-settings]").forEach((c) => { c.hidden = !have; });
+  if (!BOX) return;
+  $("#srv-settings-title").textContent = T("Settings for {box}", { box: BOX.name });
+  $("#srv-settings-note").textContent = !have
+    ? T("{box} has not sent its settings yet", { box: BOX.name })
+    : T("{box} takes a change the next time it is on.", { box: BOX.name });
+  if (!have) return;
+  fillSettings(v.values);
+  renderBitrateEngine(v.engine);
+  const waiting = Array.isArray(v.waiting) ? v.waiting : [];
+  for (const [id, key] of SET_ROWS) markWaiting(id, waiting.includes(key));
+}
+
+// until the chosen box's settings have come, the server app shows none
+if (SERVER) document.querySelectorAll("[data-box-settings]").forEach((c) => { c.hidden = true; });
+
+function markWaiting(id, on) {
+  const label = $(id).closest(".set-row").querySelector(".set-label");
+  let s = label.querySelector(".srv-wait");
+  if (!on) { if (s) s.remove(); return; }
+  if (!s) {
+    s = document.createElement("small");
+    s.className = "srv-wait hint";
+    label.appendChild(s);
+  }
+  s.textContent = T("Waiting for {box}", { box: BOX.name });
+}
+
+function fillSettings(s) {
   $("#set-screen").value = String(s.screen_timeout_s);
   $("#set-brightness").value = String(s.screen_brightness);
   $("#set-cap").value = String(s.volume_cap);
@@ -2166,24 +2237,25 @@ async function loadSettings() {
   $("#set-psbt").value = String(s.wifi_ps_bt_off || 0);
 }
 
-for (const [id, key] of [["#set-screen", "screen_timeout_s"],
-                         ["#set-brightness", "screen_brightness"],
-                         ["#set-cap", "volume_cap"],
-                         ["#set-idle", "idle_shutdown_min"],
-                         ["#set-spotcache", "spotify_cache_gb"],
-                         ["#set-bitrate", "spotify_bitrate"],
-                         ["#set-resume", "resume_window_h"],
-                         ["#set-kidnav", "simple_nav"],
-                         ["#set-wifioff", "wifi_auto_off_min"],
-                         ["#set-wifiprobe", "wifi_probe"],
-                         ["#set-psbt", "wifi_ps_bt_off"]]) {
+for (const [id, key] of SET_ROWS) {
   $(id).addEventListener("change", async () => {
     // a greyed control saves nothing: its stored value stays as it was
     if ($(id).disabled) return;
+    if (SERVER && !BOX) return;
+    const box = BOX;
     try {
-      await api("/settings", { method: "PUT",
+      const r = await api(settingsPath(), { method: "PUT",
         body: { [key]: Number($(id).value) } });
-      toast(T("Saved"));
+      if (SERVER) {
+        if (box !== BOX) return;
+        SRV_SETTINGS = r;
+        renderSrvSettings();
+        toast((r.waiting || []).includes(key)
+          ? T("Saved — {box} takes it the next time it is on", { box: box.name })
+          : T("Saved"));
+      } else {
+        toast(T("Saved"));
+      }
     } catch (e) { toast(e.message); }
   });
 }
@@ -2697,7 +2769,10 @@ function refreshForBox() {
   renderRemote();
   if (playerWatched()) pollStatus();
   loadLibrary().catch(() => {});
-  if (!$("#tab-settings").hidden) loadWifi();   // asked where it is shown
+  if (!$("#tab-settings").hidden) {             // asked where it is shown
+    loadWifi();
+    loadSettings();
+  }
   const own = document.querySelector('#add-sheet [data-pane="own"]');
   if (own && !own.hidden) loadMedia();
 }
@@ -2992,6 +3067,72 @@ $("#srv-wifi-form").addEventListener("submit", async (ev) => {
     toast(T("“{name}” is saved on the server", { name: ssid }));
   } catch (e) { toast(e.message); }
   loadWifi();
+});
+
+/* --- the Soloist key, from the server (owner 2026-12-08) --------------------
+   Set once here; the server keeps it and gives it to every Soloist box at
+   its next contact, also boxes linked later. Write-only: GET /soloist/key
+   says only whether one is set and when it changed, and per box what its
+   engine said and how it took the key. Pairing stays on the box's page. */
+let SRV_KEY = null;   // GET /soloist/key
+
+async function loadSoloistKey() {
+  if (!SERVER) return;
+  try { SRV_KEY = await api("/soloist/key"); } catch (e) { SRV_KEY = null; }
+  renderSoloistKey();
+}
+
+function keyLine(b) {
+  if (b.engine && b.engine !== "soloist") return [T("Not a Soloist box — it does not need the key"), ""];
+  if (b.waiting) return [T("Waiting for {box}", { box: b.name }), "hint"];
+  const r = b.key ? b.key.result : "";
+  if (r === "failed") return [T("Could not save the key on {box}", { box: b.name }), "trouble"];
+  if (r === "own") return [T("Uses a key set on the box itself"), ""];
+  const text = SPOTIFY_STATE_TEXT[b.soloist];
+  if (text) return [T(text), b.soloist === "offline" ? "" : "trouble"];
+  if (r === "applied") return [T("Has the key"), ""];
+  return ["", ""];
+}
+
+function renderSoloistKey() {
+  if (!SERVER) return;
+  const k = SRV_KEY || {};
+  $("#srv-soloist-state").textContent = k.set
+    ? T("A key is saved on the server (changed {date})",
+        { date: new Date(k.changed_at * 1000).toLocaleDateString() })
+    : T("No key on the server");
+  $("#btn-srv-soloist-remove").hidden = !k.set;
+  const list = $("#srv-soloist-boxes");
+  list.textContent = "";
+  for (const b of Array.isArray(k.boxes) ? k.boxes : []) {
+    const [note, cls] = keyLine(b);
+    list.appendChild(wifiRow(b.name, note, cls));
+  }
+}
+
+$("#srv-soloist-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const key = $("#srv-soloist-key").value.trim();
+  if (!key) { toast(T("Paste the API key first")); return; }
+  /* Shown ONCE, locally, before it leaves the phone: the server keeps it
+     and never sends it back to this app (the box's own rule). */
+  if (!confirm(T("Save this key in your password manager now:") + "\n\n  " + key
+               + "\n\n" + T("The server keeps it but never shows it again. Use this key?"))) return;
+  try {
+    SRV_KEY = await api("/soloist/key", { method: "POST", body: { api_key: key } });
+    $("#srv-soloist-key").value = "";
+    toast(T("Key saved — the Soloist boxes take it the next time they are on"));
+  } catch (e) { toast(e.message, 8000); }
+  renderSoloistKey();
+});
+
+$("#btn-srv-soloist-remove").addEventListener("click", async () => {
+  if (!confirm(T("Remove the key from the server and from the boxes that got it from here? Spotify stops on them until a new one is saved."))) return;
+  try {
+    SRV_KEY = await api("/soloist/key", { method: "POST", body: { api_key: "" } });
+    toast(T("Key removed"));
+  } catch (e) { toast(e.message, 8000); }
+  renderSoloistKey();
 });
 
 /* --- what needs the parent (AM-185) ----------------------------------------

@@ -673,6 +673,28 @@
     "Remove": "Fjern",
     "Pick at least one box": "Velg minst én boks",
     "“{name}” is saved on the server": "«{name}» er lagret på serveren",
+    // 4c: the chosen box's settings, kept on the server
+    "Settings for {box}": "Innstillinger for {box}",
+    "{box} has not sent its settings yet": "{box} har ikke sendt innstillingene sine ennå",
+    "{box} takes a change the next time it is on.": "{box} tar i bruk en endring neste gang den er på.",
+    "Saved — {box} takes it the next time it is on": "Lagret — {box} tar det i bruk neste gang den er på",
+    // the Soloist key, set once on the server
+    "Remove key": "Fjern nøkkel",
+    "Kept on the server and given to every Soloist box the next time it is on, also boxes linked later. It is never shown again.":
+      "Lagres på serveren og gis til hver Soloist-boks neste gang den er på, også bokser som kobles til senere. Den vises aldri igjen.",
+    "Not a Soloist box — it does not need the key": "Ikke en Soloist-boks — den trenger ikke nøkkelen",
+    "Could not save the key on {box}": "Kunne ikke lagre nøkkelen på {box}",
+    "Uses a key set on the box itself": "Bruker en nøkkel satt på selve boksen",
+    "Has the key": "Har nøkkelen",
+    "A key is saved on the server (changed {date})": "En nøkkel er lagret på serveren (endret {date})",
+    "No key on the server": "Ingen nøkkel på serveren",
+    "The server keeps it but never shows it again. Use this key?":
+      "Serveren tar vare på den, men viser den aldri igjen. Bruke denne nøkkelen?",
+    "Key saved — the Soloist boxes take it the next time they are on":
+      "Nøkkelen er lagret — Soloist-boksene tar den i bruk neste gang de er på",
+    "Remove the key from the server and from the boxes that got it from here? Spotify stops on them until a new one is saved.":
+      "Fjerne nøkkelen fra serveren og fra boksene som fikk den herfra? Spotify stopper på dem til en ny er lagret.",
+    "Key removed": "Nøkkelen er fjernet",
   };
 
   const LANGS = ["no", "en"];
