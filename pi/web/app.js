@@ -200,7 +200,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
       loadBoxes(); loadStorytelStatus();
     } else if (btn.dataset.tab === "settings") {
       loadSettings(); loadSystem(); loadBt(); loadStorytelStatus();
-      loadSoloistUpdate();
+      loadSoloistUpdate(); loadServerLink();
     }
   });
 });
@@ -1552,6 +1552,67 @@ async function loadStorytelStatus() {
   }
   renderStorytelManaged();
 }
+
+/* The box's own page: with or without a vibb server (AM-186). GET /server
+   is the link's state (never its key); the address is the settings key
+   server_url; unlinking needs no server. */
+let SERVER_LINK = null;
+async function loadServerLink() {
+  if (SERVER) return;
+  let r;
+  try { r = await api("/server"); } catch (e) { return; }
+  SERVER_LINK = r;
+  renderServerLink();
+}
+function renderServerLink() {
+  const r = SERVER_LINK;
+  if (!r) return;
+  const st = $("#server-state");
+  if (r.linked) {
+    st.textContent = r.last_ok
+      ? T("Linked · last contact {ago}", { ago: ago(r.last_ok) })
+      : T("Linked · no contact yet");
+  } else {
+    st.textContent = r.url ? T("Not linked") : T("Not in use: the box runs on its own");
+  }
+  const url = $("#server-url");
+  if (document.activeElement !== url) url.value = r.url || "";
+  url.disabled = !!r.linked;
+  $("#server-form").hidden = !!r.linked;
+  $("#server-how").hidden = !!r.linked || !r.url;
+  const pwa = typeof r.pwa === "string" && /^https?:\/\//i.test(r.pwa) ? r.pwa : "";
+  const a = $("#server-pwa");
+  a.hidden = !r.linked || !pwa;
+  if (pwa) a.href = pwa;
+  $("#btn-server-unlink").hidden = !r.linked;
+  if (!r.linked) $("#server-unlink-ask").hidden = true;
+}
+$("#server-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const v = $("#server-url").value.trim();
+  try {
+    await api("/settings", { method: "PUT", body: { server_url: v } });
+    toast(v ? T("Server address saved") : T("Server address removed"));
+    loadServerLink();
+  } catch (e) { toast(e.message, 6000); }
+});
+$("#btn-server-unlink").addEventListener("click", () => {
+  $("#server-unlink-ask").hidden = false;
+  $("#btn-server-unlink").hidden = true;
+});
+$("#btn-server-unlink-no").addEventListener("click", () => {
+  $("#server-unlink-ask").hidden = true;
+  $("#btn-server-unlink").hidden = false;
+});
+$("#btn-server-unlink-yes").addEventListener("click", async () => {
+  try {
+    SERVER_LINK = await api("/server/unlink", { method: "POST", body: {} });
+    toast(T("Unlinked: the box runs on its own"));
+    renderServerLink();
+    showManaged(null);
+    loadLibrary();
+  } catch (e) { toast(e.message, 6000); }
+});
 
 /* a linked box's own page: its Storytel login is the server's (the box's
    Storytel routes answer 409 managed-by-server), so no form here */

@@ -307,6 +307,31 @@
       sign-in accounts don't work here — use e-mail and password.</p>
     </details>
   </div>
+  <!-- AM-186: the box with or without a vibb server. The address is the
+       sync address (VIBB_SERVER= at install, or here); linking is done on
+       the box's screen (it shows the QR); unlinking works from here even
+       when the server is gone. -->
+  <div class="card" id="server-card" data-box-only>
+    <h2 data-i18n>Server</h2>
+    <p id="server-state" class="dim">–</p>
+    <form id="server-form">
+      <input id="server-url" type="url" placeholder="Server address (https://…)" data-i18n-placeholder
+             autocomplete="off" spellcheck="false">
+      <button type="submit" data-i18n>Save address</button>
+    </form>
+    <p id="server-how" class="dim small" hidden data-i18n>Link on the box: Settings → Link server.</p>
+    <div class="controls">
+      <a id="server-pwa" class="button" target="_blank" rel="noopener" hidden data-i18n>Open the server app</a>
+      <button id="btn-server-unlink" class="danger" hidden data-i18n>Unlink from server</button>
+    </div>
+    <div id="server-unlink-ask" hidden>
+      <p class="small" data-i18n>The box keeps its library and runs on its own. Storytel is logged in here again.</p>
+      <div class="controls">
+        <button id="btn-server-unlink-yes" class="danger" data-i18n>Unlink</button>
+        <button id="btn-server-unlink-no" data-i18n>Cancel</button>
+      </div>
+    </div>
+  </div>
   <div class="card" data-box-only>
     <h2 data-i18n>Bluetooth speaker</h2>
     <p id="bt-current" class="dim">–</p>
