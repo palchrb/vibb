@@ -362,8 +362,6 @@ for call in ('api("/playpause"', 'api("/next"', 'api("/prev"', 'api("/stop"',
         f"{call} must go through bapi"
 relay = dict(re.findall(r'"(POST /[a-z]+|GET /sonos\?fresh=1)": "([a-z]+\.[a-z]+)"',
                         js[js.index("const RELAY_OPS"):js.index("};", js.index("const RELAY_OPS"))]))
-sys.path.insert(0, os.path.join(REPO, "server"))
-os.environ.setdefault("VIBB_SERVER_DATA", "/nonexistent-vibb-test")
 src = open(os.path.join(REPO, "server", "remote.py"), encoding="utf-8").read()
 server_ops = set(re.findall(r'"((?:player|sonos)\.[a-z]+)"',
                             src[src.index("OPS = frozenset"):src.index("})", src.index("OPS = frozenset"))]))

@@ -27,7 +27,6 @@ docs/PLAN-server-phase4.md "4a - the command channel").
  9. GET /boxes says `remote`; GET timing (remote_views.json); removing a
     box forgets it; the hourly link line (the 24 h field log);
 10. the log carries op names and codes, never args, bodies or statuses."""
-import json
 import os
 import sys
 import threading
@@ -172,8 +171,11 @@ print("3. not delivered in 10 s: 504 delivered false, the slot emptied OK")
 # 4 -------------------------------------------------------------------------
 RM.boxes[a].seen -= 20
 t0 = time.monotonic()
-st, _h, got = pwa("POST", f"/boxes/{a}/do", {"op": "player.pause", "args": {}})
+assert RM.submit(a, "player.pause", {})[0] == 409
 assert time.monotonic() - t0 < 0.05, "offline must answer at once"
+t0 = time.monotonic()
+st, _h, got = pwa("POST", f"/boxes/{a}/do", {"op": "player.pause", "args": {}})
+assert time.monotonic() - t0 < 0.5, "... over HTTP too (slack for a busy host)"
 assert st == 409 and got["error"] == "offline", (st, got)
 same_shape(DO["answers"]["409 offline"], got, "do offline")
 assert isinstance(got["last_seen"], float)
@@ -328,7 +330,8 @@ assert pwa("GET", "/boxes/nosuchbox/live")[0] == 404
 RM.boxes[a].hour_at -= 3601
 th, w = wait_bg(A)
 th.join(5)
-assert f"link {a}: last hour" in LOG.getvalue() and "held" in LOG.getvalue()
+until(lambda: f"link {a}: last hour" in LOG.getvalue())   # after the answer
+assert "gaps over 5 s" in LOG.getvalue()
 C = link_box("Borte", "borte.local")
 c = box_id(C)
 box("GET", f"wait?v={box('GET', 'library', auth=C)[2]['version']}&c=1", auth=C)

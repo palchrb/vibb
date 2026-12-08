@@ -518,6 +518,8 @@ class Link:
             # never wakes Wi-Fi: wait for the network the box has anyway
             if self.conn is not None:
                 self._close()
+            if self.remote is not None:
+                self.remote.lease(0)     # no pushes off-network / in hotspot
             self.state = "offline"
             self._sleep(NET_POLL_S)
             return "offline"

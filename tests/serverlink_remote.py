@@ -33,6 +33,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -80,7 +81,7 @@ class Tee(io.TextIOBase):
 LOG = Tee(sys.stdout)
 sys.stdout = LOG
 import daemon  # noqa: E402
-from vibb import paths, remote, serverlink, token  # noqa: E402
+from vibb import remote, serverlink, token  # noqa: E402
 
 CLOCK = [1000.0]
 TOUCHED = []
@@ -213,9 +214,11 @@ assert set(daemon.REMOTE_OPS) == {
     "player.play", "player.playpause", "player.next", "player.prev",
     "player.pause", "player.resume", "player.stop", "player.shuffle",
     "player.volume", "player.seek", "player.output", "sonos.list"}
-sys.path.insert(0, os.path.join(REPO, "server"))
-import remote as server_remote  # noqa: E402  (the server's op names)
-assert set(daemon.REMOTE_OPS) == server_remote.OPS, \
+# the server's op names, read from its source (importing it would point
+# this process's vibb.* at the server's data dir)
+SRV = open(os.path.join(REPO, "server", "remote.py"), encoding="utf-8").read()
+SRV = SRV[SRV.index("OPS = frozenset"):SRV.index("})", SRV.index("OPS = frozenset"))]
+assert set(daemon.REMOTE_OPS) == set(re.findall(r'"([a-z]+\.[a-z]+)"', SRV)), \
     "the server relays exactly the ops the box runs"
 print("A. executor: 404/400/403 raw target, dedup, expired, busy-audio, "
       "one long op, 500, touch only for player.* OK")
@@ -332,6 +335,15 @@ plain = serverlink.Link(lambda lib: lib, lambda: True, lambda: {})
 plain._req = fake_req
 plain.wait()
 assert "c=1" not in sent[-1][2] and plain.remote is None
+# off-network or in hotspot: the lease ends (no push into nowhere)
+os.makedirs(os.path.dirname(serverlink.SERVER_FILE), exist_ok=True)
+serverlink.write_config({"url": "http://127.0.0.1:9", "box_id": "bx",
+                         "key": "KEY-SECRET-1", "imported": True})
+lk.remote.lease(30)
+lk.net_ok = lambda: False
+lk.kick()                                  # no 15 s sleep in the test
+assert lk.cycle() == "offline" and not lk.remote.watching()
+lk.net_ok = lambda: True
 # covers owed while BUSY: no PUT, no stall; sent once the radio is free
 ANSWER[0] = {"version": WAIT4["version"]}
 cov = os.path.join(TMP, "cover.jpg")
