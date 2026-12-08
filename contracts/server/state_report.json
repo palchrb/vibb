@@ -20,5 +20,6 @@
   "soloist": "ok",
   "host": "stua.local",
   "name": "stua",
-  "retained": {"count": 1, "bytes": 52428800}
+  "retained": {"count": 1, "bytes": 52428800},
+  "wifi": {"saved": ["Hjemme", "Mormor"], "current": "Hjemme"}
 }

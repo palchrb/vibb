@@ -11,6 +11,10 @@ Tables
                 wins) or 'lookup' (fetched when the link was added)
   pairs         pairing requests: name, host, sha256(S), state, wrong
                 proofs; rows stay a day so the hourly start limit counts
+  wifi          Wi-Fi networks waiting for a box (AM-188): name, hidden,
+                open, state 'pending' | 'failed'. The password is NOT
+                here: wifivault.py (secrets/wifi.json, 0600) until the
+                box confirms, then gone
 
 One connection, one lock: every read and write goes through Store.lock
 (an RLock), so a load->mutate->save never interleaves with another. No
@@ -28,10 +32,11 @@ import time
 
 import srvconfig as cfg
 import covers
+import wifivault
 from vibb import libdoc
 from vibb.spotify import is_spotify
 
-SCHEMA = 2
+SCHEMA = 3
 _MIGRATIONS = {
     1: [
         "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
@@ -60,12 +65,21 @@ _MIGRATIONS = {
              box_id TEXT NOT NULL, entry_id TEXT NOT NULL,
              PRIMARY KEY (box_id, entry_id))""",
     ],
+    # 3: Wi-Fi networks added in the server app for a box that may be off
+    # (AM-188), one row per box. The password lives in wifivault.
+    3: [
+        """CREATE TABLE wifi (
+             id TEXT PRIMARY KEY, box_id TEXT NOT NULL, ssid TEXT NOT NULL,
+             hidden INTEGER NOT NULL, open INTEGER NOT NULL,
+             state TEXT NOT NULL, added_at REAL NOT NULL)""",
+    ],
 }
 
 # What a state report may carry; anything else is dropped on arrival.
 REPORT_KEYS = ("library_version", "status", "covers", "media", "disk",
                "battery", "sw", "engine", "storytel", "soloist", "host",
-               "name", "retained")
+               "name", "retained", "wifi")
+WIFI_PENDING_MAX = 20      # waiting networks per box
 
 EMPTY_DOC = {"version": 1, "sections": []}
 
@@ -76,6 +90,23 @@ class Conflict(Exception):
 
 class RateLimited(Exception):
     pass
+
+
+def ssid_ok(ssid):
+    """1-32 bytes of UTF-8 (the 802.11 limit), no control characters."""
+    return (isinstance(ssid, str) and 1 <= len(ssid.encode()) <= 32
+            and ssid.isprintable())
+
+
+def wifi_report(raw):
+    """A report's `wifi` as kept: {saved: [names], current: name|None}
+    (names only - a box never sends a password), else None."""
+    if not isinstance(raw, dict):
+        return None
+    saved = raw.get("saved") if isinstance(raw.get("saved"), list) else []
+    cur = raw.get("current")
+    return {"saved": sorted({n for n in saved if ssid_ok(n)})[:50],
+            "current": cur if ssid_ok(cur) else None}
 
 
 def default_cache(target):
@@ -138,6 +169,8 @@ class Store:
         self.cond = threading.Condition()
         self.gen = 0
         self._held = {}     # box id -> long-polls being held right now
+        with self.lock:     # AM-188: no password outlives its delivery
+            wifivault.keep_only(self._wifi_pending_all())
 
     # --- plumbing ---------------------------------------------------------
     @contextlib.contextmanager
@@ -511,6 +544,10 @@ class Store:
                               (box_id,)).rowcount > 0
             db.execute("DELETE FROM ticks WHERE box_id=?", (box_id,))
             db.execute("DELETE FROM retained WHERE box_id=?", (box_id,))
+            wids = [r["id"] for r in db.execute(
+                "SELECT id FROM wifi WHERE box_id=?", (box_id,))]
+            db.execute("DELETE FROM wifi WHERE box_id=?", (box_id,))
+            wifivault.drop(wids)      # its waiting passwords go with it
         if gone:
             self.bump()   # its wait answers, and its next call is a 401
         return gone
@@ -536,6 +573,8 @@ class Store:
         entry covers (a box's wins). -> the cover hashes the server lacks,
         for entries in the shared document."""
         rep = {k: report[k] for k in REPORT_KEYS if k in report}
+        if "wifi" in rep:
+            rep["wifi"] = wifi_report(rep["wifi"])
         cmap = rep.get("covers") if isinstance(rep.get("covers"), dict) else {}
         cmap = {str(k)[:64]: v for k, v in cmap.items() if covers.is_sha(v)}
         rep["covers"] = cmap
@@ -564,6 +603,124 @@ class Store:
             raise KeyError(box_id)
         r = rows[0]
         return (json.loads(r["report"]) if r["report"] else {}), r["report_at"]
+
+    # --- Wi-Fi in advance (AM-188) ---------------------------------------------
+    def _wifi_pending_all(self):
+        return [r["id"] for r in self.db.execute(
+            "SELECT id FROM wifi WHERE state='pending'")]
+
+    def wifi_add(self, ssid, password, hidden, box_ids):
+        """A network for each of `box_ids`, waiting for the box's next
+        contact. The same name already waiting (or failed) for a box is
+        replaced: a mistyped password is fixed by adding it again.
+        ValueError: bad input (the text never holds the password);
+        KeyError: no such box. -> {box id: delivery id}."""
+        if not ssid_ok(ssid):
+            raise ValueError("ssid: 1-32 bytes, printable")
+        if password is not None and not (
+                isinstance(password, str) and 8 <= len(password) <= 63
+                and all(" " <= c <= "~" for c in password)):
+            raise ValueError("password: 8-63 printable ASCII characters "
+                             "(WPA), or none for an open network")
+        if not box_ids or len(set(box_ids)) != len(box_ids):
+            raise ValueError("boxes: one or more box ids")
+        now, out = time.time(), {}
+        with self.tx() as db:
+            for b in box_ids:      # every check before anything changes
+                if not db.execute("SELECT 1 FROM boxes WHERE id=?",
+                                  (b,)).fetchone():
+                    raise KeyError(b)
+                n = db.execute("SELECT COUNT(*) FROM wifi WHERE box_id=? "
+                               "AND state='pending' AND ssid!=?",
+                               (b, ssid)).fetchone()[0]
+                if n >= WIFI_PENDING_MAX:
+                    raise RateLimited(f"{WIFI_PENDING_MAX} networks are "
+                                      "waiting for that box already")
+            for b in box_ids:
+                old = [r["id"] for r in db.execute(
+                    "SELECT id FROM wifi WHERE box_id=? AND ssid=?", (b, ssid))]
+                db.execute("DELETE FROM wifi WHERE box_id=? AND ssid=?",
+                           (b, ssid))
+                wifivault.drop(old)
+                wid = secrets.token_hex(8)
+                db.execute("INSERT INTO wifi VALUES (?, ?, ?, ?, ?, "
+                           "'pending', ?)",
+                           (wid, b, ssid, int(bool(hidden)),
+                            int(password is None), now))
+                out[b] = wid
+            if password is not None:
+                wifivault.put({wid: password for wid in out.values()})
+        self.bump()                     # the boxes' waits answer now
+        cfg.log(f"wifi: a network waits for {len(out)} box(es)")
+        return out
+
+    def wifi_rows(self, box_id):
+        """The PWA's view of one box's deliveries: never a password."""
+        return [{"id": r["id"], "ssid": r["ssid"], "hidden": bool(r["hidden"]),
+                 "state": r["state"], "added_at": r["added_at"]}
+                for r in self._q("SELECT * FROM wifi WHERE box_id=? "
+                                 "ORDER BY added_at, ssid", (box_id,))]
+
+    def wifi_pending(self, box_id):
+        """The delivery ids waiting for this box, sorted (the wait's)."""
+        return sorted(r["id"] for r in self._q(
+            "SELECT id FROM wifi WHERE box_id=? AND state='pending'",
+            (box_id,)))
+
+    def wifi_item(self, box_id, wid):
+        """One waiting network for its own box, with the password (None
+        for an open network) - for the box's GET wifi/<id> only. None:
+        not waiting for this box."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT * FROM wifi WHERE id=? AND box_id=? AND "
+                "state='pending'", (wid, box_id)).fetchall()
+            if not rows:
+                return None
+            r = rows[0]
+            pw = None if r["open"] else wifivault.get(wid)
+            if pw is None and not r["open"]:
+                # its password was lost (a crash between the row and the
+                # file): it cannot be delivered - the app shows it failed
+                self.db.execute("UPDATE wifi SET state='failed' WHERE id=?",
+                                (wid,))
+                lost = True
+            else:
+                lost = False
+        if lost:
+            self.bump()
+            return None
+        return {"id": wid, "ssid": r["ssid"], "password": pw,
+                "hidden": bool(r["hidden"])}
+
+    def wifi_done(self, box_id, wid, ok):
+        """The box's answer: saved -> the row and the password go; not
+        saved -> the password goes, the row stays 'failed' for the app.
+        -> False when nothing was waiting (a confirm sent twice)."""
+        with self.tx() as db:
+            if not db.execute("SELECT 1 FROM wifi WHERE id=? AND box_id=? "
+                              "AND state='pending'", (wid, box_id)).fetchone():
+                return False
+            if ok:
+                db.execute("DELETE FROM wifi WHERE id=?", (wid,))
+            else:
+                db.execute("UPDATE wifi SET state='failed' WHERE id=?",
+                           (wid,))
+            wifivault.drop([wid])
+        self.bump()
+        cfg.log(f"wifi: box {box_id} {'saved' if ok else 'could not save'}"
+                f" network {wid}")
+        return True
+
+    def wifi_remove(self, wid):
+        """The app takes a waiting (or failed) network back. Idempotent."""
+        with self.tx() as db:
+            gone = db.execute("DELETE FROM wifi WHERE id=?",
+                              (wid,)).rowcount > 0
+            wifivault.drop([wid])
+        if gone:
+            self.bump()
+        return gone
 
     # --- pairing --------------------------------------------------------------
     def _pair(self, pair_id):

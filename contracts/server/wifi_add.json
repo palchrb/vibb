@@ -1,0 +1,9 @@
+{
+  "request": {
+    "ssid": "Hytta",
+    "password": "FAKE-not-a-real-password",
+    "hidden": false,
+    "boxes": ["0f1e2d3c4b5a6978"]
+  },
+  "answer": {"ok": true, "boxes": ["0f1e2d3c4b5a6978"]}
+}

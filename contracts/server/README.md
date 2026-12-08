@@ -9,7 +9,7 @@ Written by hand. A new file needs a row here and a test that reads it by name
 |---|---|---|---|
 | `pair_start.json` | `POST pair/start`: the request and the answer | box `serverlink.start_pairing`; server `_pair_start` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `import_request.json` | `POST import`: the box's library on first link, with `spotify_api` | box `Link.migrate` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
-| `state_report.json` | `POST state`: the box's report, incl. `retained` | box `Link.build_state` + `daemon._server_report` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
+| `state_report.json` | `POST state`: the box's report, incl. `retained` and `wifi` (names only, AM-188) | box `Link.build_state` + `daemon._server_report` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `library_answer.json` | `GET library`: one box's library, incl. `retain` | server `_library` (`store.box_doc`) | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `boxes_answer.json` | `GET /boxes` (phone app) | server `store.boxes`, `store.pending` | `tests/contract_server_answers.py`, `tests/pwa_attention.py` |
 | `ticks_answer.json` | `GET /ticks` (phone app) | server `store.all_ticks` | `tests/contract_server_answers.py` |
@@ -17,3 +17,8 @@ Written by hand. A new file needs a row here and a test that reads it by name
 | `listing_answer.json` | `GET listings/<id>` for an NRK entry: `{version, files}` (phase 2) | server `_listing` (`lister`) | `tests/server_listings.py` |
 | `listing_answer_feed.json` | `GET listings/<id>` for an RSS entry (phase 2) | server `_listing` (`lister`) | `tests/server_listings.py` |
 | `storytel_token_answers.json` | `POST storytel/token`: every answer by status (phase 3) | server `_storytel_token` | `tests/server_storytel_token.py`, `tests/storytel_server_token.py` |
+| `wait_answer_wifi.json` | `GET wait?v=&l=&w=`: with `wifi` and `wifi_version` (AM-188) | server `_wait` | `tests/server_wifi.py`, `tests/serverlink_wifi.py` |
+| `wifi_item_answer.json` | `GET wifi/<id>`: one waiting network with its (fake) password (AM-188) | server `_wifi_get` (`store.wifi_item`) | `tests/server_wifi.py`, `tests/serverlink_wifi.py` |
+| `wifi_done.json` | `POST wifi/<id>`: the box's `{ok}` and the answer (AM-188) | box `Link.sync_wifi`; server `_wifi_done` | `tests/server_wifi.py`, `tests/serverlink_wifi.py` |
+| `wifi_add.json` | `POST /wifi` (phone app): the request and the write-only answer (AM-188) | PWA `#srv-wifi-form`; server `_wifi_add` | `tests/server_wifi.py`, `tests/pwa_server_wifi.py` |
+| `wifi_answer.json` | `GET /wifi?box=` (phone app): known names, waiting networks (AM-188) | server `_wifi_view` | `tests/server_wifi.py`, `tests/pwa_server_wifi.py` |

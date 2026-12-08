@@ -115,7 +115,9 @@ Everything lives in `./data`:
   their keys), ticks, entry covers, pairings
 - `covers/<sha256>.jpg`: content-addressed pictures
 - `secrets/` (0700): `storytel.json` (the Storytel login),
-  `spotify-api.json` (the Spotify app credentials, from the first box)
+  `spotify-api.json` (the Spotify app credentials, from the first box),
+  `wifi.json` (Wi-Fi passwords waiting for a box, AM-188; gone once
+  each box has answered, absent when nothing waits)
 - `state/` (0700): the Storytel session
 - `cache/`: what lookups downloaded (can be deleted)
 
@@ -129,8 +131,9 @@ tar czf vibb-server-$(date +%F).tgz -C data vibb-backup.db covers secrets
 ```
 
 or stop the container (`docker compose stop`), copy `data/`, start it.
-The backup holds the Storytel password and the Spotify secret: keep it
-where the box backups are.
+The backup holds the Storytel password and the Spotify secret, and the
+password of any Wi-Fi network still waiting for a box: keep it where the
+box backups are.
 
 ## Tests
 
@@ -141,6 +144,7 @@ python3 tests/server_pwa.py
 python3 tests/server_netguard.py
 python3 tests/server_remove_box.py
 python3 tests/server_check.py
+python3 tests/server_wifi.py
 ```
 
 Each starts the server in-process on ephemeral ports with a temp data dir
@@ -178,8 +182,10 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
 - `GET wait` without `v` answers at once. A box unlinked while its wait
   is held gets `401`. A box counts as online while a wait is held or
   for `VIBB_WAIT_S` + 30 s after its last request.
-- `POST state`: only the contract's keys are kept (anything else, e.g.
-  an SSID, is dropped). `host` updates the box's host; `name` does not
+- `POST state`: only the contract's keys are kept (anything else is
+  dropped). `wifi` keeps only `{saved: [names], current}`: names that
+  are 1-32 bytes and printable, sorted, at most 50; anything else in it
+  is dropped (AM-188). `host` updates the box's host; `name` does not
   rename the box (the name from pairing or from `rename` wins). `need`
   = the report's cover hashes, for entries in the shared document, that
   the server does not have.
@@ -187,6 +193,19 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
   PNG (`400` otherwise); the file is `<sha>.jpg` either way and served
   with the type its bytes have.
 - Both ports speak HTTP/1.1 keep-alive.
+
+**Wi-Fi in advance (AM-188)**
+- The password is in `secrets/wifi.json` (`wifivault.py`), never in
+  `vibb.db`; one copy per box it waits for, so each box's answer deletes
+  its own. Why not the database or encryption: `docs/PLAN-server.md`.
+- `POST /wifi`: the name is trimmed; `password: ""` is an open network.
+  The same name already waiting (or failed) for a box is replaced, so a
+  mistyped password is fixed by adding it again; replacing does not
+  count toward the 20 per box.
+- `GET wait` with `w`: `wifi` holds `pending` ids only (a failed one is
+  the app's to show, not the box's to fetch again).
+- `POST wifi/<id>` takes `{ok: bool}` and nothing else of the box's;
+  `400` without a bool.
 
 **Import / merge**
 - For a section the server has: its name, picture and `spotify_user`

@@ -43,6 +43,14 @@ BOX_PREFIX = "/api/box/v1/"
 MODE_META = b'<meta name="vibb-mode" content="server">'
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _ID = r"[A-Za-z0-9_-]{1,64}"
+_WIFI_ID = r"[0-9a-f]{16}"
+
+
+def wifi_version(ids):
+    """AM-188: the wait's `wifi_version` - "" when nothing waits, so a
+    box with nothing to fetch sends w= and its wait is held."""
+    return hashlib.sha256(",".join(ids).encode()).hexdigest()[:16] \
+        if ids else ""
 
 
 def _printable(s, n):
@@ -248,6 +256,10 @@ class SyncHandler(Base):
         if handler is None and method == "GET":
             m = re.fullmatch(r"listings/([0-9a-f]{8})", p)   # AM-183
             handler = self._listing if m else None
+        if handler is None and method in ("GET", "POST"):
+            m = re.fullmatch(f"wifi/({_WIFI_ID})", p)        # AM-188
+            handler = (self._wifi_get if method == "GET"
+                       else self._wifi_done) if m else None
         if handler is None:
             return self.send_json(404, {"error": "not found"})
         box = self.app.store.auth(self.headers.get("Authorization"))
@@ -335,8 +347,12 @@ class SyncHandler(Base):
         # empty). Only then does the answer carry `listings`; a box that
         # sends no `l` (phase 1) gets the phase-1 answer, never woken by
         # a listing
-        given_l = urllib.parse.parse_qs(urllib.parse.urlsplit(
-            self.path).query, keep_blank_values=True).get("l", [None])[0]
+        blank = urllib.parse.parse_qs(urllib.parse.urlsplit(
+            self.path).query, keep_blank_values=True)
+        given_l = blank.get("l", [None])[0]
+        # AM-188: `w` = the wifi_version the box has (may be empty); only
+        # then does the answer carry `wifi`, the networks waiting for it
+        given_w = blank.get("w", [None])[0]
         deadline = time.monotonic() + cfg.WAIT_S
         st.hold(box, +1)
         try:
@@ -350,10 +366,15 @@ class SyncHandler(Base):
                     out["listings"] = self.app.lister.box_map(
                         st.all_ticks().get(box) or [])
                     out["listings_version"] = map_version(out["listings"])
+                if given_w is not None:
+                    out["wifi"] = st.wifi_pending(box)
+                    out["wifi_version"] = wifi_version(out["wifi"])
                 left = deadline - time.monotonic()
                 if version != given or left <= 0 or (
                         given_l is not None
-                        and out["listings_version"] != given_l):
+                        and out["listings_version"] != given_l) or (
+                        given_w is not None
+                        and out["wifi_version"] != given_w):
                     return self.send_json(200, out)
                 st.wait_gen(gen, left)
         finally:
@@ -376,6 +397,29 @@ class SyncHandler(Base):
             return
         code, obj = storytel_token.DESK.answer(box, body)
         self.send_json(code, obj, [("Cache-Control", "no-store")])
+
+    def _wifi_get(self, box, wid):
+        """AM-188: one network waiting for this box, password included.
+        The only answer that carries a Wi-Fi password: never cached,
+        never logged."""
+        item = self.app.store.wifi_item(box, wid)
+        if item is None:
+            return self.send_json(404, {"error": "not waiting"},
+                                  [("Cache-Control", "no-store")])
+        self.send_json(200, item, [("Cache-Control", "no-store")])
+
+    def _wifi_done(self, box, wid):
+        """AM-188: the box saved it ({"ok": true}) or could not
+        ({"ok": false}); the password is deleted either way. 404: nothing
+        was waiting (a confirm sent twice) - the box is done either way."""
+        body = self.json_body(cfg.CAP_SMALL, empty_ok=False)
+        if body is None:
+            return
+        if not isinstance(body.get("ok"), bool):
+            return self.send_json(400, {"error": "ok (bool) required"})
+        if not self.app.store.wifi_done(box, wid, body["ok"]):
+            return self.send_json(404, {"error": "not waiting"})
+        self.send_json(200, {"ok": True})
 
     def _cover_put(self, box, sha):
         ct = (self.headers.get("Content-Type") or "").split(";")[0]
@@ -496,6 +540,10 @@ class PwaHandler(Base):
                          "files": m.get("files"), "bytes": m.get("bytes")}
                         for m in media if isinstance(m, dict)],
                     "free": disk.get("free"), "floor": 0})
+        elif path == "/wifi":
+            box = self._box_param(q)
+            if box:
+                self._wifi_view(box)
         elif path == "/boxes":
             self.send_json(200, {"boxes": st.boxes(),
                                  "pending": st.pending()})
@@ -509,6 +557,17 @@ class PwaHandler(Base):
             pass
         else:
             self.send_json(404, {"error": "not found"})
+
+    def _wifi_view(self, box):
+        """AM-188: the chosen box's networks: the names its last report
+        gave, and what waits for it here. Never a password."""
+        rep, at = self.app.store.report(box)
+        w = rep.get("wifi") if isinstance(rep.get("wifi"), dict) else None
+        self.send_json(200, {
+            "saved": w["saved"] if w else None,
+            "current": w["current"] if w else None,
+            "as_of": at if w else None,
+            "pending": self.app.store.wifi_rows(box)})
 
     def _index(self):
         try:
@@ -643,6 +702,12 @@ class PwaHandler(Base):
                 return self.send_json(400, {"error": "pair_id and s required"})
             code, obj = st.pair_approve(pair_id, str(body["s"]))
             return self.send_json(code, obj)
+        if path == "/wifi":
+            return self._wifi_add(body)
+        m = re.fullmatch(f"/wifi/({_WIFI_ID})/remove", path)
+        if m:
+            st.wifi_remove(m.group(1))
+            return self.send_json(200, {"ok": True})
         m = re.fullmatch(f"/pair/({_ID})/deny", path)
         if m:
             if st.pair_deny(m.group(1)):
@@ -673,6 +738,30 @@ class PwaHandler(Base):
             except KeyError:
                 return self.send_json(404, {"error": f"no box {box!r}"})
         self.send_json(404, {"error": "not found"})
+
+    def _wifi_add(self, body):
+        """AM-188: {ssid, password?, hidden?, boxes: [ids]} -> waits for
+        each box's next contact. Write-only: the answer never carries the
+        password, and no error text does either."""
+        ssid, pw = body.get("ssid"), body.get("password")
+        hidden, boxes = body.get("hidden", False), body.get("boxes")
+        if isinstance(ssid, str):
+            ssid = ssid.strip()
+        if pw == "":
+            pw = None
+        if not isinstance(hidden, bool) or not isinstance(boxes, list) \
+                or not all(isinstance(b, str) for b in boxes):
+            return self.send_json(400, {"error": "hidden (bool) and boxes "
+                                        "(a list of box ids) required"})
+        try:
+            ids = self.app.store.wifi_add(ssid, pw, hidden, boxes)
+        except ValueError as e:
+            return self.send_json(400, {"error": str(e)})
+        except KeyError as e:
+            return self.send_json(404, {"error": f"no box {e.args[0]!r}"})
+        except RateLimited as e:
+            return self.send_json(429, {"error": str(e)})
+        self.send_json(200, {"ok": True, "boxes": sorted(ids)})
 
     def _section_logo(self, body):
         sid = str(body.get("id") or "")
