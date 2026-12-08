@@ -1,0 +1,208 @@
+# vibb-server
+
+The shared library and the phone app on an always-on host (phase 1 of
+`docs/PLAN-server.md`, row AM-179). Python 3.11 stdlib (Pillow optional),
+one SQLite file, two plain-HTTP ports. TLS and exposure are the owner's
+proxy's job.
+
+| Port | Bind (env) | What | Exposure |
+|---|---|---|---|
+| 3681 | `VIBB_SYNC_BIND` | box API, `/api/box/v1/...` | public, behind the owner's proxy (`VIBB_PUBLIC_URL`) |
+| 3680 | `VIBB_PWA_BIND` | the phone app (`pi/web`, server mode) | tailnet only (`VIBB_PWA_URL`) |
+
+The phone port has no login: whoever reaches it manages the library and
+approves boxes. Keep it off the internet.
+
+## Setup
+
+```sh
+cd server
+cp .env.example .env            # edit the addresses and host names
+mkdir -p data && sudo chown 10001:10001 data
+docker compose up -d --build
+docker compose logs -f          # "vibb-server: box API on 0.0.0.0:3681, ..."
+```
+
+The image is built from the repo root (`context: ..`) and copies only
+`pi/vibb`, `pi/web` and `server`. It runs as uid 10001 with a read-only
+root filesystem, `/tmp` on tmpfs and `./data` as `/data`. The healthcheck
+asks `GET /api/box/v1/healthz`.
+
+Without docker (development):
+
+```sh
+VIBB_SERVER_DATA=/tmp/vibb-data VIBB_PWA_URL=http://localhost:3680 \
+  python3 server/vibbserver.py
+```
+
+### Environment
+
+| Variable | Default | |
+|---|---|---|
+| `VIBB_SERVER_DATA` | `/data` | `vibb.db`, `covers/`, `secrets/`, `state/`, `cache/` |
+| `VIBB_SYNC_BIND` | `0.0.0.0:3681` | box API |
+| `VIBB_PWA_BIND` | `0.0.0.0:3680` | phone app |
+| `VIBB_PUBLIC_URL` | | the sync address boxes use (`https://sync-pi.vibb.me`) |
+| `VIBB_PWA_URL` | | the address phones open; goes into the box's pairing QR |
+| `VIBB_PWA_HOSTS` | host of `VIBB_PWA_URL`, `localhost`, `127.0.0.1`, `::1` | allowed `Host` names on the phone port (comma-separated, no port) |
+| `VIBB_WAIT_S` | `50` | long-poll length |
+| `VIBB_SPOTIFY_DEFAULT_CACHE` | `1` | a new Spotify entry's offline choice (others: 0) |
+| `VIBB_PROFILE_SYNC_S` | `21600` | follow-profile sections, every 6 h (and on change) |
+| `VIBB_ALLOW_PRIVATE_FETCH` | | `1` turns the SSRF guard off. Tests only |
+| `VIBB_PROBE_ADDR` | `1.1.1.1:443` | the box modules' "is there internet" probe, which `/lookup` asks first |
+| `VIBB_SYNC_PUBLISH`, `VIBB_PWA_PUBLISH` | `3681`, `127.0.0.1:3680` | compose port mappings on the host |
+
+## The sync side behind a proxy
+
+The box holds one keep-alive connection with a long-poll on it
+(`GET /api/box/v1/wait`, up to `VIBB_WAIT_S` = 50 s). The proxy's read
+timeout must be longer than that, or every poll ends in a 502/504. Caddy
+(on the Proxmox host or a VM in front of the container; the OCI node is a
+layer-4 edge that passes TLS through to it):
+
+```caddyfile
+sync-pi.vibb.me {
+	reverse_proxy 10.0.0.20:3681 {
+		transport http {
+			read_timeout 90s
+			write_timeout 90s
+			keepalive 120s
+		}
+		flush_interval -1
+	}
+}
+```
+
+Only `/api/box/v1/*` is served on that port; nothing else needs to pass.
+The phone port stays on the tailnet: publish it on the host's tailnet IP
+(`VIBB_PWA_PUBLISH=100.x.y.z:3680`) or put `tailscale serve` in front
+for HTTPS, and list the names phones use in `VIBB_PWA_HOSTS`.
+
+## Data and backup
+
+Everything lives in `./data`:
+
+- `vibb.db` (+ `-wal`, `-shm`): the library, the boxes (only SHA-256 of
+  their keys), ticks, entry covers, pairings
+- `covers/<sha256>.jpg`: content-addressed pictures
+- `secrets/` (0700): `storytel.json` (the Storytel login),
+  `spotify-api.json` (the Spotify app credentials, from the first box)
+- `state/` (0700): the Storytel session
+- `cache/`: what lookups downloaded (can be deleted)
+
+Back up `./data` whole. For a consistent copy while running, take the
+database with SQLite's online backup and the rest with a plain copy:
+
+```sh
+docker compose exec vibb-server python -c \
+  "import sqlite3; s = sqlite3.connect('/data/vibb.db'); d = sqlite3.connect('/data/vibb-backup.db'); s.backup(d)"
+tar czf vibb-server-$(date +%F).tgz -C data vibb-backup.db covers secrets
+```
+
+or stop the container (`docker compose stop`), copy `data/`, start it.
+The backup holds the Storytel password and the Spotify secret: keep it
+where the box backups are.
+
+## Tests
+
+```sh
+python3 tests/server_pairing.py
+python3 tests/server_sync.py
+python3 tests/server_pwa.py
+python3 tests/server_netguard.py
+```
+
+Each starts the server in-process on ephemeral ports with a temp data dir
+(`tests/server_harness.py`); no outside network.
+
+## Contract notes
+
+Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
+
+**Pairing**
+- `h` = SHA-256 hex of S, where S is the 16 Crockford characters,
+  upper case, no separators. The server takes `proof` (on
+  `GET pair/<id>`) and `s` (on `POST /link`) with spaces and dashes
+  removed and upper-cased before hashing (no I/L/O substitution).
+- `POST pair/start`: `name` (1-64 printable chars) and a 64-hex `h` are
+  required (400 otherwise); `host` may be empty. The limits are global,
+  not per address (behind a proxy every box has the proxy's address):
+  at most 5 pending (waiting or approved, not expired) and 20 starts in
+  the last hour, else `429 {"error"}`.
+- `POST /link` with a wrong code: `403`, and it counts toward the 5
+  wrong proofs that drop the pairing. A pairing can be approved only
+  while waiting; `404` otherwise (expired, denied, dropped, unknown).
+- The box row and its key are made when the approved pairing is
+  collected; the key is returned once and only its SHA-256 is stored.
+- `GET /boxes` `pending` lists waiting pairings only (not approved,
+  not yet collected ones).
+
+**Box API**
+- Unknown routes are `404` before auth; known ones are `401
+  {"error": "unlinked"}` without a valid key.
+- `GET wait` without `v` answers at once. A box unlinked while its wait
+  is held gets `401`. A box counts as online while a wait is held or
+  for `VIBB_WAIT_S` + 30 s after its last request.
+- `POST state`: only the contract's keys are kept (anything else, e.g.
+  an SSID, is dropped). `host` updates the box's host; `name` does not
+  rename the box (the name from pairing or from `rename` wins). `need`
+  = the report's cover hashes, for entries in the shared document, that
+  the server does not have.
+- `PUT covers/<sha>` also requires the bytes to start like a JPEG or
+  PNG (`400` otherwise); the file is `<sha>.jpg` either way and served
+  with the type its bytes have.
+- Both ports speak HTTP/1.1 keep-alive.
+
+**Import / merge**
+- For a section the server has: its name, picture and `spotify_user`
+  are kept; the box's picture fills one the server lacks. Section
+  pictures that are not `cover:<sha256>` are dropped (on import and on
+  every `PUT /library`): a box path means nothing to another box.
+- The importing box is ticked for every entry it brought, also those the
+  server already had.
+- `spotify_api` = `{client_id, client_secret}`; written to
+  `secrets/spotify-api.json` (0600) only when none is there.
+
+**Phone app routes**
+- `GET /library`: every entry has `image` (`"cover:<sha>"` or `null`),
+  `image_v: 1` with a cover; sections with a `cover:` picture also get
+  `image_v: 1`. `PUT /library` and `POST /library/section-logo` answer
+  with this same shape (the box answers its plain document).
+- `PUT /library?box=<id>` with an unknown box: `404`, nothing saved.
+  Without `?box=`, new entries are ticked for no box.
+- `POST /boxes/<id>/ticks {add, remove}` answers with the full
+  `GET /ticks` map; ids not in the document are ignored on `add`.
+- `POST /link`, `POST /pair/<id>/deny`, `POST /boxes/<id>/unlink`:
+  `{"ok": true}`; `POST /boxes/<id>/rename`: `{"ok": true, "name"}`.
+- `GET /library/status?box=` and `GET /media?box=`: `400` without
+  `box`, `404` for an unknown one. Status = the report's `status`
+  object + `as_of` (epoch seconds; `{"entries": {}, "as_of": null}`
+  before the first report). Media: the report's `media` with
+  `collection` renamed `name`, `free` = the report's `disk.free`,
+  `floor` = 0.
+- `GET /lookup`: a folder target is refused (`400`: folders are the
+  box's); a request with `Sec-Fetch-Site: cross-site` is `403` (it makes
+  the server fetch something). The found cover is thumbnailed to 300 px
+  (Pillow) and stored under the target's entry id; the answer's `image`
+  is `"cover:<sha>"` with `image_v: 1`, or `null`.
+- Section logos are stored as uploaded (JPEG/PNG, 100 B-3 MB), not
+  thumbnailed; only lookups' covers are.
+- Storytel: `GET /storytel/status` has `sync: true` always;
+  `POST /storytel/logout` answers `removed: 0` (the server downloads
+  nothing); `POST /storytel/shelf` sets `downloaded` from the chosen
+  box's last report (`?box=` or `"box"` in the body; that series'
+  entry's `have`), else 0.
+- Extra, not in the contract's list: `GET /spotify/profile?user=`, the
+  box's own route and shape, so the app can check a username before it
+  saves a follow-section on the server.
+- Host check on every method, port ignored: `403 {"error": "host not
+  allowed"}`. CSRF: `415` without `Content-Type: application/json`;
+  `OPTIONS` is `501`.
+
+**Follow-profile**
+- The box's rule, with two changes: a new entry's `cache` is the server
+  default (Spotify 1) instead of 0, and an entry keeps its id.
+- A follow-section that is new (or follows someone else now) and empty
+  when saved with `PUT /library?box=<id>`: its first fill is ticked for
+  that box. (The contract's rule alone, "every box that has any entry of
+  the section", would give a new section's entries to no box.)

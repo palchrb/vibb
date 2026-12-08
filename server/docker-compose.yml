@@ -1,0 +1,36 @@
+# vibb-server: cd server && cp .env.example .env && (edit) &&
+#   mkdir -p data && sudo chown 10001:10001 data && docker compose up -d --build
+services:
+  vibb-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: vibb-server:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VIBB_SERVER_DATA: /data
+      VIBB_SYNC_BIND: 0.0.0.0:3681
+      VIBB_PWA_BIND: 0.0.0.0:3680
+    ports:
+      # the box API: the owner's proxy forwards the public sync address here
+      - "${VIBB_SYNC_PUBLISH:-3681}:3681"
+      # the phone app: tailnet only (set the host's tailnet IP, e.g.
+      # 100.101.102.103:3680); loopback by default
+      - "${VIBB_PWA_PUBLISH:-127.0.0.1:3680}:3680"
+    volumes:
+      - ./data:/data
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3681/api/box/v1/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

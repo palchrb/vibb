@@ -32,3 +32,6 @@ dist/
 # in every clone. (Ten of them rode in on a careless `git add -A`
 # during the rename, 2026-08-13.)
 *.whl
+
+# vibb-server data (docker compose volume)
+server/data/

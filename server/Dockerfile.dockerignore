@@ -1,0 +1,8 @@
+# BuildKit reads this (next to server/Dockerfile) instead of a root
+# .dockerignore. The Dockerfile copies only pi/vibb, pi/web and server;
+# this keeps the server's data and env out of the image.
+**/__pycache__
+**/*.pyc
+server/data
+server/.env
+.git
