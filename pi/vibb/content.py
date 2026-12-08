@@ -33,15 +33,26 @@ enable offline playback (this is the spec's "auto-cache podcasts" story):
 Unknown URLs pass through untouched (mpv + yt-dlp handles them).
 """
 
-import glob
+import os
+import sys
+
+# Run as a bare script — the sweep's `python3 .../vibb/content.py sync ...`
+# — sys.path[0] is vibb/ itself, and vibb/token.py shadows stdlib `token`:
+# concurrent.futures -> logging -> linecache -> tokenize -> `token` died
+# on import, before any download (storytel.py's field bug of 2026-08-15,
+# here too; found 2026-12-08). Nothing here imports a sibling by its bare
+# name, so the script's own dir leaves the path first.
+if __name__ == "__main__" and sys.path and os.path.abspath(
+        sys.path[0] or os.curdir) == os.path.dirname(os.path.abspath(__file__)):
+    del sys.path[0]
+
+import glob  # noqa: E402 (after the path fix above)
 import hashlib
 import json
-import os
 import re
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 import urllib.parse
