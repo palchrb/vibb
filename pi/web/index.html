@@ -30,8 +30,25 @@
 
 <main>
 
+<!-- AM-181: the server's phone app (index.html with <meta name="vibb-mode"
+     content="server">, injected by the server) looks after several boxes.
+     The box it shows is picked here, above every tab, and remembered on
+     this phone. data-server-only / data-box-only say which page a part
+     belongs to; style.css hides the other kind. -->
+<div id="box-picker" class="box-picker" data-server-only></div>
+
 <section id="tab-player">
-  <div class="card nowplaying">
+  <div class="card srv-box" id="srv-player" data-server-only>
+    <div class="srv-head">
+      <span id="srv-dot" class="dot"></span>
+      <div class="srv-title"><h2 id="srv-name"></h2><small id="srv-seen"></small></div>
+    </div>
+    <dl id="srv-facts"></dl>
+    <a id="srv-open" class="button wide" href="#" data-i18n>Open the box (same Wi-Fi)</a>
+    <p class="dim small" data-i18n>Playing and the box's own settings are on its own
+      page, on the same Wi-Fi as the box. Steering it from here comes later.</p>
+  </div>
+  <div class="card nowplaying" data-box-only>
     <img id="np-art" alt="" hidden>
     <div id="np-title" data-i18n>Nothing playing</div>
     <div id="np-sub"></div>
@@ -55,7 +72,7 @@
       <label><input type="radio" name="output" value="local"> <span data-i18n>Built-in</span></label>
     </div>
   </div>
-  <div class="card" id="queue-card" hidden>
+  <div class="card" id="queue-card" hidden data-box-only>
     <h2 data-i18n>Queue</h2>
     <div id="queue"></div>
   </div>
@@ -65,7 +82,17 @@
   <!-- AM-174: the list is one row per entry; everything that can be
        changed about an entry is behind a tap on its row, and everything
        that adds something is behind this one button. -->
+  <!-- a linked box's own page (GET /library says `managed`): the library
+       is the server's, so this page shows it and changes nothing in it.
+       Its own audio is still uploaded here, on the box. -->
+  <div id="lib-managed" class="banner-card" hidden>
+    <strong data-i18n>The library is managed by the server</strong>
+    <small id="lib-managed-when"></small>
+    <a id="lib-managed-link" class="button" href="#" hidden data-i18n>Open the server app</a>
+  </div>
   <button id="btn-add-open" type="button" class="primary wide"><span aria-hidden="true">+</span> <span data-i18n>Add</span></button>
+  <button id="btn-own-open" type="button" class="wide" hidden data-i18n>Upload your own audio</button>
+  <p id="lib-asof" class="dim small lib-asof" hidden></p>
   <div id="sections"></div>
 </section>
 
@@ -82,11 +109,16 @@
     <p class="dim small" data-i18n>Remembered on this phone only. The box
       screen has its own language under Settings on the box.</p>
   </div>
+  <div class="card" id="boxes-card" data-server-only>
+    <h2 data-i18n>Boxes</h2>
+    <div id="boxes-pending"></div>
+    <div id="boxes-list"></div>
+  </div>
   <!-- AM-175: one kind of row. The label takes what is left, the select
        is one fixed width — eleven selects used to have eleven widths
        (70-306 px) and the widest pushed its card off the screen. Grouped
        by what they are about, not one card of eleven. -->
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>Screen</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Screen off after</span></span>
@@ -111,7 +143,7 @@
       </select>
     </label>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>Sound</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Volume cap</span>
@@ -123,7 +155,7 @@
       </select>
     </label>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>Power</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Auto-off when idle</span></span>
@@ -149,7 +181,7 @@
       </select>
     </label>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>Wi-Fi saving</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Wi-Fi off when no known network</span></span>
@@ -185,7 +217,7 @@
     time on battery. Irrelevant when Wi-Fi is off entirely.</p>
     </details>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2>Spotify</h2>
     <label class="set-row">
       <span class="set-label"><span data-i18n>Spotify cache size</span></span>
@@ -259,10 +291,12 @@
       <button type="submit" data-i18n>Save account</button>
     </form>
     <div class="controls">
-      <label class="small"><input type="checkbox" id="storytel-sync"> <span data-i18n>Back up listening positions to Storytel</span></label>
+      <label class="small" data-box-only><input type="checkbox" id="storytel-sync"> <span data-i18n>Back up listening positions to Storytel</span></label>
       <button id="btn-storytel-logout" class="danger" hidden data-i18n>Forget account</button>
     </div>
-    <details class="more">
+    <p class="dim small" data-server-only data-i18n>Stored on the server, to show your
+      Storytel shelf here. The boxes download the books with their own login.</p>
+    <details class="more" data-box-only>
       <summary data-i18n>What does this mean?</summary>
       <p class="dim small" data-i18n>Stored only on the box, to download the audiobooks
       you pick. Positions can sync back as a backup; the box never reads them
@@ -270,7 +304,7 @@
       sign-in accounts don't work here — use e-mail and password.</p>
     </details>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>Bluetooth speaker</h2>
     <p id="bt-current" class="dim">–</p>
     <div id="bt-devices"></div>
@@ -289,7 +323,7 @@
       Bluetooth menu, then pick the car as speaker when it appears above.</p>
     </details>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2>Wi-Fi</h2>
     <p id="wifi-current" class="dim">–</p>
     <div class="controls">
@@ -316,7 +350,7 @@
       same as toggling Wi-Fi on from the box’s screen.</p>
     </details>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>This phone</h2>
     <p id="link-state" class="dim small"></p>
     <p class="dim small" data-i18n-html>Settings, Wi-Fi, Bluetooth and shutdown need this
@@ -332,7 +366,7 @@
       <button id="btn-token-forget" data-i18n>Forget</button>
     </div>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>Backup</h2>
     <p class="dim small" data-i18n>Keep a copy of the library, settings, logins and
       every child’s place in every book — so a dead SD card costs an
@@ -341,7 +375,7 @@
       <a class="button" href="backup.html" data-i18n>Backup &amp; restore …</a>
     </div>
   </div>
-  <div class="card">
+  <div class="card" data-box-only>
     <h2 data-i18n>System</h2>
     <dl id="sysinfo"></dl>
     <div class="controls">
@@ -407,19 +441,23 @@
       </button>
     </div>
     <div class="pane" data-pane="own" hidden>
-    <p class="dim small" data-i18n>Upload audiobooks, ripped CDs or the kids' own
+    <p class="dim small" data-server-only data-i18n>Your own files are uploaded on the
+      box itself, from its own page on the same Wi-Fi. The collections on the
+      chosen box show here — tap “Add to library” on one.</p>
+    <a id="up-box-link" class="button wide" href="#" data-server-only data-i18n>Upload on the box (same Wi-Fi)</a>
+    <p class="dim small" data-box-only data-i18n>Upload audiobooks, ripped CDs or the kids' own
       recordings straight to the box — no subscription, works offline.
       Group files into a collection, then tap “Add to library” on it.</p>
-    <input id="up-collection" list="collection-names"
+    <input id="up-collection" list="collection-names" data-box-only
            placeholder="Collection (e.g. Ronja)" data-i18n-placeholder>
     <datalist id="collection-names"></datalist>
-    <input id="up-files" type="file" multiple
+    <input id="up-files" type="file" multiple data-box-only
            accept="audio/*,.m4b,.opus,.flac,image/jpeg,image/png">
     <div id="up-progress" hidden>
       <div class="bar"><div id="up-bar"></div></div>
       <p id="up-status" class="dim small"></p>
     </div>
-    <div class="controls">
+    <div class="controls" data-box-only>
       <button id="btn-upload" data-i18n>Upload</button>
     </div>
     <div id="media-list"></div>

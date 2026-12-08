@@ -3,6 +3,27 @@
 
 const $ = (sel) => document.querySelector(sel);
 
+/* AM-181: these files are also the phone app of the vibb server, which
+   serves them with <meta name="vibb-mode" content="server"> in <head>.
+   There the app looks after several boxes and their shared library; it
+   never asks a box-only route (player, Wi-Fi, Bluetooth, settings) and
+   sends no token. Without the meta — the box's own page — SERVER is
+   false and nothing below behaves any differently than before. */
+function pageMode() {
+  try {
+    const m = document.querySelector('meta[name="vibb-mode"]');
+    return m && typeof m.getAttribute === "function"
+      && m.getAttribute("content") === "server" ? "server" : "box";
+  } catch (e) { return "box"; }
+}
+const SERVER = pageMode() === "server";
+if (SERVER) document.body.classList.add("server-mode");
+let BOXES = [], PENDING = [];   // the server's: GET /boxes
+let BOX = null;                 // the chosen box (remembered on this phone)
+let TICKS = null;               // {box id: [entry ids]}; null = not known
+let MANAGED = null;   // the box's page of a linked box: GET /library's `managed`
+let LINK_OFFER = null;          // {pair_id, s} from the box's QR code (server)
+
 /* The box token. Privileged endpoints (settings, Wi-Fi, Bluetooth,
    shutdown) need it; playback and reads never do, so an unlinked phone
    still controls the music. Provisioned by scanning the QR on the box
@@ -79,20 +100,31 @@ async function api(path, opts = {}) {
   // Sent on every request: SAFE endpoints ignore it, and one branch
   // beats keeping a copy of the box's endpoint classification here
   // (which would drift the first time the box adds a route).
-  if (TOKEN) headers["X-Vibb-Token"] = TOKEN;
+  if (TOKEN && !SERVER) headers["X-Vibb-Token"] = TOKEN;
   const r = await fetch(path, {
     ...opts,
     headers: { ...headers, ...(opts.headers || {}) },
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
   });
   if (!r.ok) {
-    let msg = r.statusText, code = "";
+    let msg = r.statusText, code = "", j = null;
     try {
-      const j = await r.json();
+      j = await r.json();
       msg = j.error || msg;
       code = j.code || "";
     } catch (e) { /* not json */ }
-    if (r.status === 401) {
+    if (r.status === 409 && j && j.error === "managed-by-server") {
+      // a box linked to the server since this page loaded: its library
+      // is the server's now — say so where the library is, and stop
+      // offering what the box refuses
+      showManaged({ by: "server", pwa: j.pwa });
+      closeSheets();
+      loadLibrary().catch(() => {});
+      const err = new Error(T("The library is managed by the server"));
+      err.code = "managed-by-server";
+      throw err;
+    }
+    if (r.status === 401 && !SERVER) {
       // A rotated/stale token is worse than none: drop it so the UI says
       // "link" rather than silently failing every privileged action.
       if (code === "token_invalid") setToken("");
@@ -127,13 +159,17 @@ function renderLang() {
 
 function redrawTexts() {
   const quiet = () => {};
-  renderLinkState();
-  if ($("#link-banner")) { linkBanner(false); linkBanner(true); }
-  pollStatus();
-  if (queueTarget) loadQueue(queueTarget);
-  loadSystem().catch(quiet);
-  loadSoloistUpdate();
-  loadBt();
+  if (SERVER) {
+    renderBoxes();
+  } else {
+    renderLinkState();
+    if ($("#link-banner")) { linkBanner(false); linkBanner(true); }
+    pollStatus();
+    if (queueTarget) loadQueue(queueTarget);
+    loadSystem().catch(quiet);
+    loadSoloistUpdate();
+    loadBt();
+  }
   loadStorytelStatus();
   if ($("#storytel-shelf") && $("#storytel-shelf").firstChild) renderStorytelShelf();
   loadLibrary().catch(quiet);
@@ -160,7 +196,9 @@ document.querySelectorAll("nav button").forEach((btn) => {
       $(`#tab-${t}`).hidden = t !== btn.dataset.tab;
     });
     if (btn.dataset.tab === "library") { loadLibrary(); loadStorytelStatus(); }
-    if (btn.dataset.tab === "settings") {
+    if (btn.dataset.tab === "settings" && SERVER) {
+      loadBoxes(); loadStorytelStatus();
+    } else if (btn.dataset.tab === "settings") {
       loadSettings(); loadSystem(); loadBt(); loadStorytelStatus();
       loadSoloistUpdate();
     }
@@ -439,6 +477,8 @@ function entryGlyph(e) {
    over mobile data for a 44 px thumbnail. */
 function artSrc(path, v) {
   if (!path || /^https?:/i.test(path)) return null;
+  // the server names a cover by its content (AM-181): it never changes
+  if (/^cover:[0-9a-f]{8,64}$/i.test(path)) return "/artwork?path=" + path + "&v=" + (v || 1);
   return "/artwork?path=" + encodeURIComponent(path) + (v ? "&v=" + v : "");
 }
 function coverEl(e, big) {
@@ -609,7 +649,13 @@ function setFolded(s, v) {
 }
 
 async function loadLibrary() {
-  LIB = await api("/library");
+  // on the server, which entries each box has comes with the document
+  const [lib] = await Promise.all([api("/library"),
+    SERVER ? loadTicks().catch(() => {}) : null]);
+  LIB = lib;
+  if (!SERVER) {
+    showManaged(LIB.managed && LIB.managed.by === "server" ? LIB.managed : null);
+  }
   const wrap = $("#sections");
   wrap.textContent = "";
   $("#section-names").textContent = "";
@@ -645,7 +691,8 @@ async function loadLibrary() {
       nm.appendChild(tag);
     }
     title.appendChild(nm);
-    title.addEventListener("click", () => openSection(s));
+    // a managed library's names and pictures are changed on the server
+    if (!MANAGED) title.addEventListener("click", () => openSection(s));
     const count = document.createElement("span");
     count.className = "sec-count";
     count.textContent = String(s.entries.length);
@@ -683,7 +730,8 @@ async function loadLibrary() {
     const card = document.createElement("div");
     card.className = "card";
     const p = document.createElement("p");
-    p.textContent = T("The library is empty — tap Add to put the first thing on the box.");
+    p.textContent = MANAGED ? T("The library is empty — add things in the server app.")
+      : T("The library is empty — tap Add to put the first thing on the box.");
     card.appendChild(p);
     wrap.appendChild(card);
   }
@@ -696,14 +744,27 @@ async function loadLibrary() {
    without the route, leaves every row with its chosen line. */
 async function loadLibraryStatus() {
   let got = null;
-  try { got = await api("/library/status"); } catch (e) { /* the rows stay */ }
+  if (!SERVER) {
+    try { got = await api("/library/status"); } catch (e) { /* the rows stay */ }
+  } else if (BOX) {   // what the chosen box said in its last report (AM-181)
+    try {
+      got = await api("/library/status?box=" + encodeURIComponent(BOX.id));
+    } catch (e) { /* the rows stay */ }
+  }
   LIB_STATUS = (got && got.entries) || {};
+  if (SERVER) renderAsOf(got && got.as_of);
   document.querySelectorAll("#sections small[data-entry]").forEach((meta) => {
     const e = libEntry(LIB, meta.dataset.entry);
     if (e) paintMeta(meta, e);
   });
 }
 function paintMeta(meta, e) {
+  if (offBox(e)) {   // the server's library: not on the chosen box
+    meta.textContent = T("Not on {box}", { box: BOX.name }) + " · "
+      + kindLabel(entryKind(e.target));
+    meta.classList.remove("trouble");
+    return;
+  }
   const st = LIB_STATUS[e.id];
   meta.textContent = entryMeta(e, st);
   meta.classList.toggle("trouble", !!entryTrouble(e, st));
@@ -764,7 +825,7 @@ const NEW_SECTION = "\u0000new";  // sentinel: "move to a new category…"
 function entryRow(e, s) {
   const row = document.createElement("button");
   row.type = "button";
-  row.className = "lib-row";
+  row.className = offBox(e) ? "lib-row off-box" : "lib-row";
   const info = document.createElement("span");
   info.className = "lib-info";
   const name = document.createElement("strong");
@@ -876,30 +937,43 @@ function segmented(labelText, options, current, onPick) {
    order for a Spotify list (it has its own), no offline for files that
    are on the box already. */
 function openEntry(e, s) {
-  const locked = !!s.spotify_user;   // the sweeper owns these rows
+  // the sweeper owns these rows — and on a linked box, the server all of them
+  const locked = !!s.spotify_user || !!MANAGED;
   const kind = entryKind(e.target);
   const body = $("#entry-sheet-body");
   body.textContent = "";
   const { head, h } = sheetHead(e.name, kindLabel(kind), coverEl(e, true));
   body.appendChild(head);
 
-  const play = document.createElement("button");
-  play.type = "button";
-  play.className = "wide";
-  play.textContent = "▶ " + T("Play now on the box");
-  play.addEventListener("click", async () => {
-    try {
-      await api("/play", { method: "POST", body: { id: e.id } });
-      toast(T("Playing: {name}", { name: e.name }));
-    } catch (err) { toast(err.message); }
-  });
-  body.appendChild(play);
+  if (SERVER) {
+    // which boxes have it — the chosen one first (AM-181). Playing is
+    // the box's own page's, for now.
+    const on = boxSwitches(e);
+    if (on) body.appendChild(on);
+  } else {
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "wide";
+    play.textContent = "▶ " + T("Play now on the box");
+    play.addEventListener("click", async () => {
+      try {
+        await api("/play", { method: "POST", body: { id: e.id } });
+        toast(T("Playing: {name}", { name: e.name }));
+      } catch (err) { toast(err.message); }
+    });
+    body.appendChild(play);
+  }
 
-  if (locked) {
+  if (MANAGED) {
+    body.appendChild(managedNote());
+  } else if (locked) {
     const p = document.createElement("p");
     p.className = "dim small";
-    p.textContent = T("This category follows @{user} — the box manages what is in it.",
-                      { user: s.spotify_user });
+    p.textContent = SERVER
+      ? T("This category follows @{user} — the server manages what is in it.",
+          { user: s.spotify_user })
+      : T("This category follows @{user} — the box manages what is in it.",
+          { user: s.spotify_user });
     body.appendChild(p);
   } else {
     // what the kid sees on the box
@@ -1042,7 +1116,9 @@ function openEntry(e, s) {
     }
   }
 
-  const onBox = onBoxLine(e, LIB_STATUS[e.id], locked);   // how much is really there
+  // how much is really there (on the server: on the chosen box)
+  const onBox = offBox(e) ? null
+    : onBoxLine(e, LIB_STATUS[e.id], locked);
   if (onBox) body.appendChild(onBox);
 
   const link = document.createElement("div");
@@ -1056,7 +1132,9 @@ function openEntry(e, s) {
     del.className = "danger wide quiet";
     del.textContent = T("Remove from the library");
     del.addEventListener("click", async () => {
-      if (!confirm(T("Remove “{name}” from the library?", { name: e.name }))) return;
+      if (!confirm(SERVER
+        ? T("Remove “{name}” from the library — from every box?", { name: e.name })
+        : T("Remove “{name}” from the library?", { name: e.name }))) return;
       await saveLibrary((lib) => {
         for (const x of lib.sections) {
           x.entries = x.entries.filter((y) => y.id !== e.id);
@@ -1181,6 +1259,14 @@ $("#btn-add-open").addEventListener("click", () => {
   showPane("menu");
   showSheet("#add-sheet");
 });
+/* a managed box's page: the library is the server's, but the box's own
+   audio is still uploaded here — the one pane, without the way back to
+   the adding menu */
+$("#btn-own-open").addEventListener("click", () => {
+  showPane("own");
+  $("#add-back").hidden = true;
+  showSheet("#add-sheet");
+});
 $("#add-back").addEventListener("click", () => showPane("menu"));
 document.querySelectorAll("[data-open-pane]").forEach((b) => {
   b.addEventListener("click", () => showPane(b.dataset.openPane));
@@ -1196,7 +1282,12 @@ async function saveLibrary(mutate) {
   // matter how many times it was toggled (2026-07-19).
   const fresh = await api("/library");
   if (mutate) mutate(fresh);
-  LIB = await api("/library", { method: "PUT", body: fresh });
+  LIB = await api(libPutPath(), { method: "PUT", body: fresh });
+}
+/* On the server a new entry goes to the chosen box: ?box= ticks the
+   entry ids the document did not have yet for it (AM-181). */
+function libPutPath() {
+  return SERVER && BOX ? "/library?box=" + encodeURIComponent(BOX.id) : "/library";
 }
 
 function libEntry(lib, id) {
@@ -1259,7 +1350,9 @@ async function addLookupRun() {
   addLookupForget();
   addLookupHint("");
   const name = $("#add-name");
-  if (!TOKEN || !ADD_LOOKS_LIKE.test(target) || String(name.value).trim()) return;
+  // (the server needs no token: it looks the name up itself)
+  if ((!TOKEN && !SERVER) || !ADD_LOOKS_LIKE.test(target)
+      || String(name.value).trim()) return;
   addLookupHint(T("Looking up the name …"));
   const ctl = typeof AbortController === "undefined" ? null : new AbortController();
   addLookup.ctl = ctl;
@@ -2180,6 +2273,507 @@ async function pollBattery() {
   } catch (e) { /* box offline */ }
 }
 
+/* --- the server's phone app (AM-181) -----------------------------------------
+   Several boxes, one shared library. GET /boxes lists the linked boxes
+   and the ones waiting to be; the picker above every tab chooses which
+   one the tabs are about, and the choice stays on this phone. Ticks say
+   which entries of the shared library each box has. */
+const BOX_KEY = "vibb.server.box";
+let CHOOSE_NEW = null;    // ids known before an approval: the new one gets chosen
+
+const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+function ago(t) {
+  if (typeof t !== "number" || !t) return "";
+  const s = Math.max(0, Date.now() / 1000 - t);
+  if (s < 90) return T("just now");
+  if (s < 3600) return T("{n} min ago", { n: Math.round(s / 60) });
+  if (s < 36 * 3600) return T("{n} h ago", { n: Math.round(s / 3600) });
+  if (s < 14 * 86400) return T("{n} days ago", { n: Math.round(s / 86400) });
+  return new Date(t * 1000).toLocaleDateString();
+}
+function seenWords(b) {
+  if (b.online) return T("online");
+  return b.last_seen ? T("last seen {ago}", { ago: ago(b.last_seen) }) : T("not seen yet");
+}
+function boxBattery(b) {   // {pct, charging} as the box reports it (or a bare number)
+  const v = b.battery;
+  const pct = v == null ? null : typeof v === "number" ? v : v.pct;
+  if (typeof pct !== "number") return null;
+  return { battery: pct, plugged: !!(v && v.charging) };
+}
+/* The box's own page, at the name its report gives (<name>.local). Only
+   reachable on the same Wi-Fi — which is what the buttons say. */
+function boxUrl(b) {
+  const h = b ? String(b.host || "") : "";
+  return /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(h) ? `http://${h}:3679/` : "";
+}
+/* an entry of the shared library the chosen box does not have */
+function offBox(e) {
+  return !!(SERVER && BOX && TICKS && !(TICKS[BOX.id] || []).includes(e.id));
+}
+
+async function loadTicks() {
+  try { TICKS = await api("/ticks"); } catch (e) { TICKS = null; throw e; }
+}
+
+async function loadBoxes() {
+  let r;
+  try { r = await api("/boxes"); } catch (e) { return; }
+  BOXES = Array.isArray(r.boxes) ? r.boxes : [];
+  PENDING = Array.isArray(r.pending) ? r.pending : [];
+  const before = BOX ? BOX.id : null;
+  if (CHOOSE_NEW) {   // just approved: the box that was not there before
+    const fresh = BOXES.find((b) => !CHOOSE_NEW.has(b.id));
+    if (fresh) { storeSet(BOX_KEY, fresh.id); CHOOSE_NEW = null; }
+  }
+  const want = storeGet(BOX_KEY);
+  BOX = BOXES.find((b) => b.id === want) || BOXES[0] || null;
+  renderBoxes();
+  if ((BOX ? BOX.id : null) !== before) refreshForBox();
+}
+
+function chooseBox(id) {
+  storeSet(BOX_KEY, id);
+  const b = BOXES.find((x) => x.id === id);
+  if (!b || (BOX && BOX.id === id)) return;
+  BOX = b;
+  renderBoxes();
+  refreshForBox();
+}
+
+function refreshForBox() {
+  loadLibrary().catch(() => {});
+  const own = document.querySelector('#add-sheet [data-pane="own"]');
+  if (own && !own.hidden) loadMedia();
+}
+
+function renderBoxes() {
+  if (!SERVER) return;
+  renderPicker();
+  renderServerPlayer();
+  renderBoxesCard();
+  renderUploadLink();
+  const bat = BOX && boxBattery(BOX);
+  renderBatteryPill(bat || { battery: null });
+}
+
+function renderPicker() {
+  const wrap = $("#box-picker");
+  wrap.textContent = "";
+  if (!BOXES.length) {
+    // nothing linked yet: how to link one, wherever the parent looks
+    const card = document.createElement("div");
+    card.className = "card box-empty";
+    const h = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = T("No box is linked yet");
+    h.appendChild(strong);
+    const how = document.createElement("p");
+    how.className = "dim small";
+    how.textContent = T("On the box: Settings → Link server. Scan the QR code it shows with this phone and approve.");
+    card.append(h, how);
+    if (PENDING.length) {
+      const wait = document.createElement("p");
+      wait.className = "small";
+      wait.textContent = PENDING.length === 1
+        ? T("One box is waiting to be approved — scan the QR code on its screen.")
+        : T("{n} boxes are waiting to be approved — scan the QR code on each screen.",
+            { n: PENDING.length });
+      card.appendChild(wait);
+    }
+    wrap.appendChild(card);
+    return;
+  }
+  const chips = document.createElement("div");
+  chips.className = "box-chips";
+  chips.setAttribute("role", "group");
+  chips.setAttribute("aria-label", T("Box"));
+  for (const b of BOXES) {
+    const c = document.createElement("button");
+    c.type = "button";
+    c.className = "box-chip";
+    c.setAttribute("aria-pressed", String(!!BOX && b.id === BOX.id));
+    const dot = document.createElement("span");
+    dot.className = b.online ? "dot on" : "dot";
+    const nm = document.createElement("span");
+    nm.textContent = b.name;
+    c.append(dot, nm);
+    c.addEventListener("click", () => chooseBox(b.id));
+    chips.appendChild(c);
+  }
+  const seen = document.createElement("p");
+  seen.className = "box-seen";
+  const bat = boxBattery(BOX);
+  seen.textContent = cap(seenWords(BOX))
+    + (bat ? ` · ${Math.round(bat.battery)}%${bat.plugged ? " ⚡" : ""}` : "");
+  wrap.append(chips, seen);
+}
+
+/* name: value rows about a box (its card on the player tab, its sheet) */
+function boxFacts(b, dl) {
+  dl.textContent = "";
+  const rows = [];
+  const bat = boxBattery(b);
+  if (bat) {
+    rows.push([T("Battery"), `${Math.round(bat.battery)}%`
+      + (bat.plugged ? ` (${T("charging")})` : "")]);
+  }
+  if (b.disk && typeof b.disk.free === "number") {
+    rows.push([T("SD card free"), T("{free} of {total}",
+      { free: fmtBytes(b.disk.free), total: fmtBytes(b.disk.total) })]);
+  }
+  if (b.host) rows.push([T("Address"), b.host]);
+  if (b.sw) rows.push([T("Version"), String(b.sw).slice(0, 12)]);
+  for (const [k, v] of rows) {
+    const dt = document.createElement("dt"); dt.textContent = k;
+    const dd = document.createElement("dd"); dd.textContent = v;
+    dl.append(dt, dd);
+  }
+}
+
+/* Player tab: the chosen box's card. Steering it from here is phase 4;
+   until then the button opens the box's own page on the same Wi-Fi. */
+function renderServerPlayer() {
+  const card = $("#srv-player");
+  card.hidden = !BOX;
+  if (!BOX) return;
+  $("#srv-dot").className = BOX.online ? "dot on" : "dot";
+  $("#srv-name").textContent = BOX.name;
+  $("#srv-seen").textContent = cap(seenWords(BOX));
+  boxFacts(BOX, $("#srv-facts"));
+  const url = boxUrl(BOX);
+  $("#srv-open").hidden = !url;
+  if (url) $("#srv-open").href = url;
+}
+
+function renderUploadLink() {
+  const a = $("#up-box-link");
+  const url = boxUrl(BOX);
+  a.hidden = !url;
+  if (url) a.href = url;
+}
+
+function renderAsOf(t) {
+  const p = $("#lib-asof");
+  p.hidden = !BOX;
+  if (!BOX) return;
+  p.textContent = typeof t === "number" && t
+    ? T("Status from {box} · last seen {ago}", { box: BOX.name, ago: ago(t) })
+    : T("{box} has not said yet what is on it", { box: BOX.name });
+}
+
+/* Settings: the boxes waiting to be linked, then the linked ones. A
+   waiting box is approved with the secret only its QR code carries, so
+   from this list it can only be turned away — unless this page was
+   opened from that very QR code. */
+function renderBoxesCard() {
+  const pend = $("#boxes-pending"), list = $("#boxes-list");
+  pend.textContent = "";
+  list.textContent = "";
+  $("#boxes-card").hidden = !BOXES.length && !PENDING.length;
+  for (const p of PENDING) {
+    const row = document.createElement("div");
+    row.className = "box-row pending-row";
+    const info = document.createElement("span");
+    info.className = "lib-info";
+    const name = document.createElement("strong");
+    name.textContent = p.name || "?";
+    const sub = document.createElement("small");
+    sub.textContent = [p.host, T("asked {ago}", { ago: ago(p.asked_at) })]
+      .filter(Boolean).join(" · ");
+    info.append(name, sub);
+    const scanned = LINK_OFFER && LINK_OFFER.pair_id === p.pair_id;
+    if (!scanned) {
+      const hint = document.createElement("small");
+      hint.className = "hint";
+      hint.textContent = T("Scan the QR code on the box to approve");
+      info.appendChild(hint);
+    }
+    row.appendChild(info);
+    if (scanned) {
+      const ok = document.createElement("button");
+      ok.type = "button";
+      ok.className = "primary";
+      ok.textContent = T("Approve");
+      ok.addEventListener("click", () => openApproval(LINK_OFFER));
+      row.appendChild(ok);
+    }
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "danger";
+    no.textContent = T("Deny");
+    no.addEventListener("click", () => denyPair(p));
+    row.appendChild(no);
+    pend.appendChild(row);
+  }
+  for (const b of BOXES) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "box-row";
+    const dot = document.createElement("span");
+    dot.className = b.online ? "dot on" : "dot";
+    const info = document.createElement("span");
+    info.className = "lib-info";
+    const name = document.createElement("strong");
+    name.textContent = b.name;
+    const sub = document.createElement("small");
+    const bat = boxBattery(b);
+    sub.textContent = [cap(seenWords(b)), bat ? `${Math.round(bat.battery)}%` : ""]
+      .filter(Boolean).join(" · ");
+    info.append(name, sub);
+    const go = document.createElement("span");
+    go.className = "go";
+    go.innerHTML = GLYPH.chevron;
+    row.append(dot, info, go);
+    row.addEventListener("click", () => openBox(b));
+    list.appendChild(row);
+  }
+}
+
+async function denyPair(p) {
+  try {
+    await api("/pair/" + encodeURIComponent(p.pair_id) + "/deny",
+              { method: "POST", body: {} });
+    if (LINK_OFFER && LINK_OFFER.pair_id === p.pair_id) LINK_OFFER = null;
+    toast(T("“{name}” was turned away", { name: p.name || "?" }));
+    closeSheets();
+  } catch (e) { toast(e.message); }
+  loadBoxes();
+}
+
+/* A box's sheet: its name, what it last said, its own page, and the way
+   to unlink it — asked here, in the sheet, not in a browser dialog. */
+function openBox(b) {
+  const body = $("#entry-sheet-body");
+  body.textContent = "";
+  const { head, h } = sheetHead(b.name, cap(seenWords(b)), null);
+  body.appendChild(head);
+
+  const name = document.createElement("input");
+  name.value = b.name;
+  name.maxLength = 32;
+  name.addEventListener("change", async () => {
+    const v = name.value.trim();
+    if (!v) { name.value = b.name; toast(T("It needs a name")); return; }
+    if (v === b.name) return;
+    try {
+      await api("/boxes/" + encodeURIComponent(b.id) + "/rename",
+                { method: "POST", body: { name: v } });
+      b.name = v;
+      h.textContent = v;
+      toast(T("Renamed to “{name}”", { name: v }));
+      loadBoxes();
+    } catch (err) { name.value = b.name; toast(err.message); }
+  });
+  body.appendChild(field(T("Name"), name));
+
+  const dl = document.createElement("dl");
+  boxFacts(b, dl);
+  if (dl.firstChild) body.appendChild(dl);
+
+  const url = boxUrl(b);
+  if (url) {
+    const a = document.createElement("a");
+    a.className = "button wide";
+    a.href = url;
+    a.textContent = T("Open the box (same Wi-Fi)");
+    body.appendChild(a);
+  }
+
+  const ask = document.createElement("div");
+  ask.className = "field";
+  const unlink = document.createElement("button");
+  unlink.type = "button";
+  unlink.className = "danger wide quiet";
+  unlink.textContent = T("Unlink this box");
+  unlink.addEventListener("click", () => {
+    unlink.hidden = true;
+    const p = document.createElement("p");
+    p.className = "dim small";
+    p.textContent = T("“{name}” stops getting its library from here and keeps the one it has, on its own. It can be linked again from the box's screen.",
+                      { name: b.name });
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "danger wide";
+    yes.textContent = T("Unlink “{name}”", { name: b.name });
+    yes.addEventListener("click", async () => {
+      yes.disabled = true;
+      try {
+        await api("/boxes/" + encodeURIComponent(b.id) + "/unlink",
+                  { method: "POST", body: {} });
+        toast(T("“{name}” is unlinked", { name: b.name }));
+        closeSheets();
+        loadBoxes();
+      } catch (err) { yes.disabled = false; toast(err.message); }
+    });
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "wide";
+    no.textContent = T("Cancel");
+    no.addEventListener("click", () => {
+      ask.textContent = "";
+      ask.appendChild(unlink);
+      unlink.hidden = false;
+    });
+    ask.textContent = "";
+    ask.append(p, yes, no);
+  });
+  ask.appendChild(unlink);
+  body.appendChild(ask);
+  showSheet("#entry-sheet");
+}
+
+/* The entry's sheet on the server: a switch per box, the chosen first. */
+function boxSwitches(e) {
+  if (!BOXES.length || !TICKS) return null;
+  const f = document.createElement("div");
+  f.className = "field";
+  const l = document.createElement("span");
+  l.className = "field-label";
+  l.textContent = T("Boxes");
+  f.appendChild(l);
+  const order = BOX ? [BOX, ...BOXES.filter((b) => b.id !== BOX.id)] : BOXES;
+  for (const b of order) {
+    const row = document.createElement("label");
+    row.className = "switch-row";
+    const txt = document.createElement("span");
+    txt.className = "set-label";
+    const on = document.createElement("span");
+    on.textContent = T("On {box}", { box: b.name });
+    const seen = document.createElement("small");
+    seen.textContent = cap(seenWords(b));
+    txt.append(on, seen);
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.setAttribute("role", "switch");
+    cb.checked = (TICKS[b.id] || []).includes(e.id);
+    const sw = document.createElement("span");
+    sw.className = "switch";
+    sw.setAttribute("aria-hidden", "true");
+    row.append(txt, cb, sw);
+    cb.addEventListener("change", () => setTick(b, e, cb));
+    f.appendChild(row);
+  }
+  return f;
+}
+
+async function setTick(b, e, cb) {
+  const on = cb.checked;
+  cb.disabled = true;
+  try {
+    await api("/boxes/" + encodeURIComponent(b.id) + "/ticks",
+              { method: "POST", body: on ? { add: [e.id] } : { remove: [e.id] } });
+    toast(on ? T("“{name}” goes to {box}", { name: e.name, box: b.name })
+             : T("“{name}” is taken off {box}", { name: e.name, box: b.name }));
+    loadLibrary().catch(() => {});
+  } catch (err) {
+    cb.checked = !on;
+    toast(err.message);
+  } finally { cb.disabled = false; }
+}
+
+/* The box's QR code opens <server>/#link=<pair id>.<secret>. Like the
+   token, the secret rides in the fragment (never sent, never logged) and
+   is wiped from the address bar at once; this page keeps it in memory
+   until the parent says yes or no. */
+function linkFromHash(hash) {
+  const m = String(hash || "").match(/[#&]link=([^&]+)/);
+  if (!m) return null;
+  let raw = m[1];
+  try { raw = decodeURIComponent(raw); } catch (e) { /* as it came */ }
+  const i = raw.indexOf(".");
+  if (i <= 0 || i === raw.length - 1) return null;
+  return { pair_id: raw.slice(0, i), s: raw.slice(i + 1) };
+}
+function claimLinkFromUrl() {
+  let link = null;
+  try { link = linkFromHash(location.hash); } catch (e) { /* no location */ }
+  if (!link) return null;
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch (e) { /* best effort */ }
+  return link;
+}
+
+function openApproval(link) {
+  LINK_OFFER = link;
+  const p = PENDING.find((x) => x.pair_id === link.pair_id);
+  const body = $("#entry-sheet-body");
+  body.textContent = "";
+  if (!p) {
+    LINK_OFFER = null;
+    body.appendChild(sheetHead(T("Link a box"), "", null).head);
+    const gone = document.createElement("p");
+    gone.className = "dim";
+    gone.textContent = T("This box is no longer waiting: it was answered already, or the code is more than 10 minutes old. Start again on the box: Settings → Link server.");
+    body.appendChild(gone);
+    showSheet("#entry-sheet");
+    return;
+  }
+  const sub = [p.host, T("asked {ago}", { ago: ago(p.asked_at) })]
+    .filter(Boolean).join(" · ");
+  body.appendChild(sheetHead(T("Link “{name}”?", { name: p.name || "?" }), sub, null).head);
+  const what = document.createElement("p");
+  what.className = "dim small";
+  what.textContent = T("The box gets its library from here, and this app shows what is on it. Only approve a box you have in front of you.");
+  body.appendChild(what);
+  const yes = document.createElement("button");
+  yes.type = "button";
+  yes.className = "primary wide";
+  yes.textContent = T("Approve");
+  yes.addEventListener("click", async () => {
+    yes.disabled = true;
+    const known = new Set(BOXES.map((b) => b.id));
+    try {
+      const r = await api("/link", { method: "POST",
+        body: { pair_id: link.pair_id, s: link.s } });
+      LINK_OFFER = null;
+      const id = r && (r.box_id || r.id);
+      if (id) storeSet(BOX_KEY, id); else CHOOSE_NEW = known;
+      toast(T("“{name}” is linked", { name: p.name || "?" }));
+      closeSheets();
+      await loadBoxes();
+      // the box fetches its key every few seconds; then it shows up
+      setTimeout(loadBoxes, 4000);
+      setTimeout(loadBoxes, 12000);
+    } catch (err) { yes.disabled = false; toast(err.message, 6000); }
+  });
+  const no = document.createElement("button");
+  no.type = "button";
+  no.className = "danger wide quiet";
+  no.textContent = T("Deny");
+  no.addEventListener("click", () => denyPair(p));
+  body.append(yes, no);
+  showSheet("#entry-sheet");
+}
+
+/* --- a linked box's own page: the library is the server's ------------------
+   GET /library carries `managed` ({by: "server", pwa, last_ok}); a write
+   the box refuses (409 managed-by-server) says the same. The rows still
+   show, with what is on the box; nothing in them changes from here. */
+function showManaged(m) {
+  MANAGED = m || null;
+  const banner = $("#lib-managed");
+  if (!banner) return;
+  banner.hidden = !MANAGED;
+  $("#btn-add-open").hidden = !!MANAGED;
+  $("#btn-own-open").hidden = !MANAGED;
+  if (!MANAGED) return;
+  const pwa = typeof MANAGED.pwa === "string" && /^https?:\/\//i.test(MANAGED.pwa)
+    ? MANAGED.pwa : "";
+  const a = $("#lib-managed-link");
+  a.hidden = !pwa;
+  if (pwa) a.href = pwa;
+  $("#lib-managed-when").textContent = typeof MANAGED.last_ok === "number" && MANAGED.last_ok
+    ? T("Last fetched from the server {ago}", { ago: ago(MANAGED.last_ok) }) : "";
+}
+function managedNote() {
+  const p = document.createElement("p");
+  p.className = "dim small";
+  p.textContent = T("The library is managed by the server — change it in the server app.");
+  return p;
+}
+
 /* --- boot ------------------------------------------------------------------ */
 /* Poll only while the tab is actually visible: a PWA left open on a
    docked phone otherwise wakes the box's wifi radio out of its power-
@@ -2201,6 +2795,14 @@ function schedStatus() {
 }
 
 function startPolling() {
+  if (SERVER) {
+    // no player to follow: the boxes (online, battery) every 30 s while
+    // the page is looked at — the server is always on, the boxes not asked
+    const first = loadBoxes();
+    clearInterval(battTimer);
+    battTimer = setInterval(() => { if (!document.hidden) loadBoxes(); }, 30000);
+    return first;
+  }
   pollStatus();
   pollBattery();
   schedStatus();
@@ -2280,26 +2882,38 @@ function uploadOne(collection, file, onProgress) {
 async function loadMedia() {
   const box = $("#media-list");
   if (!box) return;
+  // on the server: the chosen box's collections, from its last report
+  const path = !SERVER ? "/media"
+    : BOX ? "/media?box=" + encodeURIComponent(BOX.id) : "";
+  if (SERVER) renderUploadLink();
   let r;
-  try { r = await api("/media"); } catch (e) { box.textContent = ""; return; }
+  try {
+    if (!path) throw new Error("no box");
+    r = await api(path);
+  } catch (e) { box.textContent = ""; return; }
   const gb = (n) => (n / 1e9).toFixed(1) + " GB";
   box.innerHTML = "";
+  // the server may pass the box's report on as it is: {collection, files: <count>}
+  const colls = (r.collections || r.media || []).map((c) => ({
+    name: c.name || c.collection || "", path: c.path || "", bytes: c.bytes || 0,
+    n: Array.isArray(c.files) ? c.files.length : Number(c.files) || 0,
+  }));
   /* Existing collections as datalist suggestions: adding more files to
      "Ronja" means picking it, not retyping it — a typo ("Ronja ")
      silently created a NEW collection. */
   const dl = $("#collection-names");
   if (dl) {
     dl.innerHTML = "";
-    for (const c of r.collections || []) {
+    for (const c of colls) {
       const o = document.createElement("option");
       o.value = c.name;
       dl.appendChild(o);
     }
   }
-  for (const c of r.collections || []) {
+  for (const c of colls) {
     const el = document.createElement("div");
     el.className = "entry";
-    const n = c.files.length;
+    const n = c.n;
     el.innerHTML = `<div class="entry-info"><b></b><small></small></div>`;
     el.querySelector("b").textContent = c.name;
     el.querySelector("small").textContent =
@@ -2317,7 +2931,7 @@ async function loadMedia() {
     };
     const acts = document.createElement("div");
     acts.className = "entry-actions";
-    if (!LIB.sections.some((x) => x.entries.some((y) => y.target === c.path))) {
+    if (!MANAGED && !LIB.sections.some((x) => x.entries.some((y) => y.target === c.path))) {
       // not in the library yet: hand its folder and name to the link form
       const add = document.createElement("button");
       add.textContent = T("Add to library");
@@ -2329,7 +2943,8 @@ async function loadMedia() {
       };
       acts.appendChild(add);
     }
-    acts.appendChild(del);
+    // the files are the box's: deleted on its own page
+    if (!SERVER) acts.appendChild(del);
     el.appendChild(acts);
     box.appendChild(el);
   }
@@ -2377,3 +2992,7 @@ $("#btn-upload")?.addEventListener("click", async () => {
 
 startPolling();
 setInterval(renderProgress, 500);
+if (SERVER) {   // opened from a box's QR code: ask whether to link it
+  const link = claimLinkFromUrl();
+  if (link) loadBoxes().then(() => openApproval(link));
+}

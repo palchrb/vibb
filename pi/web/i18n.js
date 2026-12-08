@@ -553,6 +553,70 @@
     "Restoring…": "Gjenoppretter…",
     "Restored {n} files — the box is rebooting.": "Gjenopprettet {n} filer — boksen starter på nytt.",
     "Loading…": "Laster…",
+
+    /* --- the server's phone app, and a linked box's library (AM-181) ---- */
+    "No box is linked yet": "Ingen boks er koblet til ennå",
+    "On the box: Settings → Link server. Scan the QR code it shows with this phone and approve.":
+      "På boksen: Innstillinger → Koble til server. Skann QR-koden den viser med denne telefonen, og godkjenn.",
+    "One box is waiting to be approved — scan the QR code on its screen.":
+      "En boks venter på godkjenning — skann QR-koden på skjermen dens.",
+    "{n} boxes are waiting to be approved — scan the QR code on each screen.":
+      "{n} bokser venter på godkjenning — skann QR-koden på skjermen til hver.",
+    "just now": "akkurat nå",
+    "{n} min ago": "for {n} min siden",
+    "{n} h ago": "for {n} t siden",
+    "{n} days ago": "for {n} dager siden",
+    "online": "på nett",
+    "last seen {ago}": "sist sett {ago}",
+    "not seen yet": "ikke sett ennå",
+    "Address": "Adresse",
+    "Version": "Versjon",
+    "Open the box (same Wi-Fi)": "Åpne boksen (samme Wi-Fi)",
+    "Playing and the box's own settings are on its own page, on the same Wi-Fi as the box. Steering it from here comes later.":
+      "Avspilling og boksens egne innstillinger er på dens egen side, på samme Wi-Fi som boksen. Fjernstyring herfra kommer senere.",
+    "Boxes": "Bokser",
+    "Not on {box}": "Ikke på {box}",
+    "On {box}": "På {box}",
+    "Status from {box} · last seen {ago}": "Status fra {box} · sist sett {ago}",
+    "{box} has not said yet what is on it": "{box} har ikke sagt ennå hva som er på den",
+    "“{name}” goes to {box}": "«{name}» legges på {box}",
+    "“{name}” is taken off {box}": "«{name}» tas av {box}",
+    "Remove “{name}” from the library — from every box?":
+      "Fjerne «{name}» fra biblioteket — fra alle boksene?",
+    "This category follows @{user} — the server manages what is in it.":
+      "Denne kategorien følger @{user} — serveren styrer hva som er i den.",
+    "Upload on the box (same Wi-Fi)": "Last opp på boksen (samme Wi-Fi)",
+    "Your own files are uploaded on the box itself, from its own page on the same Wi-Fi. The collections on the chosen box show here — tap “Add to library” on one.":
+      "Egne filer lastes opp på selve boksen, fra dens egen side på samme Wi-Fi. Samlingene på den valgte boksen vises her — trykk «Legg i biblioteket» på en av dem.",
+    "Stored on the server, to show your Storytel shelf here. The boxes download the books with their own login.":
+      "Lagres på serveren, for å vise Storytel-hylla di her. Boksene laster ned bøkene med sin egen innlogging.",
+    "asked {ago}": "spurte {ago}",
+    "Scan the QR code on the box to approve": "Skann QR-koden på boksen for å godkjenne",
+    "Approve": "Godkjenn",
+    "Deny": "Avvis",
+    "“{name}” was turned away": "«{name}» ble avvist",
+    "Name": "Navn",
+    "Unlink this box": "Koble fra denne boksen",
+    "“{name}” stops getting its library from here and keeps the one it has, on its own. It can be linked again from the box's screen.":
+      "«{name}» slutter å hente biblioteket herfra og beholder det den har, på egen hånd. Den kan kobles til igjen fra skjermen på boksen.",
+    "Unlink “{name}”": "Koble fra «{name}»",
+    "Cancel": "Avbryt",
+    "“{name}” is unlinked": "«{name}» er koblet fra",
+    "Link a box": "Koble til en boks",
+    "This box is no longer waiting: it was answered already, or the code is more than 10 minutes old. Start again on the box: Settings → Link server.":
+      "Denne boksen venter ikke lenger: den er allerede besvart, eller koden er mer enn 10 minutter gammel. Start på nytt på boksen: Innstillinger → Koble til server.",
+    "Link “{name}”?": "Koble til «{name}»?",
+    "The box gets its library from here, and this app shows what is on it. Only approve a box you have in front of you.":
+      "Boksen får biblioteket sitt herfra, og denne appen viser hva som er på den. Godkjenn bare en boks du har foran deg.",
+    "“{name}” is linked": "«{name}» er koblet til",
+    "The library is managed by the server": "Biblioteket styres av serveren",
+    "The library is managed by the server — change it in the server app.":
+      "Biblioteket styres av serveren — endre det i server-appen.",
+    "Open the server app": "Åpne server-appen",
+    "Last fetched from the server {ago}": "Sist hentet fra serveren {ago}",
+    "The library is empty — add things in the server app.":
+      "Biblioteket er tomt — legg til i server-appen.",
+    "Upload your own audio": "Last opp egne lydfiler",
   };
 
   const LANGS = ["no", "en"];
