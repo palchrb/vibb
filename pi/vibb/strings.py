@@ -155,6 +155,7 @@ MENU = {
     "Server": "Server",
     "linked": "koblet til",
     "Waiting for approval…": "Venter på godkjenning…",
+    "No app address on server": "Serveren mangler app-adresse",
     "Linked ✓": "Koblet til ✓",
     "Expired – try again": "Utløpt – prøv igjen",
     "Not approved": "Ikke godkjent",
@@ -233,7 +234,7 @@ MENU_TITLES = ("Settings", "Bluetooth speaker", "Nearby devices",
                "Sound out of", "Extras", "Storage", "Link phone", "Episodes")
 MENU_HINTS = tuple(k for k in MENU if k.startswith(
     ("A: ", "B: ", "● ", "✓ ", "No speakers", "No known", "Wi-Fi is",
-     "Bluetooth is", "Waiting for")))
+     "Bluetooth is", "Waiting for", "No app address")))
 # (label, widest value) pairs that share one list row
 MENU_ROWS = (("Screen off after", "never"), ("Brightness", "100%"),
              ("Volume cap", "100%"), ("Auto-off (idle)", "~60 min"),

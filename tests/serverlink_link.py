@@ -269,6 +269,20 @@ assert serverlink.read_config().get("imported") is True
 print("2. first link: logo PUT before import, cover:<sha>, spotify_api, "
       ".pre-server kept OK")
 
+# 2b. a logo over the server's 512 KB (the box takes up to 3 MB): a 300 px
+#     JPEG goes up instead; something that is no image goes nowhere
+from PIL import Image  # noqa: E402
+big = io.BytesIO()
+Image.effect_noise((1400, 1400), 90).convert("RGB").save(big, "PNG")
+big = big.getvalue()
+assert len(big) > serverlink.COVER_MAX
+small = serverlink._fit_cover(big)
+assert small[:3] == b"\xff\xd8\xff" and len(small) <= serverlink.COVER_MAX
+assert max(Image.open(io.BytesIO(small)).size) <= 300
+assert serverlink._fit_cover(jpeg("ok")) == jpeg("ok")
+assert serverlink._fit_cover(b"not an image" * 10) is None
+print("2b. an oversized logo shrinks to a 300 px JPEG; junk is dropped OK")
+
 # 3. a server library: its section cover downloaded once, the image
 #    rewritten to the file, applied through daemon.apply_library
 cov = jpeg("server-cover")

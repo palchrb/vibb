@@ -94,7 +94,13 @@ shots = {st: paint(st) for st in ("waiting", "linked", "expired", "refused",
 assert len({im.tobytes() for im in shots.values()}) == 5
 app.settings["ui_lang"] = 1
 assert paint("waiting").tobytes() != shots["waiting"].tobytes()
-print("4. waiting / linked / expired / refused / failed all paint OK")
+# a server without an app address: no QR to nowhere, the secret and why
+app.settings["ui_lang"] = 0
+app.srv = dict(app.srv, pwa_url="")
+assert paint("waiting").tobytes() != shots["waiting"].tobytes()
+assert 'else "No app address on server"' in rs and "if not pwa:" in rs
+print("4. waiting / linked / expired / refused / failed / no app address "
+      "all paint OK")
 
 # 5. the poller follows the pairing while the screen shows it
 app.settings["ui_lang"] = 0

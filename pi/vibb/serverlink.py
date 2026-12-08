@@ -259,7 +259,7 @@ def _fit_cover(data):
     try:
         from PIL import Image
         im = Image.open(io.BytesIO(data)).convert("RGB")
-        im.thumbnail((480, 480))
+        im.thumbnail((300, 300))     # content._download_image's size
         out = io.BytesIO()
         im.save(out, "JPEG", quality=85)
         out = out.getvalue()

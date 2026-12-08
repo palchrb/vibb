@@ -3831,9 +3831,15 @@ class App:
                    font=F_SMALL, fill=grey, anchor="ma")
             return
         secret = srv.get("s") or ""
-        url = f"{srv.get('pwa_url', '')}/#link={srv.get('pair_id', '')}.{secret}"
+        pwa = srv.get("pwa_url") or ""
+        url = f"{pwa}/#link={srv.get('pair_id', '')}.{secret}"
         qr_img = None
         try:
+            if not pwa:
+                # the server knows no address for its app (VIBB_PWA_URL
+                # unset): a QR to nowhere helps nobody — the secret as
+                # text, and say why
+                raise LookupError("no pwa_url")
             import qrcode  # lazy: a box without it still shows the text
             q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
                               border=3)
@@ -3855,8 +3861,10 @@ class App:
             ty = 60
         d.text((W // 2, ty), _tok.grouped(secret), font=F_MED,
                fill=(0, 0, 0), anchor="ma")
-        d.text((W // 2, ty + 19), self.tr("Waiting for approval…"),
-               font=F_SMALL, fill=grey, anchor="ma")
+        d.text((W // 2, ty + 19),
+               self.tr("Waiting for approval…" if pwa
+                       else "No app address on server"),
+               font=F_SMALL, fill=grey if pwa else WARN, anchor="ma")
         d.text((W // 2, ty + 33), self.tr("B: cancel"), font=F_SMALL,
                fill=grey, anchor="ma")
 
