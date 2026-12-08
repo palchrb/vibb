@@ -134,11 +134,27 @@ def find_entry(lib, entry_id):
 # profile's PUBLIC playlists. The parent curates from their phone by making
 # playlists public/private; the sweeper picks the change up here.
 
+# AM-180: set by the daemon — True while the vibb server owns the library
+# (server.json present). The server syncs follow-profile sections then;
+# the box doing it too would write a library it no longer owns.
+MANAGED = None
+
+
+def _managed():
+    try:
+        return bool(MANAGED and MANAGED())
+    except Exception:
+        return False
+
+
 def sync_profile_sections():
     """Refresh every profile-follow section from the Web API. Returns True
     when the library changed (and was saved). A profile that can't be
     fetched (offline, no credentials, deleted user) keeps the entries from
-    the last successful sweep — the box never loses content over a blip."""
+    the last successful sweep — the box never loses content over a blip.
+    A box in server mode leaves it to the server (AM-180)."""
+    if _managed():
+        return False
     users = [s.get("spotify_user") for s in load_library()["sections"]
              if s.get("spotify_user")]
     if not users:
@@ -352,6 +368,9 @@ SYNC_STAGGER_S = int(os.environ.get("VIBB_SYNC_STAGGER", 4))
 # ABANDONED (terminated, retried next sweep — syncs are incremental so
 # little is lost) the moment playback starts.
 BUSY_CHECK = None  # set by the daemon; None = never busy (CLI use)
+# AM-180: set by the daemon — called when a sweep pass ends (the server
+# link reports the box's state after one). Must be cheap and never raise.
+SWEEP_DONE = None
 SYNC_SETTLE_S = float(os.environ.get("VIBB_SYNC_SETTLE", "15"))
 # AM-98: what playback interrupted gets ONE more try once the box has been
 # quiet this long — within this bound; otherwise the next sweep (6 h)
@@ -1175,6 +1194,11 @@ def _cache_sweeper():
             _stamp_sweep()
             next_full = time.monotonic() + SYNC_INTERVAL_S
         _SWEEP["active"] = False
+        try:
+            if SWEEP_DONE:
+                SWEEP_DONE()
+        except Exception:
+            pass
         try:
             _precache_prune({spotify.to_uri(e["target"])
                              for s in lib["sections"] for e in s["entries"]

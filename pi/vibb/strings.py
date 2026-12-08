@@ -150,6 +150,18 @@ MENU = {
     "Storage": "Lagring",
     "Link phone": "Koble til telefon",
     "Episodes": "Episoder",
+    # AM-180: the vibb server — the settings rows and the QR screen
+    "Link server": "Koble til server",
+    "Server": "Server",
+    "linked": "koblet til",
+    "Waiting for approval…": "Venter på godkjenning…",
+    "Linked ✓": "Koblet til ✓",
+    "Expired – try again": "Utløpt – prøv igjen",
+    "Not approved": "Ikke godkjent",
+    "Could not link": "Fikk ikke koblet til",
+    "B: cancel": "B: avbryt",
+    "B: back": "B: tilbake",
+    "A: try again   B: back": "A: prøv igjen   B: tilbake",
     # hint lines (small print at the bottom)
     "A: select   hold A+B: settings": "A: velg   A+B: innstillinger",
     "✓ = downloaded (plays offline)": "✓ = lastet ned (uten nett)",
@@ -220,12 +232,15 @@ MENU = {
 MENU_TITLES = ("Settings", "Bluetooth speaker", "Nearby devices",
                "Sound out of", "Extras", "Storage", "Link phone", "Episodes")
 MENU_HINTS = tuple(k for k in MENU if k.startswith(
-    ("A: ", "● ", "✓ ", "No speakers", "No known", "Wi-Fi is", "Bluetooth is")))
+    ("A: ", "B: ", "● ", "✓ ", "No speakers", "No known", "Wi-Fi is",
+     "Bluetooth is", "Waiting for")))
 # (label, widest value) pairs that share one list row
 MENU_ROWS = (("Screen off after", "never"), ("Brightness", "100%"),
              ("Volume cap", "100%"), ("Auto-off (idle)", "~60 min"),
              ("Browse", "categories"), ("Language", "English"),
              ("Wi-Fi", "off"), ("Network", ""), ("Setup hotspot", "on"),
+             ("Link server", ""), ("Server", "linked"),
+             ("Linked ✓", ""), ("Not approved", ""), ("Could not link", ""),
              ("Shut down", ""),
              ("Restart", ""), ("Box speaker", "●"), ("Look again", ""),
              ("Pair nearest", ""), ("Scan for new", ""), ("Pair from car", ""),

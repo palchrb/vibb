@@ -24,6 +24,13 @@ coherently instead of guessing at each other. HTTP API on 127.0.0.1:3679:
                    counts and states only, from local files only
   POST /library/section-logo  {"id": <section>, "data": <base64|null>}
                    upload/remove a home-screen logo for a category
+                   (a box linked to a vibb server answers both library
+                   writes 409 managed-by-server; GET /library then carries
+                   "managed" — AM-180, docs/PLAN-server.md)
+  GET  /server     the server link: {url, linked, box_id?, pwa?, last_ok?,
+                   state, pairing} — never the key (token-gated)
+  POST /server/pair {"s"}  the screen's "Link server": start a pairing
+  POST /server/pair/cancel  stop it;  POST /server/unlink  forget the server
   GET  /expand?id=<entry>|target=<url>   entry -> playable episode list
                    with titles + cached flags (offline-aware menus)
   GET  /output     current audio output ("bt" or "local")
@@ -612,6 +619,7 @@ from vibb.output import (  # noqa: E402
     local_volume as _cap_local_volume, reopen_go_output,
     _retarget_go_librespot)
 from vibb import sysinfo as _sysinfo  # noqa: E402 — cache-size invalidation
+from vibb import serverlink as _serverlink  # noqa: E402 — AM-180 server link
 from vibb import soloist_update as _soloist_update  # noqa: E402 — ask(), summary()
 from vibb.sysinfo import (  # noqa: E402
     load_settings, plugged_cached, shutdown, system_status,
@@ -3990,6 +3998,92 @@ def _ip_watchdog():
             log(f"ip watchdog error: {e!r}")
 
 
+def apply_library(body):
+    """THE way a library document becomes the box's library: PUT /library
+    and the server link (AM-180) both come through here. Normalize (raises
+    ValueError), save under LIB_LOCK, free the disk of entries that no
+    longer want offline copies, and wake the sweep for what is new."""
+    lib = normalize_library(body)
+    with _library.LIB_LOCK:  # vs the sweeper's profile sync
+        save_library(lib)
+    log(f"library updated ({sum(len(s['entries']) for s in lib['sections'])} entries)")
+    # Free the disk held by entries just removed (or flipped to 'no
+    # offline'): only entries that still want offline copies keep them.
+    try:
+        keep = [e["target"] for s in lib["sections"] for e in s["entries"]
+                if e.get("cache")]
+        gone = content.prune_cache(keep)
+        _sysinfo.invalidate_dir_sizes()  # /system sizes are stale
+        if gone:
+            log(f"cache: pruned {len(gone)} orphaned offline "
+                f"cache(s): {', '.join(gone)}")
+    except Exception as e:  # cleanup must never fail the save
+        log(f"cache prune failed: {e!r}")
+    _library.wake_sync()  # start caching new/changed entries right away
+    return lib
+
+
+def _managed_by_server():
+    """The 409 body for a library write on a box the server owns."""
+    m = _serverlink.managed() or {}
+    return {"error": "managed-by-server", "pwa": m.get("pwa")}
+
+
+def _box_name():
+    return _netmgmt.mdns_host()[:-len(".local")] or "vibb"
+
+
+def _server_report():
+    """The link's state report (PLAN-server.md), minus library_version and
+    covers (serverlink adds those). Local reads only: no secrets, no
+    SSIDs, nothing that wakes a radio."""
+    try:
+        import shutil
+        du = shutil.disk_usage(paths.CACHE_DIR if os.path.isdir(paths.CACHE_DIR) else "/")
+        disk = {"free": du.free, "total": du.total}
+    except OSError:
+        disk = None
+    battery = None
+    pct = _sysinfo._safe_pct(_sysinfo.pisugar_get("battery"))
+    if pct is not None:
+        plugged = plugged_cached()
+        if plugged is None:
+            plugged = _sysinfo.pisugar_get("battery_power_plugged") == "true"
+        battery = {"pct": pct, "charging": bool(plugged)}
+    soloist = paths.GO_UNIT == "vibb-soloistd"
+    if not _storytel.configured():
+        storytel = "none"
+    elif _storytel._cooldown_active():
+        storytel = "refused"
+    else:
+        storytel = "ok"
+    return {
+        "status": library_status(),
+        "media": [{"collection": c["name"], "path": c["path"],
+                   "files": c["files"], "bytes": c["bytes"]}
+                  for c in media_collections()],
+        "disk": disk,
+        "battery": battery,
+        "sw": None,        # the box knows no git rev of itself (yet)
+        "engine": "soloist" if soloist else "golibrespot",
+        "storytel": storytel,
+        "soloist": _engine_state() if soloist else None,
+        "host": _netmgmt.mdns_host(),
+        "name": _box_name(),
+    }
+
+
+def _link_net_ok():
+    """The link runs only while the box is on a network (a default route:
+    a radio-free kernel lookup) and not its own setup hotspot."""
+    if _wlan_ip() is None:
+        return False
+    try:
+        return not _netmgmt.hotspot_on()
+    except Exception:
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep the journal clean
         pass
@@ -4050,7 +4144,18 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/volume":
             self._send(200, ORCH.get_volume())
         elif url.path == "/library":
-            self._send(200, library_with_covers())
+            lib = library_with_covers()
+            m = _serverlink.managed()
+            if m:
+                lib["managed"] = m   # AM-180: the server owns it
+            self._send(200, lib)
+        elif url.path == "/server":
+            # AM-180: the link's state for the screen and the local PWA.
+            # Never the key. Gated: it names the box's server.
+            if not self._require_token():
+                return
+            self._send(200, _serverlink.info(
+                load_settings().get("server_url", "")))
         elif url.path == "/library/status":
             # How much of each entry is on the box, for the phone app's
             # rows. Token-free like every GET, so: counts and states, no
@@ -4134,6 +4239,7 @@ class Handler(BaseHTTPRequestHandler):
             if _mac:
                 st["bt_ready"] = _bt_transport_ready()
             st["wifi_up"] = _up
+            st["server_linked"] = _serverlink.linked()   # AM-180: the menu row
             self._send(200, st)
         elif url.path == "/bt":
             self._send(200, bt_status())
@@ -4466,33 +4572,23 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": "invalid json"})
             return
         if self.path == "/library":
+            if _serverlink.linked():
+                self._send(409, _managed_by_server())   # AM-180
+                return
             try:
-                lib = normalize_library(body)
+                lib = apply_library(body)
             except ValueError as e:
                 self._send(400, {"error": str(e)})
                 return
-            with _library.LIB_LOCK:  # vs the sweeper's profile sync
-                save_library(lib)
-            log(f"library updated ({sum(len(s['entries']) for s in lib['sections'])} entries)")
-            # Free the disk held by entries just removed (or flipped to 'no
-            # offline'): only entries that still want offline copies keep them.
-            try:
-                keep = [e["target"] for s in lib["sections"] for e in s["entries"]
-                        if e.get("cache")]
-                gone = content.prune_cache(keep)
-                _sysinfo.invalidate_dir_sizes()  # /system sizes are stale
-                if gone:
-                    log(f"cache: pruned {len(gone)} orphaned offline "
-                        f"cache(s): {', '.join(gone)}")
-            except Exception as e:  # cleanup must never fail the save
-                log(f"cache prune failed: {e!r}")
-            _library.wake_sync()  # start caching new/changed entries right away
             self._send(200, lib)
         elif self.path == "/settings":
             try:
                 self._send(200, update_settings(body))
             except ValueError as e:
                 self._send(400, {"error": str(e)})
+                return
+            if isinstance(body, dict) and "server_url" in body:
+                _serverlink.kick()   # the link re-reads it (AM-180)
         else:
             self._send(404, {"error": "not found"})
 
@@ -4652,9 +4748,43 @@ class Handler(BaseHTTPRequestHandler):
                                      "the saved password may be stale"})
                 except OSError as e:
                     self._send(502, {"error": f"could not reach Storytel: {e}"})
+            elif self.path == "/server/pair":
+                # AM-180: the screen's "Link server". The screen makes the
+                # secret and shows it; only its hash and the final proof
+                # ever leave the box. Privileged (not in SAFE).
+                url = load_settings().get("server_url", "")
+                if _serverlink.linked():
+                    self._send(409, {"error": "linked"})
+                    return
+                if not url:
+                    self._send(409, {"error": "no-server-url"})
+                    return
+                try:
+                    self._send(200, _serverlink.start_pairing(
+                        url, body.get("s") or "", _box_name(),
+                        _netmgmt.mdns_host()))
+                except ValueError as e:
+                    self._send(400, {"error": str(e)})
+                except _serverlink.LinkError as e:
+                    self._send(502, {"error": "server-refused",
+                                     "status": e.status})
+                except OSError as e:
+                    log(f"server pairing: unreachable ({e.__class__.__name__})")
+                    self._send(502, {"error": "unreachable"})
+            elif self.path == "/server/pair/cancel":
+                self._send(200, {"cancelled": _serverlink.cancel_pairing()})
+            elif self.path == "/server/unlink":
+                # The box forgets the server; the server's side of an
+                # unlink is its PWA's. The library stays as last mirrored.
+                _serverlink.unlink()
+                self._send(200, _serverlink.info(
+                    load_settings().get("server_url", "")))
             elif self.path == "/library/section-logo":
                 # Upload (base64/data-URI) or remove (data: null) a home-
                 # screen logo for one section. The PWA downsizes client-side.
+                if _serverlink.linked():
+                    self._send(409, _managed_by_server())   # AM-180
+                    return
                 sid = str(body.get("id") or "")
                 with _library.LIB_LOCK:  # load->mutate->save, one writer
                     lib = load_library()
@@ -7093,6 +7223,11 @@ def main():
         pass  # not the main thread (tests run main() in a thread)
     _library.BUSY_CHECK = _sweep_busy_now  # the sweep yields to audio that NEEDS the radio (AM-103)
     _library.WARM_START = _PS_KICK.set   # a pass starts: wifi power save off under the CDN burst (AM-67)
+    _library.MANAGED = _serverlink.linked     # AM-180: the server owns the library
+    _library.SWEEP_DONE = _serverlink.note_sweep  # ... and hears after each sweep
+    _serverlink.start(apply_library, _link_net_ok, _server_report,
+                      busy=_sweep_busy_now,
+                      server_url=lambda: load_settings().get("server_url", ""))
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
     _btcrash_start()
     # Settle the session verdict in its own thread. It used to hang off

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 
 from vibb import netmgmt, output
 from vibb.paths import CACHE_DIR, SETTINGS_FILE, STATE_DIR
@@ -63,6 +64,74 @@ SETTING_SPECS = {
 }
 
 
+# The vibb server's sync address (AM-180, docs/PLAN-server.md): the one
+# setting that is a string. Empty = a standalone box. https only — the
+# link carries the box's key — except http to this machine, for tests.
+SERVER_URL_KEY = "server_url"
+_LOCAL_HOSTS = ("localhost", "127.0.0.1")
+
+
+def validate_server_url(raw):
+    """The normalized address ("" = none), or ValueError. Scheme and host
+    only, plus an optional path prefix; no credentials, query or fragment."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("server_url must be a string")
+    url = raw.strip()
+    if not url:
+        return ""
+    if len(url) > 200 or any(c.isspace() or not c.isprintable() for c in url):
+        raise ValueError("server_url must be a short address")
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        raise ValueError("server_url is not an address")
+    host = (u.hostname or "").lower()
+    if not host or u.username or u.password or u.query or u.fragment:
+        raise ValueError("server_url must be https://<host>[/path]")
+    if u.scheme == "https":
+        pass
+    elif u.scheme == "http" and host in _LOCAL_HOSTS:
+        pass
+    else:
+        raise ValueError("server_url must be https:// (http only to "
+                         "localhost)")
+    netloc = host if port is None else f"{host}:{port}"
+    if ":" in host:
+        raise ValueError("server_url must name a host")
+    return f"{u.scheme}://{netloc}{u.path.rstrip('/')}"
+
+
+def _saved_server_url(saved):
+    try:
+        return validate_server_url(saved.get(SERVER_URL_KEY))
+    except (ValueError, AttributeError):
+        return ""
+
+
+def save_server_url(raw):
+    """install.sh's VIBB_SERVER=: validate, then MERGE the one key into
+    settings.json (whatever else is there stays as it is). Returns the
+    stored address; raises ValueError for a bad one."""
+    url = validate_server_url(raw)
+    saved = {}
+    try:
+        with open(SETTINGS_FILE) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    saved[SERVER_URL_KEY] = url
+    os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
+    with open(SETTINGS_FILE + ".tmp", "w") as f:
+        json.dump(saved, f, indent=2)
+    os.replace(SETTINGS_FILE + ".tmp", SETTINGS_FILE)
+    return url
+
+
 # go-librespot streams Ogg Vorbis at exactly these rates — an in-range
 # but unknown value (say 200) would make it fail to start
 BITRATES = (96, 160, 320)
@@ -88,12 +157,18 @@ def load_settings():
         out["resume_window_h"] = -1 if saved["resume_on_boot"] else 0
     if out["spotify_bitrate"] not in BITRATES:
         out["spotify_bitrate"] = SETTING_SPECS["spotify_bitrate"][0]
+    out[SERVER_URL_KEY] = _saved_server_url(saved)
     return out
 
 
 def update_settings(changes):
     if not isinstance(changes, dict):
         raise ValueError("settings must be an object")
+    changes = dict(changes)
+    if SERVER_URL_KEY in changes:
+        server_url = validate_server_url(changes.pop(SERVER_URL_KEY))
+    else:
+        server_url = None
     for k, v in changes.items():
         if k not in SETTING_SPECS:
             raise ValueError(f"unknown setting {k!r}")
@@ -105,6 +180,9 @@ def update_settings(changes):
         if k == "spotify_bitrate" and int(v) not in BITRATES:
             raise ValueError("spotify_bitrate must be one of 96, 160, 320")
     merged = {**load_settings(), **{k: int(v) for k, v in changes.items()}}
+    if server_url is not None:
+        merged[SERVER_URL_KEY] = server_url
+        changes[SERVER_URL_KEY] = server_url
     os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
     with open(SETTINGS_FILE + ".tmp", "w") as f:
         json.dump(merged, f, indent=2)

@@ -72,6 +72,18 @@ def wifi_snapshot():
     return _snap["val"]
 
 
+def hotspot_on():
+    """Is the setup hotspot up — the snapshot's answer at ANY age. Only
+    the box starts or stops its hotspot (start_hotspot / stop_hotspot,
+    the watchdog's auto-AP and idle-stop all go through them) and both
+    drop the snapshot, so a cached answer is never stale here; asking
+    costs nothing for a caller that runs all day (the server link)."""
+    val = _snap["val"]
+    if val is None:
+        val = wifi_snapshot()
+    return bool(val[3])
+
+
 def _rfkill(enabled):
     invalidate_snapshot()
     try:

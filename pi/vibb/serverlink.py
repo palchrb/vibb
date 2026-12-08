@@ -1,0 +1,850 @@
+"""The box's half of the vibb server link (AM-180, docs/PLAN-server.md).
+
+A linked box mirrors the server's library and reports its status; the
+server owns the library. Three parts:
+
+- pairing: from the box's screen. The box makes a secret S, sends only
+  sha256(S) with `pair/start`, shows S (QR + Crockford groups) and polls
+  `pair/<id>?proof=S` every PAIR_POLL_S until the parent approves on the
+  server's PWA. The answer is the box's key, written to SERVER_FILE (0600).
+- the link thread: one kept-alive HTTP(S) connection, a long-poll on
+  `wait`, `GET library` (If-None-Match) -> the daemon's apply path (the
+  same helper as PUT /library), `POST state`, cover PUTs the server asks
+  for. Backoff on failure; 401 -> SERVER_FILE renamed `.revoked`, the box
+  is standalone again.
+- first-link migration: the box's own library goes up once (`POST
+  import`), its section logos first as covers.
+
+The link's cost rules (PLAN-server.md) are this module's contract: it
+runs only while the box is on a network and not in hotspot, never wakes
+Wi-Fi or holds it, never touches the power-save governor, never counts
+as activity for auto-off (nothing here touches paths.ACTIVITY_FILE or
+the sweep's flags), and waits on library.BUSY_CHECK before anything
+heavier than a small JSON body.
+
+Never logged: the box key, the pairing secret, the Authorization header.
+"""
+
+import hashlib
+import http.client
+import io
+import json
+import os
+import random
+import re
+import shutil
+import ssl
+import threading
+import time
+import urllib.parse
+
+from vibb import library as _library
+from vibb import spotify_web
+from vibb import token as _token
+from vibb.paths import ART_DIR, STATE_DIR
+
+SERVER_FILE = os.environ.get("VIBB_SERVER_FILE", "/etc/vibb/server.json")
+# what the link knows between restarts: the version it last applied (so a
+# reboot costs one 304, not a re-apply) — never the key
+LINK_STATE_FILE = os.path.join(STATE_DIR, "server-link.json")
+API = "/api/box/v1/"
+
+WAIT_S = float(os.environ.get("VIBB_LINK_WAIT_S", "50"))   # the server's long-poll
+SLACK_S = float(os.environ.get("VIBB_LINK_SLACK_S", "15"))  # socket timeout = wait + this
+BACKOFF_S = (5, 15, 60, 300, 900)   # then 900 (the cap) for good
+JITTER = 0.2
+PAIR_POLL_S = float(os.environ.get("VIBB_PAIR_POLL_S", "3"))
+PAIR_MAX_S = float(os.environ.get("VIBB_PAIR_MAX_S", "600"))
+STATE_DEBOUNCE_S = float(os.environ.get("VIBB_LINK_DEBOUNCE_S", "30"))
+STATE_FLOOR_S = float(os.environ.get("VIBB_LINK_FLOOR_S", "300"))
+NET_POLL_S = float(os.environ.get("VIBB_LINK_NET_POLL_S", "15"))
+BUSY_POLL_S = float(os.environ.get("VIBB_LINK_BUSY_POLL_S", "30"))
+COVER_MAX = 512 * 1024              # the server's cap on a cover PUT
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def log(msg):
+    print(f"vibbd: server link: {msg}", flush=True)
+
+
+class Unlinked(Exception):
+    """The server answered 401: the key is unknown or revoked."""
+
+
+class LinkError(Exception):
+    """The server answered something the link cannot use."""
+
+    def __init__(self, status, what=""):
+        super().__init__(f"HTTP {status}{' ' + what if what else ''}")
+        self.status = status
+
+
+# --- the backoff -------------------------------------------------------------
+
+def backoff_delay(failures, rand=random.random):
+    """Seconds to wait after the n-th failure in a row (n >= 1):
+    5 s, 15 s, 60 s, 5 min, then 15 min for good, each +-20 %."""
+    base = BACKOFF_S[min(max(1, failures), len(BACKOFF_S)) - 1]
+    return base * (1 + JITTER * (2 * rand() - 1))
+
+
+# --- server.json -------------------------------------------------------------
+
+_CFG = {"key": None, "val": None}
+
+
+def read_config():
+    """{url, box_id, key, pwa_url, linked_at, ...} or None when the box is
+    not linked (no file, unreadable, or missing a field)."""
+    try:
+        st = os.stat(SERVER_FILE)
+    except OSError:
+        _CFG["key"], _CFG["val"] = None, None
+        return None
+    key = (st.st_mtime_ns, st.st_ino, st.st_size)
+    if _CFG["key"] != key:
+        val = None
+        try:
+            with open(SERVER_FILE) as f:
+                d = json.load(f)
+            if isinstance(d, dict) and all(isinstance(d.get(k), str) and d[k]
+                                           for k in ("url", "box_id", "key")):
+                val = d
+        except (OSError, ValueError):
+            val = None
+        _CFG["key"], _CFG["val"] = key, val
+    return dict(_CFG["val"]) if _CFG["val"] else None
+
+
+def linked():
+    """Server mode: the server owns this box's library."""
+    return read_config() is not None
+
+
+def _write_private(path, obj):
+    """0600 from creation, atomic rename (the token._write pattern)."""
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, path)
+
+
+def write_config(cfg):
+    _write_private(SERVER_FILE, cfg)
+    _CFG["key"] = None
+
+
+def _load_link_state():
+    try:
+        with open(LINK_STATE_FILE) as f:
+            d = json.load(f)
+        v = d.get("version")
+        return v if isinstance(v, str) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _save_link_state(version):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(LINK_STATE_FILE + ".tmp", "w") as f:
+            json.dump({"version": version}, f)
+        os.replace(LINK_STATE_FILE + ".tmp", LINK_STATE_FILE)
+    except OSError:
+        pass
+
+
+# --- one HTTP(S) connection ----------------------------------------------------
+
+class Conn:
+    """One kept-alive connection to the server (no handshake per poll).
+    A request on a connection the server closed while idle is retried
+    once on a fresh one; everything else is the caller's failure."""
+
+    def __init__(self, url, timeout, auth=None):
+        u = urllib.parse.urlsplit(url)
+        self.https = u.scheme == "https"
+        self.host = u.hostname
+        self.port = u.port
+        self.base = u.path.rstrip("/")
+        self.timeout = timeout
+        self.auth = auth        # "Bearer <box_id>.<key>" — never logged
+        self.c = None
+
+    def _open(self):
+        if self.https:
+            return http.client.HTTPSConnection(
+                self.host, self.port, timeout=self.timeout,
+                context=ssl.create_default_context())
+        return http.client.HTTPConnection(self.host, self.port,
+                                          timeout=self.timeout)
+
+    def close(self):
+        if self.c is not None:
+            try:
+                self.c.close()
+            except OSError:
+                pass
+        self.c = None
+
+    def request(self, method, path, body=None, headers=None,
+                ctype="application/json"):
+        """-> (status, headers dict lower-case, bytes). path is relative
+        to the API prefix."""
+        h = {"Accept": "application/json"}
+        if self.auth:
+            h["Authorization"] = self.auth
+        if body is not None:
+            if not isinstance(body, (bytes, bytearray)):
+                body = json.dumps(body, separators=(",", ":")).encode()
+            h["Content-Type"] = ctype
+        h.update(headers or {})
+        full = self.base + API + path
+        for attempt in (1, 2):
+            reused = self.c is not None
+            if self.c is None:
+                self.c = self._open()
+            try:
+                self.c.request(method, full, body=body, headers=h)
+                r = self.c.getresponse()
+                data = r.read()
+                hdrs = {k.lower(): v for k, v in r.getheaders()}
+                if r.will_close:
+                    self.close()
+                return r.status, hdrs, data
+            except (http.client.RemoteDisconnected, BrokenPipeError,
+                    ConnectionResetError, http.client.CannotSendRequest):
+                self.close()
+                if attempt == 2 or not reused:
+                    raise
+            except BaseException:
+                self.close()
+                raise
+        raise OSError("unreachable")  # pragma: no cover
+
+
+def _json(data):
+    try:
+        return json.loads(data or b"{}")
+    except ValueError:
+        raise LinkError(200, "bad json")
+
+
+def _image_type(data):
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    return None
+
+
+def _fit_cover(data):
+    """A section logo for the server: JPEG/PNG under COVER_MAX, else a
+    downscaled JPEG (Pillow, when the box has it), else None."""
+    if _image_type(data) and len(data) <= COVER_MAX:
+        return data
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        im.thumbnail((480, 480))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=85)
+        out = out.getvalue()
+        return out if len(out) <= COVER_MAX else None
+    except Exception:  # noqa: BLE001 — no Pillow, or not an image
+        return None
+
+
+# --- the covers the box has (state report) -------------------------------------
+
+_SHA_CACHE = {}  # path -> ((mtime_ns, size), sha or None)
+
+
+def _file_sha(path):
+    """sha256 of a JPEG/PNG cover file under COVER_MAX, else None. Cached
+    on (mtime, size): the report runs every few minutes, the files rarely
+    change."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _SHA_CACHE.get(path)
+    if hit and hit[0] == key:
+        return hit[1]
+    sha = None
+    if st.st_size <= COVER_MAX:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            if _image_type(data):
+                sha = hashlib.sha256(data).hexdigest()
+        except OSError:
+            sha = None
+    _SHA_CACHE[path] = (key, sha)
+    return sha
+
+
+def entry_covers(lib=None):
+    """({entry id: sha256}, {sha256: path}) for every entry whose cover is
+    a file on the box."""
+    lib = lib if lib is not None else _library.library_with_covers()
+    covers, paths = {}, {}
+    for s in lib.get("sections", []):
+        for e in s.get("entries", []):
+            img = e.get("image")
+            if not isinstance(img, str) or not os.path.isabs(img):
+                continue
+            sha = _file_sha(img)
+            if sha:
+                covers[e["id"]] = sha
+                paths[sha] = img
+    return covers, paths
+
+
+# --- the link -------------------------------------------------------------------
+
+class Link:
+    """The link thread's state and loop. `apply(lib)` is the daemon's
+    apply path (the one PUT /library uses); `net_ok()` says the box is on
+    a network and not in hotspot; `report()` gives the state report minus
+    library_version and covers; `busy()` is library.BUSY_CHECK's answer."""
+
+    def __init__(self, apply, net_ok, report, busy=None, server_url=None):
+        self.apply = apply
+        self.net_ok = net_ok
+        self.report = report
+        self.busy = busy or _library._busy
+        self.server_url = server_url or (lambda: "")
+        self.kicked = threading.Event()
+        self.state = "standalone"
+        self.last_ok = None
+        self.version = _load_link_state()
+        self.failures = 0
+        self.conn = None
+        self._conn_key = None
+        self._fresh = True          # a (re)connect: sync + report first
+        self._force_state = False
+        self._sweep = False
+        self._status_key = None     # library_status() as last sent
+        self._changed_at = None
+        self._state_at = 0.0        # monotonic, last report sent
+        self._cover_paths = {}
+        self.pairing = None
+
+    # -- helpers ---------------------------------------------------------------
+
+    def kick(self):
+        self.kicked.set()
+
+    def _sleep(self, s):
+        """Wait s seconds, or until kicked (unlink, pairing, settings)."""
+        if self.kicked.wait(s):
+            self.kicked.clear()
+
+    def _close(self):
+        if self.conn is not None:
+            self.conn.close()
+        self.conn, self._conn_key, self._fresh = None, None, True
+
+    def _conn_for(self, cfg):
+        key = (cfg["url"], cfg["box_id"], cfg["key"])
+        if self._conn_key != key:
+            self._close()
+            self.conn = Conn(cfg["url"], WAIT_S + SLACK_S,
+                             auth=f"Bearer {cfg['box_id']}.{cfg['key']}")
+            self._conn_key = key
+        return self.conn
+
+    def _req(self, method, path, body=None, headers=None, ok=(200,),
+             ctype="application/json"):
+        st, hdrs, data = self.conn.request(method, path, body, headers,
+                                           ctype=ctype)
+        if st == 401:
+            raise Unlinked()
+        if st not in ok:
+            raise LinkError(st, f"{method} {path.split('?')[0]}")
+        return st, hdrs, data
+
+    def _quiet(self):
+        """Hold while audio needs the radio (library.BUSY_CHECK): covers
+        and the import are the link's only heavy bodies. Returns False
+        when the box got unlinked meanwhile."""
+        while self._busy_now():
+            self._sleep(BUSY_POLL_S)
+            if not linked():
+                return False
+        return True
+
+    def _busy_now(self):
+        try:
+            return bool(self.busy())
+        except Exception:  # noqa: BLE001 — a broken check never stalls
+            return False
+
+    # -- the loop --------------------------------------------------------------
+
+    def run(self):
+        while True:
+            try:
+                self.cycle()
+            except Exception as e:  # noqa: BLE001 — the thread must live
+                log(f"unexpected {e.__class__.__name__}")
+                self._close()
+                self._sleep(60)
+
+    def cycle(self):
+        """One turn: idle when unlinked or off-network, else one long-poll
+        and whatever it brings. Returns what it did, for the tests."""
+        cfg = read_config()
+        if cfg is None:
+            self._close()
+            self.state = "unlinked" if self.server_url() else "standalone"
+            self.kicked.wait()      # until a pairing, a setting, an unlink
+            self.kicked.clear()
+            return "idle"
+        if not self.net_ok():
+            # never wakes Wi-Fi: wait for the network the box has anyway
+            if self.conn is not None:
+                self._close()
+            self.state = "offline"
+            self._sleep(NET_POLL_S)
+            return "offline"
+        self._conn_for(cfg)
+        try:
+            if self._fresh:
+                if not cfg.get("imported"):
+                    self.migrate(cfg)
+                    if not linked():
+                        return "idle"     # unlinked while it waited
+                self.sync_library()
+                self.send_state()
+                self._fresh = False
+                self._ok()
+            v = self.wait()
+            if v != self.version:
+                self.sync_library()
+            if self._state_due():
+                self.send_state()
+            self._ok()
+            return "ok"
+        except Unlinked:
+            self.revoke()
+            return "revoked"
+        except (OSError, http.client.HTTPException, LinkError,
+                ValueError) as e:
+            self._close()
+            self.failures += 1
+            delay = backoff_delay(self.failures)
+            self.state = "retrying"
+            log(f"{e.__class__.__name__}"
+                + (f" ({e})" if isinstance(e, LinkError) else "")
+                + f" — retry in {delay:.0f} s (failure {self.failures})")
+            self._sleep(delay)
+            return "retry"
+
+    def _ok(self):
+        if self.failures:
+            log("back up")
+        self.failures = 0
+        self.last_ok = time.time()
+        self.state = "linked"
+
+    def wait(self):
+        v = urllib.parse.quote(self.version or "", safe="")
+        _st, _h, data = self._req("GET", f"wait?v={v}")
+        ver = _json(data).get("version")
+        if not isinstance(ver, str):
+            raise LinkError(200, "wait: no version")
+        return ver
+
+    def sync_library(self):
+        """GET library (If-None-Match) -> covers -> the apply path."""
+        hdrs = {"If-None-Match": f'"{self.version}"'} if self.version else {}
+        st, _h, data = self._req("GET", "library", headers=hdrs, ok=(200, 304))
+        if st == 304:
+            return False
+        doc = _json(data)
+        ver, lib = doc.get("version"), doc.get("library")
+        if not isinstance(ver, str) or not isinstance(lib, dict):
+            raise LinkError(200, "library: bad shape")
+        if ver == self.version:
+            return False
+        lib = self.fetch_section_covers(lib)
+        if lib is None:
+            return False                       # unlinked while waiting
+        applied = self.apply(lib)
+        self.version = ver
+        _save_link_state(ver)
+        self._prune_server_art(applied if isinstance(applied, dict) else lib)
+        self._force_state = True               # tell the server we have it
+        n = sum(len(s.get("entries") or []) for s in lib.get("sections", []))
+        log(f"library {ver} applied ({n} entries)")
+        return True
+
+    def fetch_section_covers(self, lib):
+        """`cover:<sha>` section images -> files in ART_DIR (downloaded
+        once, hash checked), `image` rewritten to the file."""
+        for sec in lib.get("sections", []):
+            img = sec.get("image")
+            if not isinstance(img, str) or not img.startswith("cover:"):
+                continue
+            sha = img[len("cover:"):]
+            if not SHA_RE.match(sha):
+                sec.pop("image", None)
+                continue
+            path = os.path.join(ART_DIR, f"server-{sha}.jpg")
+            if not os.path.exists(path):
+                if not self._quiet():
+                    return None
+                st, _h, data = self._req("GET", f"covers/{sha}",
+                                         ok=(200, 404))
+                if st == 404 or hashlib.sha256(data).hexdigest() != sha:
+                    log(f"section {sec.get('id')}: cover {sha[:12]} "
+                        + ("missing" if st == 404 else "hash mismatch"))
+                    sec.pop("image", None)
+                    continue
+                os.makedirs(ART_DIR, exist_ok=True)
+                with open(path + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(path + ".tmp", path)
+            sec["image"] = path
+        return lib
+
+    def _prune_server_art(self, lib):
+        keep = {s.get("image") for s in lib.get("sections", [])}
+        try:
+            names = os.listdir(ART_DIR)
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(ART_DIR, n)
+            if n.startswith("server-") and n.endswith(".jpg") and p not in keep:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    # -- the state report ------------------------------------------------------
+
+    def note_sweep(self):
+        self._sweep = True
+
+    def _status_now(self):
+        try:
+            st = _library.library_status()
+        except Exception:  # noqa: BLE001
+            return None
+        return json.dumps(st, sort_keys=True)
+
+    def _state_due(self, now=None):
+        now = time.monotonic() if now is None else now
+        if self._force_state or self._sweep:
+            return True
+        if now - self._state_at >= STATE_FLOOR_S:
+            return True
+        key = self._status_now()
+        if key is not None and key != self._status_key:
+            if self._changed_at is None:
+                self._changed_at = now
+            return now - self._changed_at >= STATE_DEBOUNCE_S
+        self._changed_at = None
+        return False
+
+    def build_state(self):
+        rep = dict(self.report() or {})
+        rep["library_version"] = self.version
+        covers, self._cover_paths = entry_covers()
+        rep["covers"] = covers
+        return rep
+
+    def send_state(self):
+        rep = self.build_state()
+        _st, _h, data = self._req("POST", "state", rep)
+        self._state_at = time.monotonic()
+        self._status_key = json.dumps(rep.get("status"), sort_keys=True)
+        self._changed_at = None
+        self._force_state = self._sweep = False
+        need = _json(data).get("need") or []
+        for sha in need[:50]:
+            path = self._cover_paths.get(sha) if isinstance(sha, str) else None
+            if not path:
+                continue
+            if not self._quiet():
+                return
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                continue
+            if hashlib.sha256(raw).hexdigest() != sha:
+                continue                       # changed since the report
+            self._req("PUT", f"covers/{sha}", raw, ok=(200, 201, 204),
+                      ctype=_image_type(raw) or "image/jpeg")
+
+    # -- first link ------------------------------------------------------------
+
+    def migrate(self, cfg):
+        """The box's own library goes to the server, once: section logos
+        PUT as covers first, then `POST import` with the images as
+        `cover:<sha>`, plus the Spotify API credentials when the box has
+        them. library.json is kept as library.json.pre-server."""
+        lib_file = _library.LIB_FILE
+        pre = lib_file + ".pre-server"
+        if os.path.exists(lib_file) and not os.path.exists(pre):
+            shutil.copy2(lib_file, pre)
+        lib = _library.load_library()
+        for sec in lib.get("sections", []):
+            img = sec.get("image")
+            if not isinstance(img, str) or not os.path.isabs(img):
+                continue
+            try:
+                with open(img, "rb") as f:
+                    raw = _fit_cover(f.read())
+            except OSError:
+                raw = None
+            if raw is None:
+                log(f"section {sec['id']}: logo not sent (unreadable or too big)")
+                sec.pop("image", None)
+                continue
+            sha = hashlib.sha256(raw).hexdigest()
+            if not self._quiet():
+                return
+            self._req("PUT", f"covers/{sha}", raw, ok=(200, 201, 204),
+                      ctype=_image_type(raw) or "image/jpeg")
+            sec["image"] = f"cover:{sha}"
+        body = {"library": lib}
+        creds = spotify_web.credentials()
+        if creds:
+            body["spotify_api"] = {"client_id": creds[0],
+                                   "client_secret": creds[1]}
+        if not self._quiet():
+            return
+        st, _h, _d = self._req("POST", "import", body, ok=(200, 409))
+        cfg = read_config() or cfg
+        cfg["imported"] = True
+        write_config(cfg)
+        n = sum(len(s["entries"]) for s in lib["sections"])
+        log(f"first link: library imported ({n} entries)"
+            if st == 200 else "first link: the server already had this box")
+
+    # -- unlinking -------------------------------------------------------------
+
+    def revoke(self):
+        """401: the server forgot this box. Keep the file for the record
+        (`.revoked`), go standalone — the library stays as last mirrored."""
+        try:
+            os.replace(SERVER_FILE, SERVER_FILE + ".revoked")
+        except OSError:
+            pass
+        _CFG["key"] = None
+        self._close()
+        self.failures = 0
+        self.state = "revoked"
+        log("the server does not know this box any more — standalone")
+
+    def unlink(self):
+        """The box's own unlink (POST /server/unlink). The server side is
+        the PWA's business."""
+        try:
+            os.remove(SERVER_FILE)
+        except FileNotFoundError:
+            pass
+        _CFG["key"] = None
+        self.state = "unlinked"
+        self.kick()          # the thread closes its connection and idles
+        log("unlinked on the box — standalone")
+
+
+# --- pairing ---------------------------------------------------------------------
+
+def secret_hash(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+class Pairing:
+    """One pairing attempt: `pair/start`, then a poll every PAIR_POLL_S
+    for PAIR_MAX_S. state: waiting | linked | expired | refused | failed
+    | cancelled."""
+
+    def __init__(self, url, secret, name, host, on_linked=None):
+        self.url = url.rstrip("/")
+        self.secret = secret      # never logged
+        self.name, self.host = name, host
+        self.on_linked = on_linked
+        self.state = "starting"
+        self.pair_id = None
+        self.pwa_url = None
+        self.cancelled = threading.Event()
+        self.conn = Conn(self.url, 15)
+
+    def start(self):
+        """pair/start -> {pair_id, pwa_url, expires_in}. Raises LinkError
+        (the server's answer) or OSError (unreachable)."""
+        st, _h, data = self.conn.request(
+            "POST", "pair/start",
+            {"name": self.name, "host": self.host,
+             "h": secret_hash(self.secret)})
+        if st != 200:
+            self.conn.close()
+            self.state = "failed"
+            raise LinkError(st, "pair/start")
+        d = _json(data)
+        if not isinstance(d.get("pair_id"), str) or \
+                not re.match(r"^[A-Za-z0-9_-]{1,64}$", d["pair_id"]):
+            self.conn.close()
+            self.state = "failed"
+            raise LinkError(st, "pair/start: bad pair_id")
+        self.pair_id = d["pair_id"]
+        self.pwa_url = str(d.get("pwa_url") or "").rstrip("/")
+        self.state = "waiting"
+        log(f"pairing {self.pair_id} started — waiting for approval")
+        threading.Thread(target=self.poll, daemon=True).start()
+        return {"pair_id": self.pair_id, "pwa_url": self.pwa_url,
+                "expires_in": d.get("expires_in", int(PAIR_MAX_S))}
+
+    def cancel(self):
+        if self.state == "waiting":
+            self.state = "cancelled"
+        self.cancelled.set()
+
+    def poll(self):
+        deadline = time.monotonic() + PAIR_MAX_S
+        q = urllib.parse.urlencode({"proof": self.secret})
+        try:
+            while time.monotonic() < deadline:
+                if self.cancelled.wait(PAIR_POLL_S):
+                    return
+                try:
+                    st, _h, data = self.conn.request(
+                        "GET", f"pair/{self.pair_id}?{q}")
+                except (OSError, http.client.HTTPException):
+                    continue          # a blip: the next poll tries again
+                if st == 202:
+                    continue
+                if st == 200:
+                    d = _json(data)
+                    if not (isinstance(d.get("box_id"), str)
+                            and isinstance(d.get("key"), str)
+                            and d["box_id"] and d["key"]):
+                        self.state = "failed"
+                        return
+                    write_config({"url": self.url, "box_id": d["box_id"],
+                                  "key": d["key"], "pwa_url": self.pwa_url,
+                                  "linked_at": int(time.time())})
+                    self.state = "linked"
+                    log(f"linked as box {d['box_id']}")
+                    if self.on_linked:
+                        self.on_linked()
+                    return
+                self.state = "refused" if st == 403 else "expired" \
+                    if st == 404 else "failed"
+                log(f"pairing {self.pair_id}: {self.state} ({st})")
+                return
+            self.state = "expired"
+        except Exception as e:  # noqa: BLE001
+            self.state = "failed"
+            log(f"pairing failed: {e.__class__.__name__}")
+        finally:
+            self.conn.close()
+
+
+# --- the module's one link ------------------------------------------------------
+
+LINK = None
+
+
+def start(apply, net_ok, report, busy=None, server_url=None):
+    """The daemon's one link thread (idles while unlinked)."""
+    global LINK
+    LINK = Link(apply, net_ok, report, busy=busy, server_url=server_url)
+    threading.Thread(target=LINK.run, daemon=True,
+                     name="vibb-serverlink").start()
+    return LINK
+
+
+def kick():
+    if LINK is not None:
+        LINK.kick()
+
+
+def note_sweep():
+    """library.SWEEP_DONE: a sweep pass ended — report soon."""
+    if LINK is not None:
+        LINK.note_sweep()
+
+
+def managed():
+    """GET /library's `managed` key, or None when the box is standalone."""
+    cfg = read_config()
+    if cfg is None:
+        return None
+    return {"by": "server", "pwa": cfg.get("pwa_url") or None,
+            "last_ok": int(LINK.last_ok) if LINK and LINK.last_ok else None}
+
+
+def info(server_url=""):
+    """GET /server: never the key."""
+    cfg = read_config()
+    out = {"url": (cfg or {}).get("url") or server_url or "",
+           "linked": cfg is not None,
+           "state": (LINK.state if LINK else
+                     "linked" if cfg else
+                     "unlinked" if server_url else "standalone")}
+    if cfg:
+        out["box_id"] = cfg["box_id"]
+        out["pwa"] = cfg.get("pwa_url") or None
+        out["last_ok"] = int(LINK.last_ok) if LINK and LINK.last_ok else None
+    p = LINK.pairing if LINK else None
+    out["pairing"] = ({"state": p.state, "pair_id": p.pair_id}
+                      if p is not None else None)
+    return out
+
+
+def start_pairing(server_url, secret, name, host):
+    """The screen's "Link server": a new pairing (any old one is
+    cancelled). The secret comes from the screen (token.generate()), so
+    it never leaves the box except as its hash and the final proof."""
+    s = _token.normalize(secret)
+    if len(s) != _token.LENGTH:
+        raise ValueError("secret must be 16 Crockford characters")
+    if not server_url:
+        raise ValueError("no server address set")
+    if LINK is not None and LINK.pairing is not None:
+        LINK.pairing.cancel()
+    p = Pairing(server_url, s, name, host,
+                on_linked=kick)
+    if LINK is not None:
+        LINK.pairing = p
+    return p.start()
+
+
+def cancel_pairing():
+    if LINK is not None and LINK.pairing is not None:
+        LINK.pairing.cancel()
+        return True
+    return False
+
+
+def unlink():
+    if LINK is not None:
+        LINK.unlink()
+    else:
+        try:
+            os.remove(SERVER_FILE)
+        except FileNotFoundError:
+            pass
+        _CFG["key"] = None

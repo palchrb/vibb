@@ -54,6 +54,8 @@ STORYTEL_CREDS = os.environ.get("VIBB_STORYTEL_CREDS",
 SPOTIFY_API_CREDS = os.environ.get("VIBB_SPOTIFY_API",
                                    os.path.join(ETC, "spotify-api.json"))
 BT_MAC_FILE = os.environ.get("VIBB_BT_FILE", os.path.join(ETC, "bt-headset"))
+# AM-180: the box's key to the vibb server (serverlink.py) — a secret
+SERVER_FILE = os.environ.get("VIBB_SERVER_FILE", os.path.join(ETC, "server.json"))
 RESTIC_BIN = os.environ.get("VIBB_RESTIC_BIN", "restic")
 RCLONE_BIN = os.environ.get("VIBB_RCLONE_BIN", "rclone")
 RCLONE_CONF = os.environ.get("VIBB_RCLONE_CONF", os.path.join(ETC, "rclone.conf"))
@@ -94,6 +96,9 @@ _STATE_EXCLUDE = frozenset({
     # Our own bookkeeping about backup runs — restoring a stale "last backup
     # succeeded" would misreport the health of the thing doing the restoring.
     "backup-last.json",
+    # The server link's last applied library version (AM-180): bookkeeping
+    # about the server, which re-sends what it owns after any restore.
+    "server-link.json",
 })
 
 RESTORE_TMP_SUFFIX = ".vibbrestore.tmp"
@@ -117,7 +122,8 @@ SOLOIST_DATA = os.environ.get("VIBB_SOLOIST_DATA", "/var/lib/vibb-soloist")
 
 
 def _secret_files():
-    out = [p for p in (STORYTEL_CREDS, SPOTIFY_API_CREDS, SOLOIST_ENV) if os.path.exists(p)]
+    out = [p for p in (STORYTEL_CREDS, SPOTIFY_API_CREDS, SOLOIST_ENV,
+                       SERVER_FILE) if os.path.exists(p)]
     if GO_DIR:
         for name in ("credentials.json", "state.json"):
             p = os.path.join(GO_DIR, name)

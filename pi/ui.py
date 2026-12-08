@@ -683,6 +683,9 @@ F_BIG, F_MED, F_SMALL = font(22), font(17), font(13)
 # both drain the battery and park the token on a screen in the living
 # room. After this it auto-returns to settings and normal sleep resumes.
 LINK_AWAKE_S = float(os.environ.get("VIBB_LINK_AWAKE_S", "180"))
+# AM-180 'Link server': how often the screen asks vibbd how the pairing
+# goes (the daemon itself asks the server every 3 s)
+SRV_POLL_S = float(os.environ.get("VIBB_SRV_POLL_S", "3"))
 
 
 # --- display backends -----------------------------------------------------------
@@ -1536,6 +1539,12 @@ def fmt_bytes(n):
 # --- the app ---------------------------------------------------------------------
 
 class App:
+    # AM-180 'Link server': what the QR screen shows. Class defaults, so
+    # an App built without __init__ (the tests) still reads them.
+    srv = None        # {pair_id, pwa_url, s}: this pairing, made on the box
+    srv_pair = None   # GET /server's {"state", "pair_id"}, polled while shown
+    _srv_at = 0.0
+
     def __init__(self, display, inputs):
         self.display = display
         self.inputs = inputs
@@ -1788,6 +1797,16 @@ class App:
                 self.display.set_brightness(
                     self.settings.get("screen_brightness", 100))
             except OSError:
+                pass
+        if self.view == "srvlink" and now - self._srv_at > SRV_POLL_S:
+            self._srv_at = now
+            try:
+                pair = api_get("/server", timeout=RENDER_HTTP_TIMEOUT) \
+                    .get("pairing")
+                if (pair or {}).get("state") == "linked":
+                    self.last_system = 0.0    # the menu row: "Server: linked"
+                self._set("srv_pair", pair)
+            except (OSError, ValueError, AttributeError):
                 pass
         self.load_library()
 
@@ -2171,6 +2190,8 @@ class App:
             return
         if ev == "b_long":
             ev = "b"  # the hold gesture only means something while playing
+        if self.view == "srvlink" and ev == "b":
+            self._server_cancel()   # B leaves AND stops the pairing
         items = self.current_items()
         if ev == "x":
             self.sel = (self.sel - 1) % max(1, len(items))
@@ -2180,7 +2201,7 @@ class App:
             self.select()  # A acts everywhere: select here, play/pause in now
         elif ev == "b":
             self.back()    # B backs out everywhere — matching hold-B in now
-        if self.view == "link":
+        if self.view in ("link", "srvlink"):
             # keep the screen lit while someone is aiming a camera at it
             _paths.touch_activity()
 
@@ -3001,7 +3022,7 @@ class App:
                     ("Setup hotspot", "on" if w.get("hotspot") else ""),
                     ("Bluetooth", ""),
                     ("Storage", ""),
-                    ("Link phone", ""),
+                    ("Link phone", "")] + self._server_rows() + [
                     ("Shut down", ""),
                     ("Restart", "")]
         if self.view == "bt":
@@ -3031,7 +3052,18 @@ class App:
             return []
         if self.view == "link":
             return []
+        if self.view == "srvlink":
+            return []
         return []
+
+    def _server_rows(self):
+        """AM-180: "Link server" once a server address is set and the box
+        is not linked; "Server: linked" once it is. Nothing otherwise."""
+        if not (self.settings or {}).get("server_url"):
+            return []
+        if (self.system or {}).get("server_linked"):
+            return [("Server", "linked")]
+        return [("Link server", "")]
 
     @staticmethod
     def fmt_timeout(v):
@@ -3047,6 +3079,12 @@ class App:
 
     def select(self):
         try:
+            if self.view == "srvlink":
+                if (self.srv_pair or {}).get("state") not in ("waiting",
+                                                             "linked"):
+                    self.back()             # a dead end: A tries again
+                    self._server_pair()
+                return
             if self.view == "link":
                 # A = new token. Deliberately confirmed: it unlinks every
                 # phone in the house, and the button is one press away
@@ -3177,6 +3215,8 @@ class App:
         elif label == "Link phone":
             self._link_since = time.monotonic()
             self.push("link")
+        elif label == "Link server":
+            self._server_pair()
         elif label in ("Shut down", "Restart"):
             restart = label == "Restart"
             if restart:
@@ -3646,6 +3686,8 @@ class App:
             self.render_storage(d)
         elif self.view == "link":
             self.render_link(d, img)
+        elif self.view == "srvlink":
+            self.render_srvlink(d, img)
         elif self.view == "carousel":
             rolls = self.render_carousel(d, img)
         elif self.view == "cats":
@@ -3727,6 +3769,96 @@ class App:
         d.text((W // 2, ty + 33), self.tr("A: new token   B: back"),
                font=F_SMALL,
                fill=(110, 110, 110), anchor="ma")
+
+    def _server_pair(self):
+        """Settings -> Link server (AM-180, docs/PLAN-server.md). A fresh
+        secret made HERE (token.generate(): 16 Crockford characters),
+        vibbd starts the pairing with its hash and polls the server; the
+        screen shows the QR the parent scans with the server's app."""
+        from vibb import token as _tok
+        secret = _tok.generate()
+        self.draw_notice_message("net", "m_wait", "connecting")
+        try:
+            r = api_post("/server/pair", {"s": secret}, timeout=25)
+        except (OSError, ValueError):
+            r = None
+        if not r or not r.get("pair_id"):
+            self.draw_notice_message("oops", "m_failed", "m_try_soon")
+            time.sleep(1.5)
+            self.dirty = True
+            return
+        self.srv = {"pair_id": r["pair_id"], "s": secret,
+                    "pwa_url": (r.get("pwa_url") or "").rstrip("/")}
+        self.srv_pair = {"state": "waiting", "pair_id": r["pair_id"]}
+        self._srv_at = time.monotonic()
+        self._link_since = time.monotonic()   # lit like 'Link phone'
+        self.push("srvlink")
+
+    def _server_cancel(self):
+        """B on the QR screen: the pairing stops with it."""
+        if (self.srv_pair or {}).get("state") == "waiting":
+            try:
+                api_post("/server/pair/cancel", {}, timeout=3)
+            except (OSError, ValueError):
+                pass
+        self.srv = None
+        self._link_since = 0.0
+
+    def render_srvlink(self, d, img):
+        """'Link server' (AM-180): render_link's look. The QR carries
+        <pwa_url>/#link=<pair_id>.<secret> — in the FRAGMENT, so the
+        secret never reaches a server log — and the secret is printed
+        under it in Crockford groups for typing. Once the pairing is over
+        (linked, expired, refused) the QR goes: the secret is spent."""
+        from vibb import token as _tok
+        srv = self.srv or {}
+        state = (self.srv_pair or {}).get("state") or "waiting"
+        d.rectangle([0, 0, W, H], fill=(255, 255, 255))  # scan contrast
+        grey = (110, 110, 110)
+        if state != "waiting":
+            line, colour = {
+                "linked": ("Linked ✓", (30, 140, 70)),
+                "expired": ("Expired – try again", WARN),
+                "refused": ("Not approved", WARN),
+            }.get(state, ("Could not link", WARN))
+            d.text((10, 8), self.tr("Link server"), font=F_MED,
+                   fill=(0, 0, 0))
+            d.text((W // 2, H // 2 - 10), self.tr(line), font=F_MED,
+                   fill=colour, anchor="ma")
+            d.text((W // 2, H - 24),
+                   self.tr("B: back" if state == "linked"
+                           else "A: try again   B: back"),
+                   font=F_SMALL, fill=grey, anchor="ma")
+            return
+        secret = srv.get("s") or ""
+        url = f"{srv.get('pwa_url', '')}/#link={srv.get('pair_id', '')}.{secret}"
+        qr_img = None
+        try:
+            import qrcode  # lazy: a box without it still shows the text
+            q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
+                              border=3)
+            q.add_data(url)
+            q.make(fit=True)
+            modules = len(q.get_matrix())
+            box = max(3, (H - 60) // modules)  # 60px for the 3 text lines
+            qr_img = q.make_image(fill_color="black",
+                                  back_color="white").convert("RGB")
+            qr_img = qr_img.resize((box * modules,) * 2, Image.NEAREST)
+        except Exception as e:  # noqa: BLE001 — never break the screen
+            log(f"server link view: no QR ({e.__class__.__name__}) — text")
+        if qr_img is not None:
+            img.paste(qr_img, ((W - qr_img.width) // 2, 2))
+            ty = min(qr_img.height + 6, H - 40)
+        else:
+            d.text((10, 8), self.tr("Link server"), font=F_MED,
+                   fill=(0, 0, 0))
+            ty = 60
+        d.text((W // 2, ty), _tok.grouped(secret), font=F_MED,
+               fill=(0, 0, 0), anchor="ma")
+        d.text((W // 2, ty + 19), self.tr("Waiting for approval…"),
+               font=F_SMALL, fill=grey, anchor="ma")
+        d.text((W // 2, ty + 33), self.tr("B: cancel"), font=F_SMALL,
+               fill=grey, anchor="ma")
 
     def render_storage(self, d):
         d.text((10, 4), self.tr("Storage"), font=F_MED, fill=DIM)
@@ -4470,7 +4602,8 @@ class App:
         # The timeout applies whether on charger or battery (0 = never
         # blank). No special charger behaviour — the screen just blanks
         # after screen_timeout_s of no button input, always.
-        if self.view == "link" and self._link_open_s() < LINK_AWAKE_S:
+        if self.view in ("link", "srvlink") \
+                and self._link_open_s() < LINK_AWAKE_S:
             return False  # a QR nobody can see is not a QR
         t = self.settings.get("screen_timeout_s", 30)
         if t == 0:

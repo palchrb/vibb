@@ -39,6 +39,9 @@ usage: install.sh [--update] [--bluealsa|--pipewire] [--librespot|--soloist]
 
 Both toggles are also settable as VIBB_AUDIO_STACK / VIBB_SPOTIFY_ENGINE,
 and both are remembered in /etc/vibb/ so a bare re-run keeps your choice.
+
+VIBB_SERVER=https://<sync address> sets the vibb server this box links to
+(settings: server_url; link it from the box: Settings -> Link server).
 USAGE
 }
 while [[ $# -gt 0 ]]; do
@@ -1388,6 +1391,16 @@ fi
 # NOT printed here: the secret should only appear when someone asks.
 /usr/bin/python3 -c 'import sys; sys.path.insert(0, "/usr/local/lib/vibb-py"); from vibb import token; token.ensure()' 2>/dev/null \
   || echo "    WARNING: could not create the API token — privileged endpoints will refuse requests"
+
+# --- 5c. vibb server address (AM-180, docs/PLAN-server.md) ----------------
+# Only the ADDRESS: linking happens on the box's screen (Settings -> Link
+# server) and the parent approves it on the server. Merged into
+# settings.json (nothing else there changes), validated like the settings
+# route: https, or http only to localhost. Unset = leave it as it is.
+if [[ -n ${VIBB_SERVER:-} ]]; then
+  VIBB_SERVER="$VIBB_SERVER" /usr/bin/python3 -c 'import os, sys; sys.path.insert(0, "/usr/local/lib/vibb-py"); from vibb import sysinfo; print("    server_url =", sysinfo.save_server_url(os.environ["VIBB_SERVER"]))' \
+    || echo "    WARNING: VIBB_SERVER not saved — it must be https://<host> (http only to localhost)"
+fi
 
 echo "==> [6/8] Enabling services (restarting only what changed)..."
 # Normalize modes on units written by older installs (mktemp made them 600
