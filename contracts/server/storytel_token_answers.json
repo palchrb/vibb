@@ -1,0 +1,11 @@
+{
+  "comment": "POST /api/box/v1/storytel/token's answers (docs/PLAN-server-phase3.md, AM-184), one per row, fake values only. Modelled on vibb-launcher's contracts/music/storytel_token_answers.json (no session, no key row: the box needs neither). tests/server_storytel_token.py produces each row from the server; tests/storytel_server_token.py serves each row to the box's storytel.py. Every answer carries Cache-Control: no-store.",
+  "answers": [
+    {"name": "ok", "http": 200, "body": {"status": "ok", "jwt": "FAKE-JWT-1", "expires_in_s": 3540}},
+    {"name": "off", "http": 404, "body": {"status": "off"}},
+    {"name": "refused", "http": 409, "body": {"status": "refused", "retry_after_s": 2400}},
+    {"name": "busy", "http": 429, "body": {"status": "busy", "retry_after_s": 30}},
+    {"name": "unreachable", "http": 502, "body": {"status": "unreachable"}}
+  ],
+  "request": {"comment": "the box's ask: an empty object, or the fingerprint (sha256 hex [:16]) of a jwt Storytel answered 401 to, so the server logs in again only when its own jwt is that one", "plain": {}, "after_401": {"stale": "0123456789abcdef"}}
+}

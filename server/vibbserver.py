@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import covers
 import netguard
+import storytel_token
 from profiles import ProfileSync
 from store import Conflict, RateLimited, Store, target_id
 
@@ -199,7 +200,9 @@ class SyncHandler(Base):
         handler = {("POST", "import"): self._import,
                    ("GET", "library"): self._library,
                    ("GET", "wait"): self._wait,
-                   ("POST", "state"): self._state}.get((method, p))
+                   ("POST", "state"): self._state,
+                   ("POST", "storytel/token"): self._storytel_token,  # AM-184
+                   }.get((method, p))
         if handler is None and m and method in ("GET", "PUT"):
             handler = self._cover_get if method == "GET" else self._cover_put
         if handler is None:
@@ -289,6 +292,15 @@ class SyncHandler(Base):
         need = self.app.store.save_report(box, body)
         self.send_json(200, {"need": need})
 
+    def _storytel_token(self, box, q):
+        """Phase 3: a short-lived Storytel jwt for a linked box
+        (server/storytel_token.py). Never cached, never logged."""
+        body = self.json_body(cfg.CAP_SMALL)
+        if body is None:
+            return
+        code, obj = storytel_token.DESK.answer(box, body)
+        self.send_json(code, obj, [("Cache-Control", "no-store")])
+
     def _cover_put(self, box, sha):
         ct = (self.headers.get("Content-Type") or "").split(";")[0]
         if ct.strip().lower() not in ("image/jpeg", "image/png"):
@@ -370,9 +382,14 @@ class PwaHandler(Base):
             else:
                 self.send_cover(covers.ref_sha(ref))
         elif path == "/storytel/status":
-            self.send_json(200, {"configured": storytel.configured(),
+            conf = storytel.configured()
+            self.send_json(200, {"configured": conf,
                                  "queued": storytel.outbox_pending(),
-                                 "sync": True})
+                                 "sync": True,
+                                 # AM-184: the server's login was refused
+                                 # (its cooldown) — the app says so
+                                 "refused": conf
+                                 and storytel.cooldown_left() > 0})
         elif path == "/media":
             box = self._box_param(q)
             if box:

@@ -29,6 +29,9 @@ os.environ["VIBB_MEDIA"] = os.path.join(DATA, "media")
 os.environ["VIBB_SETTINGS"] = os.path.join(STATE, "settings.json")
 os.environ["VIBB_STORYTEL_CREDS"] = os.path.join(SECRETS, "storytel.json")
 os.environ["VIBB_SPOTIFY_API"] = SPOTIFY_API_FILE
+# The server HOLDS the Storytel login: it must never take the box's
+# linked branch (a jwt asked from a server). "" = no link file, ever.
+os.environ["VIBB_SERVER_FILE"] = ""
 os.environ.setdefault("VIBB_RUN", "/tmp")
 
 # `vibb` comes from PYTHONPATH in the image; from a checkout, ../pi.

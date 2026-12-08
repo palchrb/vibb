@@ -160,7 +160,8 @@ assert st == 403
 
 # 6 -------------------------------------------------------------------------
 st, _h, r = pwa("GET", "/storytel/status")
-assert r == {"configured": False, "queued": 0, "sync": True}, r
+assert r == {"configured": False, "queued": 0, "sync": True,
+            "refused": False}, r
 assert pwa("POST", "/storytel/shelf")[0] == 503
 PASSWORD = "hunter2-storytel-pw"
 EMAIL = "parent@example.org"
