@@ -2218,6 +2218,14 @@ class App:
                 and st.get("bt_local_ok"):
             self._play_on_local()  # the popup's "play on box speaker"
             return
+        sr = self._storytel_refused()
+        if sr and ev in ("a", "b"):
+            # AM-184: the Storytel notice is modal for A and B
+            self.st_dismissed = sr.get("at")
+            self.dirty = True
+            if ev == "a" and sr.get("local_ok"):
+                self._storytel_play_here(sr.get("target"))
+            return
         if ev == "x" and st.get("spotify_offline") \
                 and st.get("source") == "spotify":
             self._wifi_reconnect()  # X = get the net back now
@@ -2567,6 +2575,13 @@ class App:
             except OSError as e:
                 log(f"play failed: {e}")
                 return
+            if isinstance(r, dict) and str(r.get("error") or "").startswith(
+                    "storytel-"):
+                # AM-184: the Sonos could not take the book; /status'
+                # notice says why — no dots, and the card the daemon
+                # still has is the truth at once
+                self.load_until = 0.0
+                self._expect_until = 0.0
             if isinstance(r, dict) and r.get("error") == "no-internet":
                 # wifi is up but the WAN is down — the daemon's probe is
                 # the authority (the screen's local check can't tell)
@@ -3986,9 +4001,10 @@ class App:
         _icons.put(d, "next", W - 13, 185, 18, DIM)
         self._volume_overlay(d)
         if not self._bt_overlay(d):  # speaker trouble outranks net trouble
-            if not self._net_overlay(d):
-                if not self._spotify_overlay(d):
-                    self._loading_overlay(d)
+            if not self._storytel_overlay(d):
+                if not self._net_overlay(d):
+                    if not self._spotify_overlay(d):
+                        self._loading_overlay(d)
         self._output_overlay(d)  # deliberate hold-X confirmation sits on top
         return rolls
 
@@ -4146,6 +4162,49 @@ class App:
                    self.t("now_you_can_play"), [("A", self.t("chip_play"))])
             return True
         return False
+
+    def _storytel_refused(self):
+        """AM-184: /status' storytel_refused (a Storytel book the Sonos
+        could not take), unless B already dismissed that one."""
+        sr = (self.status or {}).get("storytel_refused")
+        if not isinstance(sr, dict) \
+                or sr.get("at") == getattr(self, "st_dismissed", None):
+            return None
+        return sr
+
+    def _storytel_overlay(self, d):
+        """AM-184: why a Storytel book did not start on the Sonos — red,
+        never silent. A linked box gets its Storytel token from the vibb
+        server, so "needs the server" is the usual reason. A downloaded
+        book can be played on the box itself instead (A); B dismisses."""
+        sr = self._storytel_refused()
+        if not sr:
+            return False
+        server = str(sr.get("reason") or "").startswith("server-")
+        chips = [("A", self.t("chip_play_here"))] if sr.get("local_ok") \
+            else []
+        chips.append(("B", self.t("chip_ok")))
+        # "spotify_refused" is the plain "Det gikk ikke" title
+        notice(d, "bad", "oops",
+               self.t("st_needs_server" if server else "spotify_refused"),
+               self.t("st_on_sonos"), chips)
+        return True
+
+    def _storytel_play_here(self, target):
+        """The Storytel notice's A: the book on the box itself — the way
+        home from the Sonos, to the box's own output, resuming THIS book
+        from its bookmark (POST /output with `target`)."""
+        self.load_until = time.monotonic() + LOADING_MAX_S
+
+        def go():
+            try:
+                dev = api_get("/output").get("output") or "local"
+                api_post("/output", {"device": dev, "target": target},
+                         timeout=30)
+            except OSError as e:
+                log(f"storytel play-here failed: {e}")
+            self._force_poll()
+        threading.Thread(target=go, daemon=True).start()
 
     def _loading_overlay(self, d):
         """AM-135: the dots box while a pick is loading — from the tap

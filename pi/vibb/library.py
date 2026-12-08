@@ -1053,6 +1053,7 @@ def _cache_sweeper():
         warm_batch = []   # (uri, name) of every due Spotify list under soloist (AM-87)
         interrupted = []  # (argv, mod, entry, badge) playback cut short this round (AM-98)
         warm_retry = []
+        st_token = None   # AM-184: this pass's one Storytel token ask
         entries = [e for s in lib["sections"] for e in s["entries"]]
         all_entries = list(entries)
         n_fresh = _fresh_first(entries)
@@ -1140,6 +1141,17 @@ def _cache_sweeper():
                 while _busy():
                     _sync_wake.wait(SYNC_BUSY_RECHECK_S)
                     _sync_wake.clear()
+                if st_token is None and storytel.linked():
+                    # AM-184: ONE ask to the vibb server for the pass; the
+                    # sync subprocesses read the jwt from the shared
+                    # session file. No jwt: the downloads wait for the
+                    # next pass (each entry would only fail its own ask)
+                    st_token = storytel.ensure_token() or ""
+                    if st_token:
+                        log("cache sweep: Storytel waits for the next "
+                            f"pass (no token: {st_token})")
+                if st_token:
+                    continue
                 log(f"cache sweep: {e['name']} (storytel {n})")
                 worked, t0 = True, time.monotonic()
                 try:

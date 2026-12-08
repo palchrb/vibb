@@ -93,6 +93,9 @@ _STATE_EXCLUDE = frozenset({
     # nothing — and it would ride in the PROGRESS tier, which restores 0644,
     # turning a 0600 session token world-readable (QA 2026-08-17).
     "storytel-session.json",
+    # The vibb server's last Storytel token answer and its retry_after
+    # (AM-184): flow state, meaningless after a restore.
+    "storytel-server.json",
     # Our own bookkeeping about backup runs — restoring a stale "last backup
     # succeeded" would misreport the health of the thing doing the restoring.
     "backup-last.json",

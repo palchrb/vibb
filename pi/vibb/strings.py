@@ -30,6 +30,10 @@ STR = {
     "output_switched":       {"no": "lyden spiller her", "en": "sound plays here"},
     "needs_net":             {"no": "trenger nett",     "en": "needs Wi-Fi"},
     "no_sound_card":         {"no": "finner ikke lydkort", "en": "no sound card?"},
+    # AM-184: a Storytel book the Sonos could not take (a linked box gets
+    # its Storytel token from the vibb server)
+    "st_needs_server":       {"no": "Trenger server", "en": "Needs the server"},
+    "st_on_sonos":           {"no": "Storytel på Sonos", "en": "Storytel on Sonos"},
     # the volume / seek / shuffle card
     "seek":                  {"no": "Spol",             "en": "Seek"},
     "shuffle_on":            {"no": "Blanding på",      "en": "Shuffle on"},
@@ -100,7 +104,7 @@ TITLES = ("spotify_starting", "spotify_refused", "speaker_lost", "speaker_off",
           "m_sending", "m_hotspot", "m_net_error", "m_not_ready",
           "m_no_answer", "m_failed", "m_not_here", "m_off_q", "m_restart_q",
           "m_turning_off", "m_restarting", "m_start_q", "m_new_code_q",
-          "m_not_now")
+          "m_not_now", "st_needs_server")
 LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "connecting", "now_you_can_play", "spotify_needs_net",
          "output_switched", "no_sound_card", "needs_net",
@@ -108,9 +112,10 @@ LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "m_stopping", "m_starting_30s", "m_nearest_60s", "m_25s",
          "m_none_came", "m_minute", "m_no_shuffle", "m_no_seek", "m_box_off",
          "m_box_restarts", "m_vibb_pause", "m_phones_unlinked",
-         "m_looking_wifi", "m_pause_music")
+         "m_looking_wifi", "m_pause_music", "st_on_sonos")
 # the chip rows that are drawn together (their widths add up)
 CHIP_ROWS = (("chip_connect", "chip_play_here"), ("chip_retry",),
+             ("chip_play_here", "chip_ok"),
              ("chip_play",), ("chip_ok",), ("chip_off", "chip_on"),
              ("m_chip_turn_off", "m_chip_cancel"),
              ("m_chip_restart", "m_chip_cancel"),

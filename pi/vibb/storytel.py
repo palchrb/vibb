@@ -37,6 +37,14 @@ Verified against a live account 2026-08-14:
              SECONDS — convert at the boundary or post 4ms / 80h positions.
 No app impersonation: one honest User-Agent, so a pinned fake version
 can never become a scheduled outage.
+
+A box LINKED to a vibb server (AM-184, docs/PLAN-server-phase3.md) holds
+no Storytel password: _bearer() asks the server for a short-lived jwt
+(POST /api/box/v1/storytel/token, the box's own key as the bearer) and
+the box's own storytel.json is deleted after the server's first `ok`.
+The link file is read here, stdlib only, so the bare sync subprocess
+does it too. The jwt — from a login or from the server — is shared by
+every process through the 0600 session file, with its expiry.
 """
 import json
 import os
@@ -80,6 +88,15 @@ JWT_TTL_S = 3600.0        # login.action gives no expiry; re-login on 401 too
 TARGET_RE = re.compile(r"^storytel:(series|book):([A-Za-z0-9_-]+)$")
 
 _SESSION_FILE = os.path.join(STATE_DIR, "storytel-session.json")
+# AM-184: the vibb server link (the file serverlink writes). The server
+# process sets VIBB_SERVER_FILE to "" (srvconfig): it holds the login and
+# must never take the linked branch itself.
+SERVER_FILE = os.environ.get("VIBB_SERVER_FILE", "/etc/vibb/server.json")
+SERVER_TOKEN_PATH = "/api/box/v1/storytel/token"
+_SERVER_STATE_FILE = os.path.join(STATE_DIR, "storytel-server.json")
+SESSION_MARGIN_S = 60.0   # a held jwt this close to its expiry is not used
+SERVER_OFF_WAIT_S = 60.0  # "off": the owner may log in on the server any
+#                           moment, so only a short pause between asks
 _DEVICE_FILE = os.path.join(STATE_DIR, "storytel-device.json")
 _OUTBOX_FILE = os.path.join(STATE_DIR, "storytel-outbox.json")
 _OUTBOX_MAX = 200         # keep the newest N books; the queue is a MAP, not
@@ -134,7 +151,9 @@ def credentials():
 
 
 def configured():
-    return credentials() is not None
+    """Storytel can be used: the box's own login, or (linked) the
+    server's."""
+    return linked() or credentials() is not None
 
 
 def _write_private(path, obj):
@@ -195,7 +214,11 @@ def save_credentials(email, password):
         _cooldown_clear()
         return
     _write_private(CREDS_FILE, {"email": email, "password": password})
-    _jwt["value"] = None   # force a fresh login with the new account
+    _jwt["value"] = None   # force a fresh login with the new account —
+    try:                   # and not the old account's shared session
+        os.remove(_SESSION_FILE)
+    except OSError:
+        pass
     _cooldown_clear()      # a new password deserves an immediate try
 
 
@@ -262,7 +285,9 @@ def _request(url, method="GET", headers=None, data=None, timeout=15,
 
 
 # --- auth (login, getApiBearer) ---------------------------------------------
-_jwt = {"value": None, "expires": 0.0}
+# The jwt this process holds: value + WALL-CLOCK expiry (epoch), because
+# the same pair is shared with the other processes through _SESSION_FILE.
+_jwt = {"value": None, "exp": 0.0}
 # A REFUSED login (wrong/stale password) parks a cooldown on disk so the
 # box does not hammer Storytel's login with a bad password from every
 # sweep, bookmark flush and PWA open — hundreds of failures a day is the
@@ -273,13 +298,19 @@ _LOGIN_COOLDOWN_S = 3600.0
 _COOLDOWN_FILE = os.path.join(STATE_DIR, "storytel-login-refused.json")
 
 
-def _cooldown_active():
+def cooldown_left():
+    """Seconds left of the refused-login cooldown, 0 when none."""
     try:
         with open(_COOLDOWN_FILE, encoding="utf-8") as f:
             at = float(json.load(f).get("at", 0))
-        return 0 < time.time() - at < _LOGIN_COOLDOWN_S
-    except (OSError, ValueError):
-        return False
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 0.0
+    age = time.time() - at
+    return _LOGIN_COOLDOWN_S - age if 0 < age < _LOGIN_COOLDOWN_S else 0.0
+
+
+def _cooldown_active():
+    return cooldown_left() > 0
 
 
 def _cooldown_set():
@@ -294,6 +325,64 @@ def _cooldown_clear():
         os.remove(_COOLDOWN_FILE)
     except OSError:
         pass
+
+
+# --- the shared session (AM-184: written AND read back) ----------------------
+def _session_load():
+    """(jwt, exp epoch) from the session file, or None. A file from before
+    AM-184 has only `at`: its expiry is at + JWT_TTL_S."""
+    try:
+        with open(_SESSION_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        jwt = d.get("jwt")
+        exp = d.get("exp")
+        if exp is None:
+            exp = float(d.get("at") or 0) + JWT_TTL_S
+        if isinstance(jwt, str) and jwt:
+            return jwt, float(exp)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return None
+
+
+def _session_save(jwt, exp, src):
+    _jwt["value"], _jwt["exp"] = jwt, exp
+    try:
+        _write_private(_SESSION_FILE, {"jwt": jwt, "at": time.time(),
+                                       "exp": exp, "src": src})
+    except OSError:
+        pass
+
+
+def _session_drop(jwt):
+    """Storytel refused this jwt (a 401): no process may use it again."""
+    if _jwt["value"] == jwt:
+        _jwt["value"], _jwt["exp"] = None, 0.0
+    s = _session_load()
+    if s and s[0] == jwt:
+        try:
+            os.remove(_SESSION_FILE)
+        except OSError:
+            pass
+
+
+def _held(min_left=SESSION_MARGIN_S):
+    """The jwt this box already holds with at least min_left seconds to
+    go — this process's first, then the session file the daemon and the
+    sync subprocesses share — or None. No network."""
+    now = time.time()
+    if _jwt["value"] and _jwt["exp"] - now > min_left:
+        return _jwt["value"]
+    s = _session_load()
+    if s and s[1] - now > min_left:
+        _jwt["value"], _jwt["exp"] = s
+        return s[0]
+    return None
+
+
+def _fingerprint(jwt):
+    import hashlib
+    return hashlib.sha256(jwt.encode()).hexdigest()[:16]
 
 
 def login():
@@ -317,19 +406,209 @@ def login():
     jwt = ((json.loads(body or b"{}").get("accountInfo") or {}).get("jwt"))
     if not jwt:
         raise RuntimeError("storytel: login returned no jwt")
-    _jwt["value"], _jwt["expires"] = jwt, time.monotonic() + JWT_TTL_S
-    try:
-        _write_private(_SESSION_FILE, {"jwt": jwt, "at": time.time()})
-    except OSError:
-        pass
+    _session_save(jwt, time.time() + JWT_TTL_S, "login")
     return jwt
 
 
-def _bearer(force=False):
-    """A valid jwt, cached. Re-logins past the TTL or on demand (a 401)."""
-    if not force and _jwt["value"] and time.monotonic() < _jwt["expires"]:
-        return _jwt["value"]
+# --- the vibb server's token (AM-184) ----------------------------------------
+class ServerUnreachable(OSError):
+    """The vibb server (or Storytel behind it) could not be asked."""
+
+    def __init__(self, reason="server-unreachable"):
+        super().__init__(f"storytel: {reason}")
+        self.reason = reason
+
+
+class ServerRefused(RuntimeError):
+    """The vibb server answered without a token: off (no login there),
+    refused (its login cooldown), busy (the hourly limit), unlinked."""
+
+    def __init__(self, reason, retry_after_s=0):
+        super().__init__(f"storytel: {reason}")
+        self.reason = reason
+        self.retry_after_s = retry_after_s
+
+
+def _link():
+    """{url, box_id, key} from the link file, or None: not linked, or this
+    is the server process (SERVER_FILE ""). Never logged."""
+    if not SERVER_FILE:
+        return None
+    try:
+        with open(SERVER_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(d, dict) and all(isinstance(d.get(k), str) and d[k]
+                                   for k in ("url", "box_id", "key")):
+        return d
+    return None
+
+
+def linked():
+    """The box is linked to a vibb server: Storytel tokens come from it."""
+    return _link() is not None
+
+
+def _server_state():
+    try:
+        with open(_SERVER_STATE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _server_note(state, until=0.0):
+    try:
+        _write_private(_SERVER_STATE_FILE, {"state": state, "at": time.time(),
+                                            "until": until})
+    except OSError:
+        pass
+
+
+def server_status():
+    """{"state", "at"} of the server's last token answer (ok | off |
+    refused | busy | unreachable | unlinked; None before the first ask),
+    for the box's own status. No secrets."""
+    d = _server_state()
+    return {"state": d.get("state"), "at": d.get("at")}
+
+
+def _drop_local_credentials():
+    """The server answered ok: the box's own password goes (owner
+    decision, phase 3). One line in the log, never the content."""
+    if not os.path.exists(CREDS_FILE):
+        return
+    try:
+        os.remove(CREDS_FILE)
+        _cooldown_clear()
+        _log("the box's own Storytel login is removed — the vibb server "
+             "holds it now")
+    except OSError as e:
+        _log(f"could not remove the box's own Storytel login "
+             f"({type(e).__name__})")
+
+
+def _server_token(timeout=15, stale=None):
+    """POST storytel/token on the vibb server -> a jwt, written to the
+    shared session. Raises ServerUnreachable / ServerRefused. A refusal
+    with a retry_after_s is honoured by every process (the state file):
+    no ask before it is over."""
+    link = _link()
+    if link is None:
+        raise ServerRefused("server-unlinked")
+    now = time.time()
+    st = _server_state()
+    until = float(st.get("until") or 0)
+    if until > now and not stale:
+        raise ServerRefused(f"server-{st.get('state') or 'busy'}",
+                            int(until - now) + 1)
+    url = link["url"].rstrip("/") + SERVER_TOKEN_PATH
+    body = json.dumps({"stale": _fingerprint(stale)} if stale else {})
+    try:
+        status, _h, raw = _request(
+            url, method="POST", data=body.encode(), follow=False,
+            timeout=min(float(timeout), 15.0),
+            headers={"Authorization": f"Bearer {link['box_id']}.{link['key']}",
+                     "Content-Type": "application/json",
+                     "Accept": "application/json"})
+    except OSError:
+        _server_note("unreachable")
+        raise ServerUnreachable() from None
+    try:
+        d = json.loads(raw or b"{}")
+        d = d if isinstance(d, dict) else {}
+    except ValueError:
+        d = {}
+    state = d.get("status")
+    if status == 200 and state == "ok":
+        jwt, left = d.get("jwt"), d.get("expires_in_s")
+        if isinstance(jwt, str) and jwt and isinstance(left, (int, float)) \
+                and left > 0:
+            _session_save(jwt, time.time() + min(float(left), JWT_TTL_S),
+                          "server")
+            _server_note("ok")
+            _drop_local_credentials()
+            return jwt
+    if status == 401:
+        _server_note("unlinked")
+        raise ServerRefused("server-unlinked")
+    if state in ("off", "refused", "busy"):
+        try:
+            wait = max(0, int(d.get("retry_after_s") or 0))
+        except (TypeError, ValueError):
+            wait = 0
+        if state == "off":
+            wait = wait or SERVER_OFF_WAIT_S
+        _server_note(state, time.time() + wait if wait else 0.0)
+        raise ServerRefused(f"server-{state}", wait)
+    # "unreachable" (Storytel did not answer the server), a 5xx from the
+    # proxy, an answer this box cannot read: all "try again later"
+    _server_note("unreachable")
+    raise ServerUnreachable()
+
+
+def _bearer(force=False, timeout=15, stale=None):
+    """A valid jwt: the one held (this process or the shared session
+    file), else a fresh one — from the vibb server when the box is linked,
+    else a login. force (a 401 on `stale`) skips the held one. A linked
+    box never logs in itself."""
+    if force and stale:
+        _session_drop(stale)
+    if not force:
+        jwt = _held()
+        if jwt:
+            return jwt
+    if linked():
+        return _server_token(timeout, stale=stale if force else None)
     return login()
+
+
+def reason_of(exc):
+    """A short reason code for a failed token: server-<state> when it came
+    from the vibb server, else unreachable | refused."""
+    r = getattr(exc, "reason", None)
+    if r:
+        return r
+    return "unreachable" if isinstance(exc, OSError) else "refused"
+
+
+def ensure_token(min_left_s=900.0, timeout=15):
+    """Proactive (AM-184): make sure a jwt with min_left_s to go is held
+    — at the start of a sweep pass with Storytel books (one ask, reused
+    by the pass's subprocesses through the session file), and when a
+    Storytel book starts on Sonos (so its short budget is not spent on
+    two hops). None when one is held (a fresh one, or — the server
+    unreachable — one still valid), else the reason code."""
+    if _held(min_left_s):
+        return None
+    try:
+        if linked():
+            _server_token(timeout)
+        else:
+            login()
+        return None
+    except (OSError, RuntimeError, ValueError) as e:
+        if _held():
+            return None        # still valid: good enough for now
+        return reason_of(e)
+
+
+def held_token(min_left_s=600.0, stale=None):
+    """The login holder's side (the vibb server's token route): (jwt,
+    seconds left) of its own login, logging in again when the held jwt has
+    less than min_left_s to go, or is the one a box saw refused (`stale`
+    = its sha256[:16]). Raises like login(). Never on a linked box."""
+    if linked():
+        raise RuntimeError("storytel: a linked box hands out no tokens")
+    jwt = _held(min_left_s)
+    if jwt and stale and _fingerprint(jwt) == stale:
+        _session_drop(jwt)
+        jwt = None
+    if not jwt:
+        jwt = login()
+    return jwt, _jwt["exp"] - time.time()
 
 
 def _api(path_or_url, method="GET", headers=None, data=None, timeout=15,
@@ -337,14 +616,15 @@ def _api(path_or_url, method="GET", headers=None, data=None, timeout=15,
     """An authenticated call with ONE automatic re-login on a 401. Returns
     (status, headers, body). Raises like _request/login."""
     url = path_or_url if path_or_url.startswith("http") else API + path_or_url
+    used = None
     for attempt in (0, 1):
-        h = {"Authorization": "Bearer " + _bearer(force=bool(attempt)),
+        used = _bearer(force=bool(attempt), timeout=timeout, stale=used)
+        h = {"Authorization": "Bearer " + used,
              "Accept": "*/*", **(headers or {})}
         status, rh, body = _request(url, method, h, data, timeout, follow)
         if status != 401 or attempt:
             return status, rh, body
     return status, rh, body
-
 
 # --- reads: RAISE (the "do the thing" contract) -----------------------------
 def bookshelf():
@@ -687,6 +967,13 @@ def outbox_flush():
     box = _outbox_load()
     if not box:
         return 0
+    try:
+        # one token for the whole queue, asked once: without it every
+        # pending book paid its own failed ask (a server or Storytel
+        # that is down) — the queue simply waits for the next flush
+        _bearer()
+    except (OSError, RuntimeError, ValueError):
+        return len(box)
     remaining = {}
     for cid, rec in box.items():
         pos_s = (rec.get("pos_ms") or 0) / 1000.0

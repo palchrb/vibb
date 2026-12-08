@@ -37,8 +37,10 @@ coherently instead of guessing at each other. HTTP API on 127.0.0.1:3679:
   POST /output     {"device": "bt"|"local", "fallback": bool} — mpv
                    switches live over IPC; fallback=true (btwatchd's
                    follow-the-speaker policy) is skipped without an I2S card;
-                   go-librespot needs a config rewrite + service restart
-  GET  /settings   box settings (screen timeout, idle shutdown, volume cap)
+                   go-librespot needs a config rewrite + service restart;
+                   "target" (AM-184) on the way home from a Sonos: resume
+                   THAT on the box instead of what the speaker had
+  GET  /settings  box settings (screen timeout, idle shutdown, volume cap)
   PUT  /settings   update settings (validated; consumers re-read live)
   GET  /system     battery (PiSugar), disk/cache usage, wifi state, temps
   POST /system/wifi      {"enabled": bool} — rfkill wifi
@@ -496,6 +498,12 @@ PREV_RESTART_MAX_S = float(os.environ.get("VIBB_PREV_RESTART_MAX", "1800"))
 # much real playback the listening outranks the position we failed to
 # resume to — an unbounded hold loses the place just as surely.
 BM_HOLD_MAX_S = float(os.environ.get("VIBB_BM_HOLD_MAX", "120"))
+# AM-184: a Storytel book on Sonos needs a jwt (a linked box asks the vibb
+# server). The start makes sure one is held first (one hop, not two in the
+# speaker's budget), and a refusal is on /status this long for the notice.
+STORYTEL_SONOS_MIN_LEFT_S = 120.0
+STORYTEL_SONOS_TOKEN_S = 4.0
+STORYTEL_REFUSED_S = 20.0
 SONOS_SEEK_TOL_S = float(os.environ.get("VIBB_SONOS_SEEK_TOL", "6"))
 SONOS_SEEK_HOLD_S = float(os.environ.get("VIBB_SONOS_SEEK_HOLD", "12"))
 # Minimum spacing between seek SOAPs at the speaker — defense in depth
@@ -663,6 +671,9 @@ class Orchestrator:
         # 2026-12-03: a refused playlist, then play resumed a Storytel
         # book). Any later play supersedes it.
         self.refused = None
+        # AM-184: the last Storytel start a Sonos could not take (no jwt):
+        # {reason, target, local_ok, at} — /status' storytel_refused
+        self.storytel_refused = None
         self.source = None
         self.reverse = False
         self.resume = True  # library 'from start' entries set this False
@@ -1743,6 +1754,9 @@ class Orchestrator:
                             # right seconds, no orange).
                             duration_s=ep.get("dur_s"))
             except (OSError, RuntimeError) as e:
+                # AM-184: never silent — the screen's notice says why
+                self._storytel_sonos_refused(self.target, ep,
+                                             _storytel.reason_of(e))
                 return {"error": f"storytel url unavailable: {e}"}
         else:
             body.update(kind="url", uri=ep["url"])
@@ -2164,6 +2178,7 @@ class Orchestrator:
         rd = _renderer.read()
         if rd["renderer"] != "sonos":
             return {"error": "renderer is not sonos"}
+        self.storytel_refused = None     # AM-184: a new pick, a new story
         if is_spotify(target):
             return self._sonos_start_spotify(target, rd, episode, wait,
                                              resume)
@@ -2213,6 +2228,18 @@ class Orchestrator:
                 idx = hit
                 pos = _bm_episode_pos(st, playable[idx].get("id"),
                                       playable[idx]["url"])
+        if _storytel.is_storytel(target):
+            # AM-184: the jwt FIRST, before anything is stamped — on a
+            # linked box it comes from the vibb server, and that hop must
+            # not share the mint's budget below. Refused: nothing changes
+            # (the speaker keeps what it had, the card too) and the
+            # screen says why, offering the box itself when it can.
+            why = _storytel.ensure_token(
+                min_left_s=STORYTEL_SONOS_MIN_LEFT_S,
+                timeout=STORYTEL_SONOS_TOKEN_S)
+            if why:
+                return self._storytel_sonos_refused(target, playable[idx],
+                                                    why)
         log(f"play [sonos] {target} ({len(playable)} episodes)")
         self._sonos_start_cancel()   # AM-147: this pick is the newer one
         with self.lock:
@@ -2230,6 +2257,24 @@ class Orchestrator:
             self._sonos_landed = (target, time.monotonic(),
                                   self.sonos_pending, self.sonos_opt_tr)
         return r
+
+    def _storytel_sonos_refused(self, target, ep, why):
+        """AM-184: a Storytel book could not start on the Sonos (no jwt:
+        the vibb server unreachable, or no login there). Never silent:
+        /status carries `storytel_refused` for STORYTEL_REFUSED_S, the
+        screen's notice. When the book is downloaded the notice offers
+        the box itself (A: POST /output {device: local, target}) — an
+        offer, not a switch: the kid asked for the living room, and
+        sound coming out of the box instead would be the surprise."""
+        url = (ep or {}).get("url")
+        local_ok = bool(url) and os.path.exists(url)
+        self.storytel_refused = {"reason": why, "target": target,
+                                 "local_ok": local_ok, "at": time.time()}
+        log(f"sonos: Storytel needs a token ({why}) — "
+            + ("downloaded, the box can play it"
+               if local_ok else "not downloaded"))
+        return {"error": f"storytel-{why}", "reason": why,
+                "local_ok": local_ok}
 
     def sonos_step(self, delta):
         """next/prev for the url kind (our queue, with the wrap rules the
@@ -2347,18 +2392,21 @@ class Orchestrator:
         return {"output": current_output()["output"], "renderer": "sonos",
                 "name": name}
 
-    def _renderer_to_box(self):
+    def _renderer_to_box(self, target=None):
         """The way home: read the position BEFORE stopping the transport
         (after a Stop it reads 0:00), bookmark it, silence the speaker,
-        then the ordinary local play resumes from that bookmark."""
+        then the ordinary local play resumes from that bookmark. target
+        (AM-184, the Storytel notice's "play here"): resume THAT instead
+        of the session the speaker had."""
+        self.storytel_refused = None
         self._sonos_refresh_live()
         self._sonos_bookmark_now()
         # AM-147: a start in flight is void from here — it must neither
         # reach the speaker after the stop below nor commit "sonos" over
         # the box. The tapped list is what resumes at home.
         self._sonos_start_cancel()
-        resume_target = self.target if self.sonos_kind in (
-            "url", "spotify_sharelink") else None
+        resume_target = target or (self.target if self.sonos_kind in (
+            "url", "spotify_sharelink") else None)
         try:
             rd = _renderer.read()
             _renderer.post("/stop", {"if_uid": rd.get("uid")})
@@ -2411,7 +2459,8 @@ class Orchestrator:
             log(f"renderer -> box: resume refused ({r['error']}) — "
                 "kept for the next hand-off to a speaker")
 
-    def set_output(self, device, fallback=False, uid=None, name=None):
+    def set_output(self, device, fallback=False, uid=None, name=None,
+                   target=None):
         if device == "sonos":
             return self._renderer_to_sonos(uid, name)
         if device == "local" and not fallback:
@@ -2433,7 +2482,7 @@ class Orchestrator:
                 # announced-state machine consistent.
                 return {"skipped": "renderer is sonos",
                         "output": current_output()["output"]}
-            self._renderer_to_box()
+            self._renderer_to_box(target)
         pcm = OUTPUT_PCMS.get(device)
         if not pcm:
             return None  # handler answers 400
@@ -3838,6 +3887,11 @@ class Orchestrator:
             out["bt_waiting"], out["bt_ready"], out["bt_lost"] = \
                 _bt_wait_state(out["playing"])
         out["wifi_up"] = _wifi_up_now()   # AM-165: the Wi-Fi mark, live
+        sr = getattr(self, "storytel_refused", None)
+        if sr and time.time() - sr["at"] < STORYTEL_REFUSED_S:
+            # AM-184: a Storytel book the Sonos could not take — the
+            # screen's notice (reason code, and whether A can play it here)
+            out["storytel_refused"] = dict(sr)
         # Steady 'is the configured speaker connected' for the screen's
         # status icon. /status polls at 1-2s, so the icon tracks a
         # connect/drop as fast as the popup does — the /system field
@@ -4054,7 +4108,9 @@ def _server_report():
             plugged = _sysinfo.pisugar_get("battery_power_plugged") == "true"
         battery = {"pct": pct, "charging": bool(plugged)}
     soloist = paths.GO_UNIT == "vibb-soloistd"
-    if not _storytel.configured():
+    if _storytel.linked():
+        storytel = "server"     # AM-184: the token comes from the server
+    elif not _storytel.configured():
         storytel = "none"
     elif _storytel._cooldown_active():
         storytel = "refused"
@@ -4274,11 +4330,17 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/storytel/status":
             # SAFE["GET"] is True, so the whole LAN reads this: booleans
             # and counts ONLY, never the email, the jwt or the password.
-            self._send(200, {
+            st = {
                 "configured": _storytel.configured(),
                 "queued": _storytel.outbox_pending(),
                 "sync": bool(load_settings().get("storytel_sync", 1)),
-            })
+            }
+            if _storytel.linked():
+                # AM-184: the login is the server's; `server.state` is
+                # its last token answer (a reason code, never the jwt)
+                st["managed"] = "server"
+                st["server"] = _storytel.server_status()
+            self._send(200, st)
         elif url.path in ("/backup/status", "/backup/snapshots"):
             # SAFE["GET"] is True, so these must gate themselves. Unlike
             # /storytel/status these are NOT booleans-only: the repo string
@@ -4671,10 +4733,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._send(200, ORCH.seek(position=pos, delta=dl))
             elif self.path == "/output":
+                tgt = body.get("target")
                 r = ORCH.set_output(body.get("device"),
                                     fallback=bool(body.get("fallback")),
                                     uid=body.get("uid"),
-                                    name=body.get("name"))
+                                    name=body.get("name"),
+                                    target=tgt if isinstance(tgt, str)
+                                    and tgt else None)
                 if r is None:
                     self._send(400, {"error": "device must be one of "
                                      f"{sorted(OUTPUT_PCMS)} or sonos "
@@ -4693,6 +4758,11 @@ class Handler(BaseHTTPRequestHandler):
                 _spotify.clear_all_bookmarks()
                 r = _spotify.logout()
                 self._send(200 if r.get("ok") else 500, r)
+            elif self.path in ("/storytel/credentials", "/storytel/logout") \
+                    and _serverlink.linked():
+                # AM-184: a linked box holds no Storytel login — the
+                # server's is used (log in or out in the server app)
+                self._send(409, _managed_by_server())
             elif self.path == "/storytel/credentials":
                 # Privileged by default-deny (not in SAFE). Store the
                 # account, or clear it when email is null. NEVER echo the
