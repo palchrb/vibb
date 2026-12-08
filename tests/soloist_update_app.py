@@ -236,7 +236,7 @@ def read(name):
 
 index = read("index.html")
 card = index[index.index("<h2>Spotify</h2>"):]
-card = card[:card.index('<div class="card">')]
+card = card[:card.index('<div class="card')]   # the next card, whatever its attributes
 pos = {}
 for pid in ("soloist-version", "soloist-available", "soloist-rejected", "soloist-asked"):
     m = re.search(rf'<p id="{pid}"([^>]*)>\s*</p>', card)
