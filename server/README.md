@@ -46,6 +46,7 @@ VIBB_SERVER_DATA=/tmp/vibb-data VIBB_PWA_URL=http://localhost:3680 \
 | `VIBB_PWA_URL` | | the address phones open; goes into the box's pairing QR |
 | `VIBB_PWA_HOSTS` | host of `VIBB_PWA_URL`, `localhost`, `127.0.0.1`, `::1` | allowed `Host` names on the phone port (comma-separated, no port) |
 | `VIBB_WAIT_S` | `50` | long-poll length |
+| `VIBB_REMOTE_TIMEOUT_S` | `10` | phase 4a: how long a tap from the phone app lives (never queued past it) |
 | `VIBB_SPOTIFY_DEFAULT_CACHE` | `1` | a new Spotify entry's offline choice (others: 0) |
 | `VIBB_PROFILE_SYNC_S` | `21600` | follow-profile sections, every 6 h (and on change) |
 | `VIBB_ALLOW_PRIVATE_FETCH` | | `1` turns the SSRF guard off. Tests only |
@@ -206,6 +207,33 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
   the app's to show, not the box's to fetch again).
 - `POST wifi/<id>` takes `{ok: bool}` and nothing else of the box's;
   `400` without a bool.
+
+**Remote control (phase 4a, `server/remote.py`)**
+- Commands, leases and pushed statuses live in memory only: a restart
+  forgets them (a box is `remote` again at its next wait, seconds later).
+- `POST /boxes/<id>/do` checks, in this order: the box exists (`404`),
+  the op is one the server relays (`400`; `args` an object, at most
+  16 KB as JSON, `413`), the rate (`429`), `no-remote`, `offline`. A tap
+  sent with `Sec-Fetch-Site: cross-site` is `403`.
+- Only the newest held wait of a box takes commands; an older one (a
+  dead connection the box has already replaced) answers at once without
+  them.
+- A coalesced `player.volume`/`player.seek`: the phone request that sent
+  the replaced value gets the newer one's answer.
+- A lease that starts while no wait is held answers the box's next wait
+  at once. `watch` = the lease's seconds left + 10, also in every
+  `POST live` answer; `0` = stop.
+- `POST live`: `results` at most 64, `status` an object or `null`; a
+  result for an id this box was not given, or one already answered, is
+  ignored. The kept status: `artwork` only when `http(s)://`, over 8 KB
+  only its scalar values, plus `entry_id` (`target_id` of its `target`).
+- `GET /boxes/<id>/timing`: `held_pct` is over the last hour, or since
+  the box's first wait after a restart when that is shorter.
+- The log: one line per tap (`remote <box> <op> -> <code> in <ms> ms
+  (deliver, wire, box)`, `-> offline`, `-> no-remote`, `-> no-answer`),
+  and the 24 h field log's line once an hour per box (`link <box>: last
+  hour N waits (median, shortest), N answered early, held %, longest
+  gap, gaps over 5 s`). Never args, bodies or statuses.
 
 **Import / merge**
 - For a section the server has: its name, picture and `spotify_user`
