@@ -68,7 +68,7 @@ def call(path, method="POST", body=None, tok=None):
 
 # 1. all three POSTs are privileged — refused without the token, by
 #    default-deny (nothing was added to SAFE)
-for path, b in (("/storytel/credentials", {"email": "k@vibb.me",
+for path, b in (("/storytel/credentials", {"email": "k@example.com",
                                             "password": "pw"}),
                 ("/storytel/shelf", {}),
                 ("/storytel/logout", {})):
@@ -80,7 +80,7 @@ print("1. all three storytel POSTs are privileged (default-deny) OK")
 # 2. saving credentials works with the token, validates via a probe login,
 #    and NEVER echoes the password back
 st, body = call("/storytel/credentials",
-                body={"email": "k@vibb.me", "password": "sekret"}, tok=TOKEN)
+                body={"email": "k@example.com", "password": "sekret"}, tok=TOKEN)
 assert st == 200, (st, body)
 assert "sekret" not in body, "the password must never appear in a response"
 assert json.loads(body).get("configured") is True
@@ -92,7 +92,7 @@ st, body = call("/storytel/status", method="GET")     # open to the LAN
 assert st == 200, body
 data = json.loads(body)
 assert data == {"configured": True, "queued": 0, "sync": True}, data
-assert "k@vibb.me" not in body and "sekret" not in body, \
+assert "k@example.com" not in body and "sekret" not in body, \
     "the open GET must leak no email and no password"
 print("3. creds file is 0600, and the open status leaks no PII OK")
 

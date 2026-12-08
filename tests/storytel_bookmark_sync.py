@@ -39,7 +39,7 @@ key = library.state_key(TARGET)
 bookmarks.save_state(key, "/c/111.mp3", 640.0, "111", 700.0)
 bookmarks.save_state(key, "/c/222.mp3", 120.0, "222", 700.0)
 
-storytel.save_credentials("k@vibb.me", "pw")   # an account to push under
+storytel.save_credentials("k@example.com", "pw")   # an account to push under
 PUSHED = []
 
 

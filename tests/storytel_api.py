@@ -109,7 +109,7 @@ def fake_request(url, method="GET", headers=None, data=None, timeout=15,
 
 
 st._request = fake_request
-st.save_credentials("k@vibb.me", "pw")
+st.save_credentials("k@example.com", "pw")
 
 # 3. the bookshelf carries a JSON body under a FORM content-type
 CALLS.clear()
@@ -239,7 +239,7 @@ print("10. an offline flush queues rather than loses OK")
 #      Storytel's login with the stale password — hundreds of failures a
 #      day, the exact pattern that gets an account locked. A new password
 #      (save_credentials) clears it for an immediate retry.
-st.save_credentials("k@vibb.me", "stale-pw")
+st.save_credentials("k@example.com", "stale-pw")
 REFUSALS = []
 
 
@@ -262,7 +262,7 @@ try:
 except RuntimeError:
     pass
 assert len(REFUSALS) == n, "the second attempt must not touch the network"
-st.save_credentials("k@vibb.me", "fresh-pw")
+st.save_credentials("k@example.com", "fresh-pw")
 try:
     st.login()
 except RuntimeError:
