@@ -30,11 +30,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import covers
 import netguard
+from lister import Lister
 import storytel_token
 from profiles import ProfileSync
 from store import Conflict, RateLimited, Store, target_id
 
 from vibb import content, spotify_web, storytel
+from vibb.listings import map_version
 
 log = cfg.log
 BOX_PREFIX = "/api/box/v1/"
@@ -54,9 +56,10 @@ def _printable(s, n):
 class App:
     """What the handlers share: the store and the profile syncer."""
 
-    def __init__(self, store, profiles):
+    def __init__(self, store, profiles, lister=None):
         self.store = store
         self.profiles = profiles
+        self.lister = lister or Lister(store)   # AM-183: NRK/RSS listings
 
 
 # --- the handler basics -------------------------------------------------------
@@ -205,6 +208,9 @@ class SyncHandler(Base):
                    }.get((method, p))
         if handler is None and m and method in ("GET", "PUT"):
             handler = self._cover_get if method == "GET" else self._cover_put
+        if handler is None and method == "GET":
+            m = re.fullmatch(r"listings/([0-9a-f]{8})", p)   # AM-183
+            handler = self._listing if m else None
         if handler is None:
             return self.send_json(404, {"error": "not found"})
         box = self.app.store.auth(self.headers.get("Authorization"))
@@ -268,6 +274,12 @@ class SyncHandler(Base):
     def _wait(self, box, q):
         st = self.app.store
         given = self.q1(q, "v")
+        # AM-183: `l` = the listings map version the box has (may be
+        # empty). Only then does the answer carry `listings`; a box that
+        # sends no `l` (phase 1) gets the phase-1 answer, never woken by
+        # a listing
+        given_l = urllib.parse.parse_qs(urllib.parse.urlsplit(
+            self.path).query, keep_blank_values=True).get("l", [None])[0]
         deadline = time.monotonic() + cfg.WAIT_S
         st.hold(box, +1)
         try:
@@ -276,9 +288,16 @@ class SyncHandler(Base):
                 if not st.box_exists(box):
                     return self.send_json(401, {"error": "unlinked"})
                 version = st.box_doc(box)[0]
+                out = {"version": version}
+                if given_l is not None:
+                    out["listings"] = self.app.lister.box_map(
+                        st.all_ticks().get(box) or [])
+                    out["listings_version"] = map_version(out["listings"])
                 left = deadline - time.monotonic()
-                if version != given or left <= 0:
-                    return self.send_json(200, {"version": version})
+                if version != given or left <= 0 or (
+                        given_l is not None
+                        and out["listings_version"] != given_l):
+                    return self.send_json(200, out)
                 st.wait_gen(gen, left)
         finally:
             st.hold(box, -1)
@@ -317,6 +336,22 @@ class SyncHandler(Base):
 
     def _cover_get(self, box, sha):
         self.send_cover(sha)
+
+    def _listing(self, box, eid):
+        """AM-183: one entry's listing files, for a box ticked for it."""
+        if eid not in (self.app.store.all_ticks().get(box) or []):
+            return self.send_json(404, {"error": "not found"})
+        env = self.app.lister.envelope(eid)
+        if env is None:
+            return self.send_json(404, {"error": "not listed"})
+        version, files = env
+        etag = f'"{version}"'
+        inm = self.headers.get("If-None-Match") or ""
+        tags = {t.strip().removeprefix("W/") for t in inm.split(",")}
+        if etag in tags or "*" in tags:
+            return self.send_bytes(304, b"", "", [("ETag", etag)])
+        self.send_json(200, {"version": version, "files": files},
+                       [("ETag", etag), ("Cache-Control", "no-cache")])
 
 
 # --- the phone app (PWA port) ---------------------------------------------------
@@ -696,6 +731,7 @@ def serve(app, sync, pwa):
     for srv in (sync, pwa):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     app.profiles.start()
+    app.lister.start()
 
 
 def main():

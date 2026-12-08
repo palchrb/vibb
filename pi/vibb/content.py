@@ -79,6 +79,52 @@ CATALOG_TTL_S = 12 * 3600
 STALE_OK = False
 SYNC_COUNT = 50
 
+# AM-183: a box linked to a vibb server gets its NRK/RSS listings (the
+# catalog-*.json / <feed>/feed.json files below) from the server, which
+# checks the sources for every box. The link (vibb.listings) keeps this
+# marker in CACHE_DIR: which listing files the server vouches for, and
+# when the link last confirmed them. While a file is in it and the
+# confirmation is younger than LISTING_FRESH_S, the sweep reads the file
+# and does not ask the source itself; older (the server out of reach for
+# a day) and the box lists the source itself, as a standalone box always
+# does. No marker (a standalone box): nothing changes.
+LISTINGS_MARKER = "server-listings.json"
+LISTING_FRESH_S = float(os.environ.get("VIBB_LISTING_FRESH_H", "24")) * 3600
+
+
+def _server_listed(name):
+    """True when `name` (relative to CACHE_DIR) is a listing the server
+    sent and the link confirmed within LISTING_FRESH_S."""
+    try:
+        with open(os.path.join(CACHE_DIR, LISTINGS_MARKER)) as f:
+            d = json.load(f)
+        age = time.time() - float(d.get("confirmed_at") or 0)
+        return (0 <= age < LISTING_FRESH_S
+                and name in (d.get("files") or [])
+                and os.path.isfile(os.path.join(CACHE_DIR, name)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def listing_spec(target):
+    """What the cache sweep lists for an entry, and the files the listing
+    lands in (relative to CACHE_DIR): ("podcast"|"series", slug, [file])
+    for NRK, ("feed", target, [file]) for an RSS feed, None for anything
+    else (Spotify, Storytel, folders, live radio, one NRK episode chain).
+    The same slugs as library._sync_args_for; no network, no disk."""
+    if not isinstance(target, str):
+        return None
+    m = re.match(r"https?://radio\.nrk\.no/podkast/([a-z0-9_-]+)", target, re.I)
+    if m:
+        return ("podcast", m.group(1), [f"catalog-{m.group(1)}.json"])
+    m = re.match(r"https?://radio\.nrk\.no/serie/([a-z0-9_-]+)/?$", target, re.I)
+    if m:
+        return ("series", m.group(1), [f"catalog-series-{m.group(1)}.json"])
+    if lookup_kind(target) == "feed" and (urllib.parse.urlsplit(
+            target).hostname or "").lower() != "radio.nrk.no":
+        return ("feed", target, [f"{feed_key(target)}/feed.json"])
+    return None
+
 
 def _online():
     """Quick connectivity probe (mirrors player.online), kept local so
@@ -233,11 +279,15 @@ def _resolve_manifests(stubs, kind="podcast"):
     return resolved
 
 
-def _catalog(slug, kind="podcast"):
+def _catalog(slug, kind="podcast", refresh=False):
     """[{id, title, url}] oldest first. Cached with a TTL. Refreshes are
     incremental: already-resolved episodes are reused (NRK's CDN URLs are
     stable), so one new episode costs 1 catalog call + 1 manifest call — not
-    a full re-walk. A stale catalog beats nothing when the network is down."""
+    a full re-walk. A stale catalog beats nothing when the network is down.
+
+    refresh=True is the vibb server's lister (AM-183): ask psapi whatever
+    the cache's age, and raise on a failed request instead of serving the
+    stale cache (the lister keeps the last good file itself)."""
     prefix = "catalog" if kind == "podcast" else f"catalog-{kind}"
     path = os.path.join(CACHE_DIR, f"{prefix}-{slug}.json")
     cached = None
@@ -257,11 +307,16 @@ def _catalog(slug, kind="podcast"):
                        < CATALOG_TTL_S)
     # STALE_OK first, fresh cache next, and only THEN probe connectivity —
     # so the 2s offline probe runs solely when we would otherwise hit psapi.
-    if cached and cached.get("episodes") and (
-            STALE_OK or fresh_cache or not _online()):
+    # A listing the server vouches for (AM-183) counts as fresh.
+    from_server = False
+    if cached and cached.get("episodes") and not refresh and (
+            STALE_OK or fresh_cache
+            or (from_server := _server_listed(os.path.basename(path)))
+            or not _online()):
         age_h = (time.time() - cached.get("fetched_at", 0)) / 3600
         reason = ("accepted (playback)" if STALE_OK
-                  else "fresh" if fresh_cache else "offline")
+                  else "fresh" if fresh_cache
+                  else "from the server" if from_server else "offline")
         _log(f"{slug}: catalog cache {reason} "
              f"({len(cached['episodes'])} episodes, {age_h:.1f}h old) — no API calls")
         return cached["episodes"]
@@ -303,6 +358,10 @@ def _catalog(slug, kind="podcast"):
             return episodes
     except OSError as e:
         _log(f"{slug}: psapi catalog failed ({e!r})")
+        if refresh:
+            raise
+    if refresh:
+        return []
     if cached:
         _log(f"{slug}: using stale catalog cache ({len(cached['episodes'])} episodes) — offline mode")
         return cached["episodes"]
@@ -888,21 +947,41 @@ def _sync_episode_images(dirname, wanted):
         _log(f"{dirname}: cached {n} episode image(s)")
 
 
+def write_feed_listing(key, chan_img, items):
+    """<key>/feed.json, atomically: the listing sync_feed and expand read.
+    The vibb server's lister writes it with this same function (AM-183),
+    so a box gets the very bytes it would have written itself."""
+    feed_cache = os.path.join(CACHE_DIR, key, "feed.json")
+    os.makedirs(os.path.dirname(feed_cache), exist_ok=True)
+    with open(feed_cache + ".tmp", "w") as f:
+        json.dump({"image": chan_img, "items": items}, f)
+    os.replace(feed_cache + ".tmp", feed_cache)
+
+
 def sync_feed(target, count=SYNC_COUNT):
     """Download the first <count> episodes of a generic RSS feed (feeds list
     newest first by convention) to the cache, plus the channel cover."""
-    chan_img, items = _parse_feed(_get(target))
     key = feed_key(target)
+    listed = None
+    if _server_listed(f"{key}/feed.json"):
+        # the server listed it (AM-183): no request to the feed here
+        try:
+            with open(os.path.join(CACHE_DIR, key, "feed.json")) as f:
+                d = json.load(f)
+            listed = d.get("image"), [tuple(i) for i in d["items"]]
+            _log(f"{key}: listing from the server "
+                 f"({len(listed[1])} episodes) — no feed request")
+        except (OSError, ValueError, KeyError, TypeError):
+            listed = None
+    chan_img, items = listed or _parse_feed(_get(target))
     os.makedirs(os.path.join(CACHE_DIR, key), exist_ok=True)
     # Persist the listing too, so offline browse/playback works even if this
     # feed was only ever synced, never opened online (expand also writes it).
-    try:
-        feed_cache = os.path.join(CACHE_DIR, key, "feed.json")
-        with open(feed_cache + ".tmp", "w") as f:
-            json.dump({"image": chan_img, "items": items}, f)
-        os.replace(feed_cache + ".tmp", feed_cache)
-    except OSError:
-        pass
+    if listed is None:
+        try:
+            write_feed_listing(key, chan_img, items)
+        except OSError:
+            pass
     cover = os.path.join(CACHE_DIR, key, "cover.jpg")
     if chan_img and not os.path.exists(cover):
         try:

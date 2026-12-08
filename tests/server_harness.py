@@ -24,6 +24,9 @@ os.environ["VIBB_PWA_URL"] = "https://phone.test"
 os.environ["VIBB_PWA_HOSTS"] = "phone.test,127.0.0.1"
 os.environ["VIBB_PUBLIC_URL"] = "https://sync.test"
 os.environ["VIBB_PROFILE_SYNC_S"] = "3600"
+# AM-183: the NRK/RSS lister would ask the real sources about the tests'
+# entries; tests/server_listings.py turns it on with its fetches stubbed
+os.environ.setdefault("VIBB_LISTER", "0")
 os.environ.pop("VIBB_ALLOW_PRIVATE_FETCH", None)
 os.environ.pop("VIBB_SPOTIFY_DEFAULT_CACHE", None)
 for _k in list(os.environ):

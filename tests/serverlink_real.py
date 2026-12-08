@@ -65,6 +65,7 @@ env.update(VIBB_SERVER_DATA=os.path.join(TMP, "server-data"),
            VIBB_WAIT_S="2", VIBB_PWA_URL="https://phone.test",
            VIBB_PWA_HOSTS="phone.test", VIBB_PUBLIC_URL=f"http://127.0.0.1:{SYNC_P}",
            VIBB_PROFILE_SYNC_S="3600",
+           VIBB_LISTER="0",   # AM-183: no real NRK/RSS requests
            PYTHONPATH=os.path.join(REPO, "pi"))   # THIS checkout's vibb
 proc = subprocess.Popen([sys.executable, os.path.join(SERVER_DIR, "vibbserver.py")],
                         env=env, stdout=open(SRV_LOG, "w"),
