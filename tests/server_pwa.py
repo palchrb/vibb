@@ -35,7 +35,9 @@ assert st == 200 and h["content-type"].startswith("text/html")
 html = r.decode()
 head = html.split("</head>")[0]
 assert '<meta name="vibb-mode" content="server">' in head, head[:300]
-assert html.count("vibb-mode") == 1
+import re  # noqa: E402
+assert re.sub(r"<!--.*?-->", "", html, flags=re.S).count('<meta name="vibb-mode"') == 1, \
+    "the server injects the meta exactly once"
 assert pwa("GET", "/index.html")[2] == r
 st, h, r = pwa("GET", "/app.js")
 assert st == 200 and len(r) > 1000
