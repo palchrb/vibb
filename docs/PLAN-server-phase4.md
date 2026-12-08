@@ -375,15 +375,28 @@ Field: shutdown answered before power-off 5/5; restart comes back linked.
 3. 4c (after AM-188 lands, so both desired-state kinds share the `wait` field pattern).
 4. 4d, 4e, 4f (they share the job mechanism from 4d).
 
-## Open questions for the owner
+## Owner answers (2026-12-08)
 
-1. **Activity:** a remote player tap counts as a button press (2 min awake); the lease never counts. Should the
-   box's *own* page's taps count the same way (today they do not)?
-2. **Settings conflicts:** last-writer-wins per key (box screen edits are adopted by the server) — or a linked
-   box's settings read-only on the box, like its library?
-3. **Wi-Fi "connect now"** cuts the very link that carries it. Keep it (with the late result and a "come back"
-   risk), or leave 4d at scan + forget and let AM-188's list do the switching?
-4. **BT pairing from afar** needs a person at the box who could use the box's screen instead. Keep `bt.pair`,
-   or keep only list/connect/forget?
-5. **Tailnet trust:** with phase 4 anyone on the tailnet who opens the PWA port can play, shut down and
-   reconfigure every box. Keep "no login on the PWA port", or add a confirm or PIN for system and settings ops?
+1. **Activity: yes.** A remote player tap counts as a button press, and so do taps on the box's own page
+   (today they do not; 4b adds `touch_activity` to those routes too). The lease, the link and the pushes never count.
+2. **Settings: last-writer-wins per key**, box-screen edits adopted by the server (4c as designed).
+3. **Wi-Fi "connect now" stays in the server app.** 4d keeps `wifi.connect` (known networks only) and adds a
+   **box-side way back**, so the box can not strand itself: before switching, the box remembers the active
+   connection; after the switch it waits up to 45 s for a default route AND a successful link request to the
+   server (`GET healthz` on the sync address); if either fails it re-activates the previous connection itself
+   (not relying on NetworkManager's own fallback, which is unverified) and posts the result as
+   `{"ok": false, "reason": "no-internet"|"not-found"|"auth", "back": true}`. Only when the way back fails too does
+   the box fall through to its normal no-network path (auto-off/probe, the hotspot button). The PWA shows
+   "Boksen bytter nett …", then "Koblet til <nett>" or "Kom ikke på <nett> – tilbake på <forrige>".
+   Field check: connect to a reachable known network and back 5/5; to a known but absent network 5/5 back on
+   the previous one within 90 s.
+4. **Bluetooth works as on the box's own page today**: list with the live refresh while the sheet is open
+   (lease-bound, the 5 s `loadBt` cadence), scan, pair, connect, disconnect, forget, rename and visible
+   (`bt.rename {mac, name}`, `bt.visible {on}` join the allowlist). Pairing still needs the speaker in pairing
+   mode near the box; the sheet says so. `a2dp_guard` stays on scan/pair/visible (discovery stutters A2DP) —
+   the same refusal the box's page gives today, worded the same.
+5. **No login on the PWA port** (the tailnet is the owner's), with an in-page confirm before shutdown/restart.
+
+Also changed since this design was written: AM-188 put the saved networks' **names** in the state report
+(`wifi: {saved, current}`), so `wifi.status` only adds signal and scan results; scan results still pass through
+the server's memory only.
