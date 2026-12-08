@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the owner's vibb-server setup from inside the tailnet (AM-187).
 
-    python3 server/check.py https://sync-pi.vibb.me http://vibb-server:3680
+    python3 server/check.py https://sync.example.com http://vibb-server:3680
     python3 server/check.py                  # the addresses from server/.env
 
   1. the sync address answers GET /api/box/v1/healthz with {"ok": true}

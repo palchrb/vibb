@@ -201,11 +201,11 @@ assert "✗ Synk-adressen viser telefon-appen" in out and "3681" in out, out
 print("5. phone app: host not allowed, nothing listening, app on the sync address OK")
 
 # 6 -------------------------------------------------------------------------
-code, out, _t = run("https://sync-pi.vibb.me", "http://vibb-server:3680",
+code, out, _t = run("https://sync.example.com", "http://vibb-server:3680",
                     "--public-ip-check", "--timeout", "0.5", "--hold", "0.1",
                     "--env", NO_ENV)
 assert ("curl -m 10 -sS -o /dev/null -w '%{http_code}\\n' "
-        "http://sync-pi.vibb.me:3680/") in out, out
+        "http://sync.example.com:3680/") in out, out
 assert "mobildata" in out
 print("6. --public-ip-check prints the line for a phone on mobile data OK")
 

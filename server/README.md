@@ -42,7 +42,7 @@ VIBB_SERVER_DATA=/tmp/vibb-data VIBB_PWA_URL=http://localhost:3680 \
 | `VIBB_SERVER_DATA` | `/data` | `vibb.db`, `covers/`, `secrets/`, `state/`, `cache/` |
 | `VIBB_SYNC_BIND` | `0.0.0.0:3681` | box API |
 | `VIBB_PWA_BIND` | `0.0.0.0:3680` | phone app |
-| `VIBB_PUBLIC_URL` | | the sync address boxes use (`https://sync-pi.vibb.me`) |
+| `VIBB_PUBLIC_URL` | | the sync address boxes use (`https://sync.example.com`) |
 | `VIBB_PWA_URL` | | the address phones open; goes into the box's pairing QR |
 | `VIBB_PWA_HOSTS` | host of `VIBB_PWA_URL`, `localhost`, `127.0.0.1`, `::1` | allowed `Host` names on the phone port (comma-separated, no port) |
 | `VIBB_WAIT_S` | `50` | long-poll length |
@@ -61,7 +61,7 @@ timeout must be longer than that, or every poll ends in a 502/504. Caddy
 layer-4 edge that passes TLS through to it):
 
 ```caddyfile
-sync-pi.vibb.me {
+sync.example.com {
 	reverse_proxy 10.0.0.20:3681 {
 		transport http {
 			read_timeout 90s
@@ -84,7 +84,7 @@ One command checks the chain from a machine on the tailnet (the docker
 host will do; Python 3 stdlib, no repo setup):
 
 ```sh
-python3 server/check.py https://sync-pi.vibb.me http://vibb-server:3680
+python3 server/check.py https://sync.example.com http://vibb-server:3680
 python3 server/check.py                      # both addresses from server/.env
 python3 server/check.py --public-ip-check    # + the line for a phone on mobile data
 ```

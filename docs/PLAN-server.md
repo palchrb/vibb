@@ -12,7 +12,7 @@ Owner's decisions (2026-12-08) on the proposal in the design draft (phases 0-5):
    still wins: the link never turns Wi-Fi on and never holds auto-off.
 4. **Hosting is the owner's**: the OCI node is a layer-4 edge, TLS and the server run at home (Proxmox).
    The server speaks plain HTTP on two ports; exposure is the owner's proxy setup.
-5. **Sync address** (e.g. `https://sync-pi.vibb.me`) is set in the box's install run (`VIBB_SERVER=`) and
+5. **Sync address** (e.g. `https://sync.example.com`) is set in the box's install run (`VIBB_SERVER=`) and
    in docker compose (`.env`); the box's local PWA can also set it before linking.
 6. **A linked box's local PWA shows the library read-only**, with a link to the server PWA.
 

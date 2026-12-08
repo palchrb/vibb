@@ -60,7 +60,7 @@ def call(path, method="GET", body=None, tok=TOKEN):
 
 # 1. the setting: https, or http only to localhost; empty = standalone
 v = sysinfo.validate_server_url
-assert v("https://sync-pi.vibb.me/") == "https://sync-pi.vibb.me"
+assert v("https://sync.example.com/") == "https://sync.example.com"
 assert v("  https://Sync.Example:8443/base/ ") == "https://sync.example:8443/base"
 assert v("http://localhost:3681") == "http://localhost:3681"
 assert v("http://127.0.0.1:3681") == "http://127.0.0.1:3681"
@@ -183,15 +183,15 @@ assert "save_server_url" in code
 sfile = os.path.join(TMP, "install-settings.json")
 json.dump({"volume_cap": 70, "resume_on_boot": True}, open(sfile, "w"))
 env = dict(os.environ, VIBB_SETTINGS=sfile, PYTHONPATH=os.path.join(REPO, "pi"),
-           VIBB_SERVER="https://sync-pi.vibb.me/")
+           VIBB_SERVER="https://sync.example.com/")
 r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
 assert r.returncode == 0, r.stderr
 assert json.load(open(sfile)) == {"volume_cap": 70, "resume_on_boot": True,
-                                  "server_url": "https://sync-pi.vibb.me"}
-env["VIBB_SERVER"] = "http://sync-pi.vibb.me"
+                                  "server_url": "https://sync.example.com"}
+env["VIBB_SERVER"] = "http://sync.example.com"
 r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
 assert r.returncode != 0
-assert json.load(open(sfile))["server_url"] == "https://sync-pi.vibb.me"
+assert json.load(open(sfile))["server_url"] == "https://sync.example.com"
 assert "WARNING: VIBB_SERVER not saved" in block
 i_tok = sh.index("from vibb import token; token.ensure()")
 assert i_tok < i < sh.index('echo "==> [6/8] Enabling services')
