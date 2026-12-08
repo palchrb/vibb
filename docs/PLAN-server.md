@@ -1,0 +1,140 @@
+# vibb-server: the phone app and the library on an always-on server
+
+Owner's decisions (2026-12-08) on the proposal in the design draft (phases 0-5):
+
+1. **Several boxes, one shared library.** The server PWA has a box picker at the very top; the choice
+   applies to all three tabs. In the library the parent chooses which entries the chosen box has
+   ("ticks", per box).
+2. **Old boxes migrate.** The first link of a box carries its library (sections, entries, section logos,
+   covers, the Spotify API credentials for follow-profile) to the server. Storytel: the owner logs in again
+   on the server (no password over the wire).
+3. **The link is always up** while the box's Wi-Fi is up (long-poll), so it is responsive. Wi-Fi saving
+   still wins: the link never turns Wi-Fi on and never holds auto-off.
+4. **Hosting is the owner's**: the OCI node is a layer-4 edge, TLS and the server run at home (Proxmox).
+   The server speaks plain HTTP on two ports; exposure is the owner's proxy setup.
+5. **Sync address** (e.g. `https://sync-pi.vibb.me`) is set in the box's install run (`VIBB_SERVER=`) and
+   in docker compose (`.env`); the box's local PWA can also set it before linking.
+6. **A linked box's local PWA shows the library read-only**, with a link to the server PWA.
+
+Phases: **1** server owns the library, boxes mirror it and report status (this plan's rows); 2 the server
+lists NRK/RSS; 3 Storytel token from the server (password off the box); 4 player/Wi-Fi/BT relayed over
+the link; 5 uploads while the box is away.
+
+## Phase 1 contract
+
+Everything JSON unless said. Python 3.11 stdlib on both sides (Pillow optional for thumbnails).
+
+### Server layout and config
+
+- `server/vibbserver.py` (entry point, two `ThreadingHTTPServer`s), `server/store.py` (SQLite), more
+  modules as needed; imports the box's `pi/vibb/*` (`content`, `storytel`, `spotify_web`, `libdoc`) via
+  `PYTHONPATH`. `server/Dockerfile` (build context = repo root), `server/docker-compose.yml`,
+  `server/.env.example`, `server/README.md` (setup, Caddy/L4 notes).
+- Env: `VIBB_SERVER_DATA` (`/data`), `VIBB_SYNC_BIND` (`0.0.0.0:3681`), `VIBB_PWA_BIND` (`0.0.0.0:3680`),
+  `VIBB_PUBLIC_URL` (the sync address boxes use), `VIBB_PWA_URL` (the address phones open, tailnet),
+  `VIBB_PWA_HOSTS` (allowed `Host` values on the PWA port; default: `VIBB_PWA_URL`'s host + localhost),
+  `VIBB_WAIT_S` (long-poll, default 50), `VIBB_ALLOW_PRIVATE_FETCH` (tests only).
+- Data in `/data`: `vibb.db` (WAL), `covers/<sha256>.jpg`, `secrets/` (0700: Storytel login, Spotify API
+  credentials), Storytel/state dirs pointed at `/data` through the modules' own env vars.
+- Container: non-root, read-only root fs, `/data` volume, healthcheck on `GET /api/box/v1/healthz`.
+- **SSRF guard**: every outbound fetch from the server process refuses loopback, private, link-local,
+  CGNAT and metadata addresses, after redirects too (a guard at connect time, e.g. around
+  `socket.create_connection`). Off only with `VIBB_ALLOW_PRIVATE_FETCH=1`.
+- Never logged: box keys, pairing secrets, Storytel login/JWT, Spotify API secret, `Authorization`.
+
+### The library on the server
+
+- One shared document in `normalize_library` form (moved verbatim to `pi/vibb/libdoc.py`, re-exported by
+  `library.py`). Entry ids are `sha1(target)[:8]`, so the same link has the same id on every box.
+- A section picture on the server is `"image": "cover:<sha256>"`; the box downloads the cover and rewrites
+  `image` to its own file. Entry covers are a separate map `entry id -> sha256` (from the box's report,
+  which wins, or from a server lookup at add time, keyed by the target's id).
+- Ticks: per box a set of entry ids. A box's library = the shared document filtered to its ticks, empty
+  sections dropped. `version` = `sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")))[:16]` of
+  that filtered document.
+- Removing an entry removes it from every box's ticks. Follow-profile sections are synced by the server
+  (`spotify_web`, every 6 h and on change); a new entry in such a section is ticked for every box that has
+  any entry of that section.
+
+### Box API (sync port), prefix `/api/box/v1/`
+
+Auth `Authorization: Bearer <box_id>.<key>` (key 32 bytes urlsafe; server stores only its SHA-256,
+compared with `hmac.compare_digest`). Unknown or revoked key: `401 {"error": "unlinked"}`.
+Bodies are capped (state 256 KB, import 4 MB, cover 512 KB).
+
+| Route | What |
+|---|---|
+| `POST pair/start` `{name, host, h}` | no auth. `h` = sha256 hex of the box's secret S (16 Crockford chars). -> `{pair_id, pwa_url, expires_in: 600}`. At most 5 pending, 20 starts an hour |
+| `GET pair/<pair_id>?proof=<S>` | no auth. `202 {"state": "waiting"}` / `200 {box_id, key}` exactly once / `404` expired, denied or collected / `403` wrong proof (5 wrong = pairing dropped) |
+| `GET healthz` | no auth, `{"ok": true}` |
+| `POST import` `{library, spotify_api?}` | once per box (`409` after). The box's normalized library, section images already as `cover:<sha>` (covers PUT first). Merge: sections by id (the server's name/picture win), entries by id (the server's fields win), new ones appended; this box is ticked for all its imported entries. `spotify_api` stored only when the server has none. -> `{version}` |
+| `GET library` | `{version, library}` for this box; `ETag: "<version>"`, `If-None-Match` -> 304 |
+| `GET wait?v=<version>` | long-poll up to `VIBB_WAIT_S`; answers at once when this box's version != `v`. -> `{version}`. Marks the box online while held |
+| `POST state` | the report below -> `{need: [sha256, ...]}` covers the server lacks |
+| `PUT covers/<sha256>` | raw `image/jpeg` or `image/png`, hash checked -> 204 |
+| `GET covers/<sha256>` | the bytes, `Cache-Control: max-age=31536000, immutable` |
+
+State report (sent on connect, after a sweep pass, on a `library_status()` change debounced 30 s, else at
+most every 5 min while linked):
+
+```
+{"library_version", "status": <library_status() unchanged>, "covers": {entry_id: sha256},
+ "media": [{"collection", "path", "files", "bytes"}], "disk": {"free", "total"},
+ "battery": {"pct", "charging"} | null, "sw": "<git rev>", "engine": "soloist|golibrespot",
+ "storytel": "ok|none|refused", "soloist": "<state>", "host": "<name>.local", "name": "<box name>"}
+```
+
+No secrets, no SSIDs.
+
+### Box side
+
+- `/etc/vibb/server.json` (0600 root): `{url, box_id, key, pwa_url, linked_at}`; in `backup.py`'s secrets
+  list. The address alone is the settings key `server_url` (https, or http to localhost for tests); install
+  writes it from `VIBB_SERVER=`.
+- `pi/vibb/serverlink.py`: one daemon thread when `server_url` is set. Runs only while Wi-Fi is up and not in
+  hotspot; never wakes Wi-Fi, never counts as activity for auto-off. Long-poll `wait`; on a new version
+  `GET library` -> fetch missing section covers to `ART_DIR` -> the same apply path as `PUT /library`
+  (normalize, `LIB_LOCK`, save, prune, `wake_sync`; one helper shared with the route). Covers and other
+  uploads wait on `library.BUSY_CHECK` (audio that needs the radio). Backoff 5 s, 15 s, 60 s, 5 min, cap
+  15 min, +-20 % jitter; `401` -> `server.json` renamed `.revoked`, box standalone.
+- Pairing from the box's screen: Settings -> "Link server" (shown when `server_url` is set and the box is
+  not linked) -> `pair/start` -> a QR of `<pwa_url>/#link=<pair_id>.<S>` (fragment, like "Link phone"),
+  S in Crockford groups under it, "Waiting for approval..." -> polls every 3 s for 10 min -> writes
+  `server.json` -> first-link migration: PUT section covers, `POST import` (old `library.json` kept as
+  `library.json.pre-server`), then the normal loop.
+- **Server mode** (`server.json` present): `PUT /library`, `POST /library/section-logo` and the
+  library-writing part of `/spotify/profile` answer `409 {"error": "managed-by-server", "pwa": <pwa_url>}`;
+  the box's own profile sync is skipped. `GET /library` adds top-level `"managed": {"by": "server", "pwa":
+  <pwa_url>, "last_ok": <epoch>}`. Everything else (player, Wi-Fi, hotspot, BT, Soloist, Storytel login,
+  uploads, settings) is unchanged.
+
+### Server PWA (PWA port)
+
+- Serves `pi/web/` as is, with `<meta name="vibb-mode" content="server">` injected into `index.html`.
+  No token. CSRF: every non-GET needs `Content-Type: application/json` and a `Host` in `VIBB_PWA_HOSTS`;
+  no CORS, no `OPTIONS` (the box's rule).
+- Routes the box also has, same shapes: `GET/PUT /library` (shared document; entries carry `image:
+  "cover:<sha>"`, `image_v: 1`; `PUT /library?box=<id>` ticks new entry ids for that box), `GET /library/status?box=<id>`
+  (the box's last report + `as_of`), `GET /lookup?target=` (image -> `cover:<sha>`), `POST /library/section-logo`,
+  `GET /artwork?path=cover:<sha>` (immutable), `/storytel/status|credentials|logout|shelf` (the server's own
+  login), `GET /media?box=<id>` (from the report).
+- Server-only routes: `GET /boxes` -> `{boxes: [{id, name, host, online, last_seen, battery, disk, sw}],
+  pending: [{pair_id, name, host, asked_at}]}`; `POST /link {pair_id, s}` (approve); `POST /pair/<id>/deny`;
+  `POST /boxes/<id>/rename {name}`; `POST /boxes/<id>/unlink`; `GET /ticks` -> `{box_id: [entry ids]}`;
+  `POST /boxes/<id>/ticks {add: [], remove: []}`.
+- In server mode the PWA: box picker at the top of every tab (remembered per phone); library rows not on
+  the chosen box dimmed with "Ikke på <boks>", a switch for it in the entry sheet; a new entry goes to the
+  chosen box; status lines from the chosen box's report with "sist sett"; Player tab = the box's card
+  (online / last seen, battery) and "Åpne boksen (samme Wi-Fi)" -> `http://<host>:3679/` (remote control
+  is phase 4); Settings tab = Boxes (pending approvals, rename, unlink) and the Storytel login. Opening
+  `/#link=<pair_id>.<S>` shows the approval sheet.
+- On a linked box's local PWA (`managed` in `GET /library`): the library read-only with a banner and the
+  link to the server PWA.
+
+## Rows
+
+| Row | What | State |
+|---|---|---|
+| AM-179 | Server: store, box API, pairing, merge/import, ticks, PWA routes, SSRF guard, Docker | |
+| AM-180 | Box: `serverlink.py`, pairing screen, migration, server mode 409s, install `VIBB_SERVER=` | |
+| AM-181 | PWA: server mode (box picker, ticks, approval, boxes, read-only local library) | |
