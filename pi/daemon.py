@@ -4090,6 +4090,22 @@ def _box_name():
     return _netmgmt.mdns_host()[:-len(".local")] or "vibb"
 
 
+def _sw_label():
+    """'<short hash> (<branch>)' of the commit install.sh installed from
+    (paths.SW_FILE), or None (a tarball install, or an older one). Read
+    per report: a re-install that changes no daemon file restarts nothing."""
+    try:
+        with open(paths.SW_FILE, encoding="utf-8") as f:
+            sw = json.load(f)
+        rev, branch = str(sw.get("rev") or ""), str(sw.get("branch") or "")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not re.fullmatch(r"[0-9a-f]{4,40}", rev):
+        return None
+    branch = "".join(c for c in branch if c.isprintable())[:60]
+    return f"{rev} ({branch})" if branch else rev
+
+
 def _server_report():
     """The link's state report (PLAN-server.md), minus library_version and
     covers (serverlink adds those). Local reads only: no secrets, no
@@ -4123,7 +4139,7 @@ def _server_report():
                   for c in media_collections()],
         "disk": disk,
         "battery": battery,
-        "sw": None,        # the box knows no git rev of itself (yet)
+        "sw": _sw_label(),
         "engine": "soloist" if soloist else "golibrespot",
         "storytel": storytel,
         "soloist": _engine_state() if soloist else None,

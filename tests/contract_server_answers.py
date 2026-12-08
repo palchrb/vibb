@@ -10,7 +10,7 @@ answers with exactly the files' keys:
  4. state_report.json: POST state is taken and kept key for key (the
     server's REPORT_KEYS are the file's keys), its answer is {need};
  5. boxes_answer.json: GET /boxes, with a box that reported and a pending
-    pairing, and the report's battery/disk/retained passed through;
+    pairing, and the report's battery/disk/retained/sw passed through;
  6. ticks_answer.json: GET /ticks, a box id -> entry ids map."""
 import copy
 import hashlib
@@ -87,7 +87,7 @@ st, _h, r = pwa("GET", "/boxes")
 assert st == 200, st
 same_shape(BOXES, r, "GET /boxes")
 mine = [b for b in r["boxes"] if b["id"] == bid][0]
-for k in ("battery", "disk", "retained"):
+for k in ("battery", "disk", "retained", "sw"):
     assert mine[k] == REP[k], (k, mine[k])
 assert [p["pair_id"] for p in r["pending"]] == [pending], r["pending"]
 print("5. GET /boxes has the file's keys; the report passes through OK")

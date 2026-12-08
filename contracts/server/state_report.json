@@ -14,7 +14,7 @@
   ],
   "disk": {"free": 812345344, "total": 31268536320},
   "battery": {"pct": 64, "charging": false},
-  "sw": null,
+  "sw": "ee3d7be (server)",
   "engine": "soloist",
   "storytel": "refused",
   "soloist": "ok",

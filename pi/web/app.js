@@ -2570,7 +2570,8 @@ function boxFacts(b, dl) {
       : T("{n} entries · {size}", { n: kept.count, size })]);
   }
   if (b.host) rows.push([T("Address"), b.host]);
-  if (b.sw) rows.push([T("Version"), String(b.sw).slice(0, 12)]);
+  // "<hash> (<branch>)" as install.sh recorded it (AM-187)
+  if (b.sw) rows.push([T("Version"), String(b.sw).slice(0, 72)]);
   for (const [k, v] of rows) {
     const dt = document.createElement("dt"); dt.textContent = k;
     const dd = document.createElement("dd"); dd.textContent = v;

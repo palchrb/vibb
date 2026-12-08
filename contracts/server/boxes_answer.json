@@ -8,7 +8,7 @@
       "last_seen": 1796721706.884771,
       "battery": {"pct": 64, "charging": false},
       "disk": {"free": 812345344, "total": 31268536320},
-      "sw": null,
+      "sw": "ee3d7be (server)",
       "retained": {"count": 1, "bytes": 52428800},
       "storytel": "ok"
     }

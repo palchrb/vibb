@@ -138,6 +138,26 @@ install_if_changed() {  # <mode> <src> <dest>
   return 0
 }
 
+# The commit this install came from (AM-187): the daemon reports it to the
+# vibb server as "<hash> (<branch>)" (the server app's "Version"). Root
+# runs git in the owner's checkout, so the ownership check is waived for
+# these read-only calls. A checkout without .git (a tarball) or a box
+# without git records nothing, and an old record goes: the box says null.
+record_sw() {  # <checkout dir> <dest>
+  local dir="$1" dest="$2" rev="" branch=""
+  if [[ -e $dir/.git ]] && command -v git >/dev/null 2>&1; then
+    rev="$(git -c safe.directory='*' -C "$dir" rev-parse --short HEAD 2>/dev/null)" || rev=""
+    branch="$(git -c safe.directory='*' -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null)" || branch=""
+  fi
+  if [[ ! $rev =~ ^[0-9a-f]{4,40}$ ]]; then
+    rm -f "$dest"
+    return 0
+  fi
+  branch="${branch//[^A-Za-z0-9._\/-]/_}"
+  printf '{"rev": "%s", "branch": "%s"}\n' "$rev" "${branch:-detached}" \
+    | write_if_changed "$dest" || true
+}
+
 # --- 1. packages -------------------------------------------------------------
 
 PKGS=(bluez bluez-alsa-utils libasound2-plugin-bluez alsa-utils curl jq
@@ -792,6 +812,8 @@ mkdir -p /usr/local/lib/vibb-py/vibb
 for f in "$SCRIPT_DIR"/vibb/*.py; do
   install_if_changed 644 "$f" "/usr/local/lib/vibb-py/vibb/$(basename "$f")" && PKG_CHANGED=1
 done
+# what the box reports as its version (read per report: no restart)
+record_sw "$(dirname "$SCRIPT_DIR")" /usr/local/lib/vibb-py/sw.json
 # The pre-package layout installed nrk.py loose in /usr/local/bin — remove it
 # so a stale copy can never shadow the package (we've been bitten before).
 rm -f /usr/local/bin/nrk.py

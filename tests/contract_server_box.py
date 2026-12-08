@@ -11,7 +11,8 @@ has exactly the files' keys:
  3. library_answer.json: the file's answer is applied, `retain` kept as
     the targets whose copies stay;
  4. state_report.json: the report (daemon._server_report + the link's
-    version and covers) has its keys, `retained` included."""
+    version and covers) has its keys, `retained` included, and `sw` is
+    what install.sh recorded (AM-187)."""
 import copy
 import hashlib
 import json
@@ -33,10 +34,13 @@ os.environ["VIBB_SETTINGS"] = os.path.join(TMP, "etc", "settings.json")
 os.environ["VIBB_SERVER_FILE"] = os.path.join(TMP, "etc", "server.json")
 os.environ["VIBB_SPOTIFY_API"] = os.path.join(TMP, "etc", "spotify-api.json")
 os.environ["VIBB_TOKEN_FILE"] = os.path.join(TMP, "etc", "api-token")
+os.environ["VIBB_SW_FILE"] = os.path.join(TMP, "etc", "sw.json")   # AM-187
 os.environ["VIBB_PAIR_POLL_S"] = "0.05"
 os.environ["VIBB_LINK_BUSY_POLL_S"] = "0.05"
 os.environ["VIBB_LINK_WAIT_S"] = "2"
 os.makedirs(os.path.join(TMP, "etc"))
+with open(os.environ["VIBB_SW_FILE"], "w") as f:   # what install.sh records
+    json.dump({"rev": "ee3d7be", "branch": "server"}, f)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO, "pi"))
 
@@ -161,7 +165,8 @@ same_shape(REP, SENT["state"], "state report",
            maps={"status.entries", "covers"}, opaque={"status.entries{}"})
 assert SENT["state"]["battery"] == {"pct": 64, "charging": False}
 assert [m["collection"] for m in SENT["state"]["media"]] == ["Sanger"]
-print("4. POST state: the report has the file's keys, `retained` too OK")
+assert SENT["state"]["sw"] == REP["sw"], SENT["state"]["sw"]   # AM-187
+print("4. POST state: the report has the file's keys, `retained` and `sw` too OK")
 
 srv.shutdown()
 print("contract_server_box: OK")

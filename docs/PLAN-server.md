@@ -83,7 +83,7 @@ most every 5 min while linked):
 ```
 {"library_version", "status": <library_status() unchanged>, "covers": {entry_id: sha256},
  "media": [{"collection", "path", "files", "bytes"}], "disk": {"free", "total"},
- "battery": {"pct", "charging"} | null, "sw": "<git rev>", "engine": "soloist|golibrespot",
+ "battery": {"pct", "charging"} | null, "sw": "<short hash> (<branch>)" | null, "engine": "soloist|golibrespot",
  "storytel": "ok|none|refused", "soloist": "<state>", "host": "<name>.local", "name": "<box name>",
  "retained": {"count", "bytes"}}
 ```

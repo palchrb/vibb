@@ -16,6 +16,9 @@ ART_DIR = os.environ.get("VIBB_ART", "/var/lib/vibb/art")
 # cover.jpg as art, so uploading IS the whole feature.
 MEDIA_DIR = os.environ.get("VIBB_MEDIA", "/var/lib/vibb/media")
 SETTINGS_FILE = os.environ.get("VIBB_SETTINGS", "/etc/vibb/settings.json")
+# The commit install.sh installed from (AM-187): {"rev", "branch"}, written
+# next to the installed package; absent after a tarball install
+SW_FILE = os.environ.get("VIBB_SW_FILE", "/usr/local/lib/vibb-py/sw.json")
 
 # Advisory 'a human pressed a button' marker, mtime is the fact — same
 # contract as the radio markers (tmpfs, crash-safe, best-effort). The
