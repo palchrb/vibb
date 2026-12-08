@@ -174,6 +174,10 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
   `GET /ticks` map; ids not in the document are ignored on `add`.
 - `POST /link`, `POST /pair/<id>/deny`, `POST /boxes/<id>/unlink`:
   `{"ok": true}`; `POST /boxes/<id>/rename`: `{"ok": true, "name"}`.
+- `POST /boxes/<id>/unlink` removes the box: its row (key, last report),
+  ticks and retained rows. Idempotent (AM-187): a box already gone, or an
+  unknown id, is `{"ok": true}` too. The app words it "Remove this box"
+  for a box that is not online (e.g. unlinked on its own page).
 - `GET /library/status?box=` and `GET /media?box=`: `400` without
   `box`, `404` for an unknown one. Status = the report's `status`
   object + `as_of` (epoch seconds; `{"entries": {}, "as_of": null}`

@@ -502,13 +502,18 @@ class Store:
                 raise KeyError(box_id)
 
     def unlink(self, box_id):
+        """Remove a box: its row (key, last report), its ticks and its
+        retained copies. Idempotent (AM-187): a box already gone - e.g.
+        unlinked on its own page, then removed here - is no error.
+        -> True when there was a box to remove."""
         with self.tx() as db:
-            if not db.execute("DELETE FROM boxes WHERE id=?",
-                              (box_id,)).rowcount:
-                raise KeyError(box_id)
+            gone = db.execute("DELETE FROM boxes WHERE id=?",
+                              (box_id,)).rowcount > 0
             db.execute("DELETE FROM ticks WHERE box_id=?", (box_id,))
             db.execute("DELETE FROM retained WHERE box_id=?", (box_id,))
-        self.bump()   # its wait answers, and its next call is a 401
+        if gone:
+            self.bump()   # its wait answers, and its next call is a 401
+        return gone
 
     def set_ticks(self, box_id, add, remove):
         """KeyError: no such box. Ids not in the document are ignored."""

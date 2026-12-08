@@ -10,7 +10,8 @@
  4. expiry and denial: 404.
  5. limits: 5 pending at most, 20 starts an hour (429).
  6. auth: no header, garbage, a wrong key, an unknown box -> 401
-    {"error": "unlinked"}; the right one works; unlink -> 401; rename.
+    {"error": "unlinked"}; the right one works; unlink -> 401 (and again,
+    or for an unknown id: still {"ok": true}, AM-187); rename.
  7. no key, proof or Authorization in the log.
 """
 import os
@@ -151,8 +152,12 @@ st, _h, r = pwa("POST", f"/boxes/{box_id(tok2)}/unlink")
 assert (st, r) == (200, {"ok": True}), (st, r)
 st, _h, r = box("GET", "library", auth=tok2)
 assert (st, r) == (401, {"error": "unlinked"}), (st, r)
-assert pwa("POST", f"/boxes/{box_id(tok2)}/unlink")[0] == 404
 assert box_id(tok2) not in pwa("GET", "/ticks")[2]
+# AM-187: removing is idempotent - a box already gone (removed twice, or
+# never there) is {"ok": true}, not an error the parent has to read
+for gone in (box_id(tok2), "nobox"):
+    st, _h, r = pwa("POST", f"/boxes/{gone}/unlink")
+    assert (st, r) == (200, {"ok": True}), (gone, st, r)
 
 # 7 -------------------------------------------------------------------------
 done("server_pairing")

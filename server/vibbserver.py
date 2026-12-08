@@ -603,8 +603,8 @@ class PwaHandler(Base):
                     log(f"box {box} renamed")
                     return self.send_json(200, {"ok": True, "name": name})
                 if what == "unlink":
-                    st.unlink(box)
-                    log(f"box {box} unlinked")
+                    if st.unlink(box):
+                        log(f"box {box} removed")
                     return self.send_json(200, {"ok": True})
                 add, rem = body.get("add") or [], body.get("remove") or []
                 if not (isinstance(add, list) and isinstance(rem, list)

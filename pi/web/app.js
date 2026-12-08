@@ -2785,28 +2785,39 @@ function openBox(b) {
     body.appendChild(a);
   }
 
+  /* AM-187: a box that is not online (unlinked on its own page, sold,
+     broken) is REMOVED here: the same route, worded for a box that may
+     never call again. The server forgets it either way (its ticks,
+     hidden copies and last report); a box still linked runs on its own
+     from its next call. */
+  const gone = !b.online;
   const ask = document.createElement("div");
   ask.className = "field";
   const unlink = document.createElement("button");
   unlink.type = "button";
   unlink.className = "danger wide quiet";
-  unlink.textContent = T("Unlink this box");
+  unlink.textContent = gone ? T("Remove this box") : T("Unlink this box");
   unlink.addEventListener("click", () => {
     unlink.hidden = true;
     const p = document.createElement("p");
     p.className = "dim small";
-    p.textContent = T("“{name}” stops getting its library from here and keeps the one it has, on its own. It can be linked again from the box's screen.",
-                      { name: b.name });
+    p.textContent = gone
+      ? T("“{name}” leaves this list, with what it last reported and the choice of what it has. If it is still linked, it runs on its own the next time it is on, with the library it has. It can be linked again from the box's screen.",
+          { name: b.name })
+      : T("“{name}” stops getting its library from here and keeps the one it has, on its own. It can be linked again from the box's screen.",
+          { name: b.name });
     const yes = document.createElement("button");
     yes.type = "button";
     yes.className = "danger wide";
-    yes.textContent = T("Unlink “{name}”", { name: b.name });
+    yes.textContent = gone ? T("Remove “{name}”", { name: b.name })
+      : T("Unlink “{name}”", { name: b.name });
     yes.addEventListener("click", async () => {
       yes.disabled = true;
       try {
         await api("/boxes/" + encodeURIComponent(b.id) + "/unlink",
                   { method: "POST", body: {} });
-        toast(T("“{name}” is unlinked", { name: b.name }));
+        toast(gone ? T("“{name}” is removed", { name: b.name })
+          : T("“{name}” is unlinked", { name: b.name }));
         closeSheets();
         loadBoxes();
       } catch (err) { yes.disabled = false; toast(err.message); }

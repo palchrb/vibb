@@ -628,6 +628,11 @@
     "Unlink “{name}”": "Koble fra «{name}»",
     "Cancel": "Avbryt",
     "“{name}” is unlinked": "«{name}» er koblet fra",
+    "Remove this box": "Fjern boksen",
+    "“{name}” leaves this list, with what it last reported and the choice of what it has. If it is still linked, it runs on its own the next time it is on, with the library it has. It can be linked again from the box's screen.":
+      "«{name}» forsvinner fra lista, med det den sist meldte og valget av hva den har. Er den fortsatt koblet til, klarer den seg selv neste gang den er på, med biblioteket den har. Den kan kobles til igjen fra skjermen på boksen.",
+    "Remove “{name}”": "Fjern «{name}»",
+    "“{name}” is removed": "«{name}» er fjernet",
     "Link a box": "Koble til en boks",
     "This box is no longer waiting: it was answered already, or the code is more than 10 minutes old. Start again on the box: Settings → Link server.":
       "Denne boksen venter ikke lenger: den er allerede besvart, eller koden er mer enn 10 minutter gammel. Start på nytt på boksen: Innstillinger → Koble til server.",
