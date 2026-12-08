@@ -7461,6 +7461,7 @@ def main():
         signal.signal(signal.SIGTERM, _on_term)
     except ValueError:
         pass  # not the main thread (tests run main() in a thread)
+    _btcrash_start()   # first: a crash during the rest of the boot counts
     _library.BUSY_CHECK = _sweep_busy_now  # the sweep yields to audio that NEEDS the radio (AM-103)
     _library.WARM_START = _PS_KICK.set   # a pass starts: wifi power save off under the CDN burst (AM-67)
     _library.MANAGED = _serverlink.linked     # AM-180: the server owns the library
@@ -7479,7 +7480,6 @@ def main():
                       soloist_configure=_server_soloist_configure,
                       soloist_has_key=_soloist_has_key)
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
-    _btcrash_start()
     # Settle the session verdict in its own thread. It used to hang off
     # the boot-resume thread, which returned early on the common boots
     # (nothing was playing, sonos, resume off) — so the verdict stayed
