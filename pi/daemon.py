@@ -1320,9 +1320,20 @@ class Orchestrator:
                 if engine_state == "expired":
                     _kick_soloist_update("play tap")
                 self.refused = target
-                return {"source": "spotify", "target": target,
-                        "error": f"spotify-{engine_state}",
-                        "spotify_state": engine_state}
+                out = {"source": "spotify", "target": target,
+                       "error": f"spotify-{engine_state}",
+                       "spotify_state": engine_state}
+                if (engine_state == "audio-unbound"
+                        and current_output()["output"] == "bt"
+                        and not _bt_transport_ready()):
+                    # the engine has no sink because the BT speaker is off:
+                    # the screen's speaker card ("Høyttaler av", X connects,
+                    # A plays here) is the true story, not "Spotify is not
+                    # ready" (field 2026-12-08). _kick_bt_connect above
+                    # already armed it; say so in the answer too, so the
+                    # screen needn't wait for its next /status.
+                    out["bt_waiting"] = True
+                return out
             if is_spotify(target) and not backend_ok:
                 # parked and genuinely offline: say so NOW — spawning a
                 # player that waits 30s for a session that cannot come

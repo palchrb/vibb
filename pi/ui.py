@@ -2526,7 +2526,16 @@ class App:
     def _spot_verdict(self, r):
         """A /play or /playpause answer that says the Spotify engine
         refused (AM-131: error spotify-<state>): the notice says so for a
-        few seconds. Called off the UI thread — it only sets a deadline."""
+        few seconds. Called off the UI thread — it only sets flags."""
+        if isinstance(r, dict) and r.get("bt_waiting"):
+            # refused because the BT speaker is off: the speaker card
+            # tells it (and offers X / A), not "Spotify is not ready".
+            # Show it now rather than at the next /status poll.
+            self.status = dict(self.status or {}, bt_waiting=True)
+            self.spot_wait_until = 0.0
+            self.load_until = 0.0
+            self.dirty = True
+            return
         if isinstance(r, dict) and str(r.get("error") or "").startswith("spotify-"):
             self.spot_refused_until = time.monotonic() + SPOT_REFUSED_S
             self.spot_wait_until = 0.0
