@@ -594,6 +594,13 @@
     "Stored on the server, to show your Storytel shelf here. The boxes download the books with their own login.":
       "Lagres på serveren, for å vise Storytel-hylla di her. Boksene laster ned bøkene med sin egen innlogging.",
     "asked {ago}": "spurte {ago}",
+    // AM-185: the short orange lines at the top, and a linked box's own page
+    "Server: Storytel login refused": "Serveren: Storytel-innloggingen ble avvist",
+    "{box}: waiting for approval": "{box}: venter på godkjenning",
+    "{box}: not seen for {n} days": "{box}: ikke sett på {n} dager",
+    "{box}: Storytel login refused": "{box}: Storytel-innloggingen ble avvist",
+    "{box}: under 1 GB free": "{box}: under 1 GB ledig",
+    "The login is kept on the server": "Innloggingen ligger på serveren",
     "Scan the QR code on the box to approve": "Skann QR-koden på boksen for å godkjenne",
     "Approve": "Godkjenn",
     "Deny": "Avvis",

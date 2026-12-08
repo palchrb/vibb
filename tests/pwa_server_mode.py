@@ -285,7 +285,8 @@ else:
     assert srv["SERVER"] is True and "server-mode" in srv["bodyClass"], srv
     assert srv["boot"][0] == "GET /boxes", srv["boot"]
     assert set(srv["boot"]) == {"GET /boxes", "GET /library", "GET /ticks",
-                                "GET /library/status?box=bx1"}, srv["boot"]
+                                "GET /library/status?box=bx1",
+                                "GET /storytel/status"}, srv["boot"]   # AM-185
     assert srv["tokens"] == [""], "the server gets no box token"
     assert srv["BOX"] == "bx1" and srv["chosenStored"] is None, "the first box, nothing stored"
     srv2 = run("server", CHOSEN="bx2")

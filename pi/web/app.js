@@ -1531,8 +1531,10 @@ $("#follow-form").addEventListener("submit", async (ev) => {
 let STORYTEL_SHELF = [];
 
 async function loadStorytelStatus() {
+  if (!SERVER && MANAGED) { renderStorytelManaged(); return; }
   let s;
   try { s = await api("/storytel/status"); } catch (e) { return; }
+  if (SERVER) { SERVER_STORYTEL = s; renderAttention(); }
   const cur = $("#storytel-current");
   if (cur) {
     cur.textContent = s.configured
@@ -1547,6 +1549,20 @@ async function loadStorytelStatus() {
   const libStatus = $("#storytel-lib-status");
   if (libStatus && s.configured) {
     libStatus.textContent = T("Tap “Show my audiobooks” to pick what goes on the box.");
+  }
+  renderStorytelManaged();
+}
+
+/* a linked box's own page: its Storytel login is the server's (the box's
+   Storytel routes answer 409 managed-by-server), so no form here */
+function renderStorytelManaged() {
+  if (SERVER) return;
+  const managed = !!MANAGED;
+  $("#storytel-form").hidden = managed;
+  $("#storytel-more").hidden = managed;
+  if (managed) {
+    $("#btn-storytel-logout").hidden = true;
+    $("#storytel-current").textContent = T("The login is kept on the server");
   }
 }
 
@@ -1911,6 +1927,7 @@ function fmtBytes(n) {
 
 async function loadSystem() {
   const sys = await api("/system");
+  noteLinked(sys);
   // keep the header pill in sync — otherwise it shows a reading up to
   // 60s older than the settings row and the two disagree
   renderBatteryPill(sys);
@@ -2320,8 +2337,17 @@ function renderBatteryPill(sys) {
 
 async function pollBattery() {
   try {
-    renderBatteryPill(await api("/system"));
+    const sys = await api("/system");
+    renderBatteryPill(sys);
+    noteLinked(sys);
   } catch (e) { /* box offline */ }
+}
+/* the box's page: linked or not decides what the library and the Storytel
+   card offer; GET /library says how (`managed`), so ask it when GET
+   /system's `server_linked` and what this page knows disagree (AM-185) */
+function noteLinked(sys) {
+  if (!SERVER && typeof sys.server_linked === "boolean"
+      && sys.server_linked !== !!MANAGED) loadLibrary().catch(() => {});
 }
 
 /* --- the server's phone app (AM-181) -----------------------------------------
@@ -2403,6 +2429,7 @@ function renderBoxes() {
   renderPicker();
   renderServerPlayer();
   renderBoxesCard();
+  renderAttention();
   renderUploadLink();
   const bat = BOX && boxBattery(BOX);
   renderBatteryPill(bat || { battery: null });
@@ -2587,6 +2614,63 @@ function renderBoxesCard() {
     row.addEventListener("click", () => openBox(b));
     list.appendChild(row);
   }
+}
+
+/* --- what needs the parent (AM-185) ----------------------------------------
+   Say nothing when all is well; one short orange line for each thing a
+   parent must fix, naming the box, and a tap goes where it is fixed. One
+   line per box at most: a box not seen for a week says only that (what it
+   last said is old news). `storytel` on a box is its own report's login
+   state; `refused` on the server's GET /storytel/status is the server's. */
+const ATTN_AWAY_S = 7 * 86400;
+const ATTN_LOW_DISK = 1e9;
+let SERVER_STORYTEL = null;   // the server's GET /storytel/status
+
+function attentionLines(boxes, pending, story, now) {
+  const out = [];
+  if (story && story.refused) out.push({ text: T("Server: Storytel login refused"), go: "storytel" });
+  for (const p of pending) {
+    out.push({ text: T("{box}: waiting for approval", { box: p.name || "?" }), go: "boxes" });
+  }
+  for (const b of boxes) {
+    const away = !b.online && typeof b.last_seen === "number" ? now - b.last_seen : 0;
+    const free = b.disk && typeof b.disk.free === "number" ? b.disk.free : null;
+    let text = "";
+    if (away > ATTN_AWAY_S) {
+      text = T("{box}: not seen for {n} days", { box: b.name, n: Math.floor(away / 86400) });
+    } else if (b.storytel === "refused") {
+      text = T("{box}: Storytel login refused", { box: b.name });
+    } else if (free !== null && free < ATTN_LOW_DISK) {
+      text = T("{box}: under 1 GB free", { box: b.name });
+    }
+    if (text) out.push({ text, go: "box", id: b.id });
+  }
+  return out;
+}
+
+function renderAttention() {
+  const wrap = $("#attention");
+  if (!wrap) return;
+  const lines = attentionLines(BOXES, PENDING, SERVER_STORYTEL, Date.now() / 1000);
+  wrap.textContent = "";
+  wrap.hidden = !lines.length;
+  for (const l of lines) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = l.text;
+    btn.addEventListener("click", () => attentionGo(l));
+    wrap.appendChild(btn);
+  }
+}
+
+/* to the Settings tab: the box's own sheet, the Boxes card, or Storytel */
+function attentionGo(l) {
+  const tab = document.querySelector('nav button[data-tab="settings"]');
+  if (tab) tab.click();
+  const b = l.go === "box" && BOXES.find((x) => x.id === l.id);
+  if (b) { openBox(b); return; }
+  const card = $(l.go === "storytel" ? "#storytel-card" : "#boxes-card");
+  if (card && card.scrollIntoView) card.scrollIntoView({ block: "center" });
 }
 
 async function denyPair(p) {
@@ -2811,12 +2895,15 @@ function openApproval(link) {
    the box refuses (409 managed-by-server) says the same. The rows still
    show, with what is on the box; nothing in them changes from here. */
 function showManaged(m) {
+  const was = MANAGED;
   MANAGED = m || null;
   const banner = $("#lib-managed");
   if (!banner) return;
   banner.hidden = !MANAGED;
   $("#btn-add-open").hidden = !!MANAGED;
   $("#btn-own-open").hidden = !MANAGED;
+  if (MANAGED) renderStorytelManaged();
+  else if (was) loadStorytelStatus();   // unlinked: the box's own login again
   if (!MANAGED) return;
   const pwa = typeof MANAGED.pwa === "string" && /^https?:\/\//i.test(MANAGED.pwa)
     ? MANAGED.pwa : "";
@@ -2858,6 +2945,7 @@ function startPolling() {
     // no player to follow: the boxes (online, battery) every 30 s while
     // the page is looked at — the server is always on, the boxes not asked
     const first = loadBoxes();
+    loadStorytelStatus();
     clearInterval(battTimer);
     battTimer = setInterval(() => { if (!document.hidden) loadBoxes(); }, 30000);
     return first;

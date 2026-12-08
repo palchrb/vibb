@@ -36,6 +36,9 @@
      this phone. data-server-only / data-box-only say which page a part
      belongs to; style.css hides the other kind. -->
 <div id="box-picker" class="box-picker" data-server-only></div>
+<!-- AM-185: nothing when all is well; a short orange line per thing a
+     parent must fix, each a tap to where it is fixed. -->
+<div id="attention" class="attention" data-server-only hidden></div>
 
 <section id="tab-player">
   <div class="card srv-box" id="srv-player" data-server-only>
@@ -280,7 +283,7 @@
     Saved on the box only; the engine restarts with it.</p>
     </details>
   </div>
-  <div class="card">
+  <div class="card" id="storytel-card">
     <h2>Storytel</h2>
     <p id="storytel-current" class="dim">–</p>
     <form id="storytel-form">
@@ -296,7 +299,7 @@
     </div>
     <p class="dim small" data-server-only data-i18n>Stored on the server, to show your
       Storytel shelf here. The boxes download the books with their own login.</p>
-    <details class="more" data-box-only>
+    <details class="more" id="storytel-more" data-box-only>
       <summary data-i18n>What does this mean?</summary>
       <p class="dim small" data-i18n>Stored only on the box, to download the audiobooks
       you pick. Positions can sync back as a backup; the box never reads them

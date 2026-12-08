@@ -11,7 +11,7 @@ Written by hand. A new file needs a row here and a test that reads it by name
 | `import_request.json` | `POST import`: the box's library on first link, with `spotify_api` | box `Link.migrate` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `state_report.json` | `POST state`: the box's report, incl. `retained` | box `Link.build_state` + `daemon._server_report` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `library_answer.json` | `GET library`: one box's library, incl. `retain` | server `_library` (`store.box_doc`) | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
-| `boxes_answer.json` | `GET /boxes` (phone app) | server `store.boxes`, `store.pending` | `tests/contract_server_answers.py` |
+| `boxes_answer.json` | `GET /boxes` (phone app) | server `store.boxes`, `store.pending` | `tests/contract_server_answers.py`, `tests/pwa_attention.py` |
 | `ticks_answer.json` | `GET /ticks` (phone app) | server `store.all_ticks` | `tests/contract_server_answers.py` |
 
 Phase 2/3, added by those rows: `wait_answer.json`, `listing_answer.json`, `storytel_token_answers.json`.

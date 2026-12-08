@@ -404,6 +404,15 @@ body:not(.server-mode) [data-server-only] { display: none !important; }
 }
 .box-chip[aria-pressed="true"] { color: var(--fg); outline: 2px solid var(--hilite); }
 .box-seen { color: var(--dim); font-size: 0.8rem; margin: 0.45rem 0.25rem 0; }
+/* AM-185: what needs the parent - one short orange line each, a tap away */
+.attention { margin: -0.4rem 0 1rem; }
+.attention[hidden] { display: none; }
+.attention button {
+  display: block; width: 100%; text-align: left; background: none; border: 0;
+  color: var(--hilite); font: inherit; font-size: 0.9rem; padding: 0.3rem 0.25rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.attention button::after { content: " ›"; }
 .dot {
   display: inline-block; width: 0.6rem; height: 0.6rem; border-radius: 50%;
   background: #4a4a55; flex: none;
