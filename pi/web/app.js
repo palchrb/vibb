@@ -6,8 +6,9 @@ const $ = (sel) => document.querySelector(sel);
 /* AM-181: these files are also the phone app of the vibb server, which
    serves them with <meta name="vibb-mode" content="server"> in <head>.
    There the app looks after several boxes and their shared library; it
-   never asks a box-only route (player, Wi-Fi, Bluetooth, settings) and
-   sends no token. Without the meta — the box's own page — SERVER is
+   never asks a box-only route (Wi-Fi, Bluetooth, settings) and sends no
+   token. The player card is relayed through the server (phase 4b,
+   bapi() below). Without the meta — the box's own page — SERVER is
    false and nothing below behaves any differently than before. */
 function pageMode() {
   try {
@@ -139,6 +140,92 @@ async function api(path, opts = {}) {
   return r.json();
 }
 
+/* Phase 4b: the player card, on the box's page and in the server app.
+   On the box's page bapi() IS api(). In the server app a player route
+   becomes one op for the chosen box (POST /boxes/<id>/do), answered with
+   the box's own code and body; GET /status and GET /volume are one
+   GET /boxes/<id>/live per poll (that poll holds the lease that makes
+   the box push its status). Nothing else is relayed: a path missing here
+   throws, there is no generic forwarding to fall back on. */
+const RELAY_OPS = {
+  "POST /play": "player.play", "POST /playpause": "player.playpause",
+  "POST /next": "player.next", "POST /prev": "player.prev",
+  "POST /pause": "player.pause", "POST /resume": "player.resume",
+  "POST /stop": "player.stop", "POST /shuffle": "player.shuffle",
+  "POST /volume": "player.volume", "POST /seek": "player.seek",
+  "POST /output": "player.output", "GET /sonos?fresh=1": "sonos.list",
+};
+let LIVE = null;                   // GET /boxes/<id>/live for BOX
+const LIVE_MEMO = { box: null, at: 0, p: null };
+
+function liveFor(box) {   // one GET per poll: /status and /volume share it
+  const now = Date.now();
+  if (LIVE_MEMO.p && LIVE_MEMO.box === box.id && now - LIVE_MEMO.at < 500) {
+    return LIVE_MEMO.p;
+  }
+  const p = api("/boxes/" + encodeURIComponent(box.id) + "/live").then((l) => {
+    if (BOX && BOX.id === box.id) { LIVE = l; renderRemote(); }
+    return l;
+  });
+  Object.assign(LIVE_MEMO, { box: box.id, at: now, p });
+  p.catch(() => { if (LIVE_MEMO.p === p) LIVE_MEMO.p = null; });
+  return p;
+}
+
+function msNow() {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+async function bapi(path, opts = {}) {
+  if (!SERVER) return api(path, opts);
+  const box = BOX;
+  if (!box) throw new Error(T("No box is linked yet"));
+  const method = opts.method || "GET";
+  if (method === "GET" && (path === "/status" || path === "/volume")) {
+    const st = (await liveFor(box)).status || {};
+    return path === "/status" ? st : { volume: st.volume == null ? null : st.volume };
+  }
+  const op = RELAY_OPS[method + " " + path];
+  if (!op) throw new Error(T("Not available via the server"));
+  const t0 = msNow();
+  let r;
+  try {
+    r = await api("/boxes/" + encodeURIComponent(box.id) + "/do",
+                  { method: "POST", body: { op, args: opts.body || {} } });
+  } catch (e) {
+    const name = box.name;
+    if (e.message === "offline") throw new Error(T("{box} is not online", { box: name }));
+    if (e.message === "no-remote") {
+      throw new Error(T("{box} must be updated for remote control", { box: name }));
+    }
+    if (e.message === "no-answer") throw new Error(T("{box} did not answer", { box: name }));
+    throw e;
+  }
+  showRelayTime(msNow() - t0);
+  if (r.status && BOX && BOX.id === box.id) {
+    // the box's status right after the tap: the card shows it at once
+    LIVE = Object.assign({}, LIVE || {}, { status: r.status, online: true, remote: true });
+    LIVE_MEMO.p = null;
+    renderStatus(r.status);
+    renderRemote();
+  }
+  if (r.code >= 400) {
+    throw new Error((r.body && r.body.error) || T("The box said no ({code})", { code: r.code }));
+  }
+  return r.body;
+}
+
+/* the phone-measured answer time of a relayed tap (the field phase's
+   number: docs/PLAN-server-phase4.md, "Field measurements") */
+function showRelayTime(ms) {
+  const el = $("#np-timing");
+  if (!el) return;
+  let s = (ms / 1000).toFixed(2);
+  if (I18N && I18N.lang() === "no") s = s.replace(".", ",");
+  el.textContent = T("answer {s} s", { s });
+  el.hidden = false;
+}
+
 function toast(msg, ms = 2500) {
   const t = $("#toast");
   t.textContent = msg;
@@ -162,6 +249,7 @@ function redrawTexts() {
   if (SERVER) {
     renderBoxes();
     renderWifi();
+    if (LIVE) { renderStatus(LIVE.status || {}); renderRemote(); }
   } else {
     renderLinkState();
     if ($("#link-banner")) { linkBanner(false); linkBanner(true); }
@@ -197,6 +285,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
       $(`#tab-${t}`).hidden = t !== btn.dataset.tab;
     });
     if (btn.dataset.tab === "library") { loadLibrary(); loadStorytelStatus(); }
+    if (btn.dataset.tab === "player" && SERVER) pollStatus();   // holds the lease
     if (btn.dataset.tab === "settings" && SERVER) {
       loadBoxes().then(loadWifi); loadStorytelStatus();
     } else if (btn.dataset.tab === "settings") {
@@ -276,7 +365,7 @@ async function loadQueue(target) {
       row.appendChild(info);
       row.addEventListener("click", async () => {
         try {
-          await api("/play", { method: "POST",
+          await bapi("/play", { method: "POST",
             body: { target, episode: ep.id } });
           toast(T("Starting {name} …", { name: ep.title || T("episode") }));
         } catch (e) { toast(e.message); }
@@ -308,9 +397,23 @@ function markQueuePlaying(episodeId) {
   }
 }
 
-async function pollStatus() {
-  try {
-    const st = await api("/status");
+/* The picture for the card: an http(s) one as it is; on the box's page
+   the box's own file; in the server app (where a box file means
+   nothing) the server's cover of the library entry that plays. */
+function statusArt(st) {
+  if (!SERVER) {
+    if (!st.artwork) return null;
+    return st.artwork.startsWith("http")
+      ? st.artwork : `/artwork?path=${encodeURIComponent(st.artwork)}`;
+  }
+  if (st.artwork && /^https?:\/\//i.test(st.artwork)) return st.artwork;
+  const e = st.entry_id ? libEntry(LIB, st.entry_id) : null;
+  return e ? artSrc(e.image, e.image_v) : null;
+}
+
+let currentEntry = null;   // the library id of what plays (server app)
+
+function renderStatus(st) {
     $("#np-title").textContent = st.title || T("Nothing playing");
     const artists = (st.spotify && st.spotify.playing
       ? (st.spotify.artists || []).join(", ") : "");
@@ -322,9 +425,8 @@ async function pollStatus() {
       ? T("No internet — Spotify reconnects when it's back")
       : artists || (st.source ? T("source: {source}", { source: st.source }) : "");
     const art = $("#np-art");
-    if (st.artwork) {
-      const src = st.artwork.startsWith("http")
-        ? st.artwork : `/artwork?path=${encodeURIComponent(st.artwork)}`;
+    const src = statusArt(st);
+    if (src) {
       if (art.dataset.src !== src) {
         // decode off-screen and swap only when ready — no blank flash
         art.dataset.src = src;
@@ -336,9 +438,10 @@ async function pollStatus() {
       } else {
         art.hidden = false;
       }
-    } else if (!st.title) {
+    } else if (!st.title || SERVER) {
       // drop the art only when there is genuinely nothing on; a null
       // artwork WITH a title is a transition blip — keep the last image
+      // (in the server app no picture is the answer, not a blip)
       art.hidden = true;
       art.dataset.src = "";
     }
@@ -347,17 +450,24 @@ async function pollStatus() {
     renderProgress();
     $("#btn-play").textContent = st.playing ? "⏸" : "▶";
     currentTarget = st.target || null;
-    if (st.target !== queueTarget) loadQueue(st.target);
+    currentEntry = st.entry_id || null;
+    // no queue card in the server app (4b): it would ask the box's /expand
+    if (!SERVER && st.target !== queueTarget) loadQueue(st.target);
     markQueuePlaying(st.episode_id ||
       (st.spotify && st.spotify.track_uri));
     $("#btn-shuffle").classList.toggle("on", !!st.shuffle);
     $("#btn-shuffle").dataset.on = st.shuffle ? "1" : "";
     const out = document.querySelector(`input[name=output][value=${st.output}]`);
     if (out) out.checked = true;
+}
+
+async function pollStatus() {
+  try {
+    renderStatus(await bapi("/status"));
   } catch (e) { /* box offline — keep last view */ }
   try {
     if (Date.now() - volTouched > 3000) {
-      const v = await api("/volume");
+      const v = await bapi("/volume");
       if (v.volume != null) {
         $("#volume").value = v.volume;
         $("#vol-label").textContent = `${v.volume}%`;
@@ -366,25 +476,49 @@ async function pollStatus() {
   } catch (e) { /* ignore */ }
 }
 
-$("#btn-play").addEventListener("click", () => api("/playpause", { method: "POST", body: {} }).then(pollStatus).catch((e) => toast(e.message)));
-$("#btn-next").addEventListener("click", () => api("/next", { method: "POST", body: {} }).catch((e) => toast(e.message)));
-$("#btn-prev").addEventListener("click", () => api("/prev", { method: "POST", body: {} }).catch((e) => toast(e.message)));
+/* The server app: the card as the box can be reached. Offline, or a box
+   that does not speak phase 4 yet: greyed, its last status kept, the
+   controls off, one line why. */
+function renderRemote() {
+  if (!SERVER) return;
+  const l = LIVE;
+  const off = !BOX || !l || !l.online || !l.remote;
+  const card = $("#np-card");
+  if (card && card.classList) card.classList.toggle("offline", off);
+  document.querySelectorAll(".nowplaying button, .nowplaying input").forEach((el) => {
+    el.disabled = off;
+  });
+  const line = $("#np-remote");
+  if (!line) return;
+  line.hidden = !off || !BOX || !l;
+  if (line.hidden) return;
+  line.textContent = l.online && !l.remote
+    ? T("{box} must be updated for remote control", { box: BOX.name })
+    : T("Not online · {seen}", { seen: seenWords({ online: false, last_seen: l.last_seen }) });
+}
+
+$("#btn-play").addEventListener("click", () => bapi("/playpause", { method: "POST", body: {} }).then(pollStatus).catch((e) => toast(e.message)));
+$("#btn-next").addEventListener("click", () => bapi("/next", { method: "POST", body: {} }).catch((e) => toast(e.message)));
+$("#btn-prev").addEventListener("click", () => bapi("/prev", { method: "POST", body: {} }).catch((e) => toast(e.message)));
 $("#btn-fresh").addEventListener("click", async () => {
-  if (!currentTarget) { toast(T("Nothing to restart")); return; }
+  // from afar only a library entry restarts (the box plays no raw link
+  // the server names): its id, as the server read it off the status
+  if (SERVER ? !currentEntry : !currentTarget) { toast(T("Nothing to restart")); return; }
   if (!confirm(
     T("Play from the beginning? The saved position is cleared."))) return;
   try {
-    await api("/play", { method: "POST",
-      body: { target: currentTarget, fresh: true } });
+    await bapi("/play", { method: "POST",
+      body: SERVER ? { id: currentEntry, fresh: true }
+                   : { target: currentTarget, fresh: true } });
     toast(T("Starting from the beginning …"));
   } catch (e) { toast(e.message); }
 });
 
-$("#btn-stop").addEventListener("click", () => api("/stop", { method: "POST", body: {} }).then(pollStatus).catch((e) => toast(e.message)));
+$("#btn-stop").addEventListener("click", () => bapi("/stop", { method: "POST", body: {} }).then(pollStatus).catch((e) => toast(e.message)));
 $("#btn-shuffle").addEventListener("click", async () => {
   const enable = !$("#btn-shuffle").dataset.on;
   try {
-    const r = await api("/shuffle", { method: "POST", body: { enabled: enable } });
+    const r = await bapi("/shuffle", { method: "POST", body: { enabled: enable } });
     if (r.routed == null) {
       toast(T("Nothing to shuffle"));
     } else {
@@ -400,7 +534,7 @@ $("#volume").addEventListener("input", () => {
   $("#vol-label").textContent = `${v}%`;
   clearTimeout(window._volTimer);
   window._volTimer = setTimeout(() => {
-    api("/volume", { method: "POST", body: { volume: v } })
+    bapi("/volume", { method: "POST", body: { volume: v } })
       .then((r) => { if (r.volume != null && r.volume !== v) {
         $("#volume").value = r.volume;           // clamped by the cap
         $("#vol-label").textContent = `${r.volume}%`;
@@ -413,13 +547,75 @@ $("#volume").addEventListener("input", () => {
 document.querySelectorAll("input[name=output]").forEach((r) => {
   r.addEventListener("change", async () => {
     try {
-      const res = await api("/output", { method: "POST", body: { device: r.value } });
+      const res = await bapi("/output", { method: "POST", body: { device: r.value } });
       toast(res.warning || (res.spotify_restarted
         ? T("Switching output (Spotify restarts …)") : T("Audio output switched")),
         res.warning ? 9000 : 2500);
     } catch (e) { toast(e.message); }
   });
 });
+
+/* A tap on the progress bar seeks there (the box's POST /seek; from
+   afar player.seek). Only where the length is known: a live stream has
+   nowhere to seek to. */
+function seekTo(frac) {
+  if (!np.duration) return null;
+  const position = Math.round(Math.min(1, Math.max(0, frac)) * np.duration);
+  return bapi("/seek", { method: "POST", body: { position } }).then(() => {
+    np = Object.assign({}, np, { position, at: Date.now() });
+    renderProgress();
+  }).catch((e) => toast(e.message));
+}
+$(".progress").addEventListener("click", (ev) => {
+  const r = ev.currentTarget.getBoundingClientRect();
+  if (r.width > 0 && Number.isFinite(ev.clientX)) seekTo((ev.clientX - r.left) / r.width);
+});
+
+/* The server app: a Sonos speaker in the house of the chosen box (the
+   box's cached list; a rescan is the box's own page's). */
+async function openSonos() {
+  const body = $("#entry-sheet-body");
+  body.textContent = "";
+  const { head } = sheetHead("Sonos", BOX ? BOX.name : "", null);
+  body.appendChild(head);
+  const list = document.createElement("div");
+  list.className = "sonos-list";
+  const wait = document.createElement("p");
+  wait.className = "dim small";
+  wait.textContent = T("Asking the box …");
+  list.appendChild(wait);
+  body.appendChild(list);
+  showSheet("#entry-sheet");
+  let r;
+  try {
+    r = await bapi("/sonos?fresh=1");
+  } catch (e) { wait.textContent = e.message; return; }
+  list.textContent = "";
+  const players = Array.isArray(r.players) ? r.players : [];
+  if (!players.length) {
+    const p = document.createElement("p");
+    p.className = "dim small";
+    p.textContent = T("The box knows no Sonos speaker");
+    list.appendChild(p);
+  }
+  for (const pl of players) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "wide";
+    b.textContent = pl.name || pl.uid;
+    b.disabled = !!pl.offline;
+    b.addEventListener("click", async () => {
+      try {
+        const res = await bapi("/output", { method: "POST",
+          body: { device: "sonos", uid: pl.uid, name: pl.name } });
+        closeSheets();
+        toast(res.warning || T("Audio output switched"), res.warning ? 9000 : 2500);
+      } catch (e) { toast(e.message); }
+    });
+    list.appendChild(b);
+  }
+}
+$("#btn-sonos").addEventListener("click", () => { openSonos(); });
 
 /* --- library ------------------------------------------------------------- */
 
@@ -947,8 +1143,22 @@ function openEntry(e, s) {
   body.appendChild(head);
 
   if (SERVER) {
-    // which boxes have it — the chosen one first (AM-181). Playing is
-    // the box's own page's, for now.
+    // which boxes have it — the chosen one first (AM-181); and play it
+    // there, when the chosen box has it and can be reached (phase 4b)
+    if (BOX && BOX.online && BOX.remote && TICKS
+        && (TICKS[BOX.id] || []).includes(e.id)) {
+      const play = document.createElement("button");
+      play.type = "button";
+      play.className = "wide";
+      play.textContent = "▶ " + T("Play on {box}", { box: BOX.name });
+      play.addEventListener("click", async () => {
+        try {
+          await bapi("/play", { method: "POST", body: { id: e.id } });
+          toast(T("Playing: {name}", { name: e.name }));
+        } catch (err) { toast(err.message); }
+      });
+      body.appendChild(play);
+    }
     const on = boxSwitches(e);
     if (on) body.appendChild(on);
   } else {
@@ -958,7 +1168,7 @@ function openEntry(e, s) {
     play.textContent = "▶ " + T("Play now on the box");
     play.addEventListener("click", async () => {
       try {
-        await api("/play", { method: "POST", body: { id: e.id } });
+        await bapi("/play", { method: "POST", body: { id: e.id } });
         toast(T("Playing: {name}", { name: e.name }));
       } catch (err) { toast(err.message); }
     });
@@ -2481,6 +2691,11 @@ function chooseBox(id) {
 }
 
 function refreshForBox() {
+  LIVE = null;                 // the card starts over for this box
+  LIVE_MEMO.p = null;
+  renderStatus({});
+  renderRemote();
+  if (playerWatched()) pollStatus();
   loadLibrary().catch(() => {});
   if (!$("#tab-settings").hidden) loadWifi();   // asked where it is shown
   const own = document.querySelector('#add-sheet [data-pane="own"]');
@@ -2581,8 +2796,9 @@ function boxFacts(b, dl) {
   }
 }
 
-/* Player tab: the chosen box's card. Steering it from here is phase 4;
-   until then the button opens the box's own page on the same Wi-Fi. */
+/* Player tab: the chosen box's header above the player card (which is
+   steered through the server, phase 4b); the button opens the box's own
+   page on the same Wi-Fi, at full quality. */
 function renderServerPlayer() {
   const card = $("#srv-player");
   card.hidden = !BOX;
@@ -3102,13 +3318,22 @@ function managedNote() {
 let statusTimer = null, battTimer = null;
 
 function statusPeriod() {
-  return (np.playing ? 2000 : 5000);
+  // the server app asks the server, never the box: 2 s always, so a
+  // press on the box shows within the push + one poll (phase 4b)
+  return SERVER || np.playing ? 2000 : 5000;
+}
+
+/* The server app polls the card only while it is looked at: the Player
+   tab, a box chosen. That poll holds the lease; another tab or a hidden
+   page lets it lapse within 20 s and the box stops pushing. */
+function playerWatched() {
+  return !SERVER || (!!BOX && !$("#tab-player").hidden);
 }
 
 function schedStatus() {
   clearTimeout(statusTimer);
   statusTimer = setTimeout(async () => {
-    if (!document.hidden) await pollStatus();
+    if (!document.hidden && playerWatched()) await pollStatus();
     schedStatus();
   }, statusPeriod());
 }
@@ -3121,6 +3346,8 @@ function startPolling() {
     loadStorytelStatus();
     clearInterval(battTimer);
     battTimer = setInterval(() => { if (!document.hidden) loadBoxes(); }, 30000);
+    first.then(() => { if (playerWatched()) pollStatus(); });
+    schedStatus();
     return first;
   }
   pollStatus();

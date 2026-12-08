@@ -136,6 +136,18 @@ button.on { outline: 2px solid var(--hilite); }
 .volume input { flex: 1; max-width: 14rem; accent-color: var(--hilite); }
 .output { color: var(--dim); margin-top: 0.8rem; }
 .output label { margin-left: 0.7rem; color: var(--fg); }
+.output button { margin-left: 0.7rem; padding: 0.3rem 0.8rem; font-size: 0.9rem; }
+/* phase 4b: a tap on the bar seeks; the transparent border makes the
+   6 px bar a finger-sized target without drawing it bigger */
+.progress { cursor: pointer; border-block: 9px solid transparent;
+            background-clip: padding-box; box-sizing: content-box;
+            border-radius: 12px; }
+/* the server app: the box cannot be reached - its last status, greyed */
+.nowplaying.offline > :not(.np-remote) { opacity: 0.45; }
+.np-remote { color: var(--dim); font-size: 0.9rem; margin: 0 0 0.6rem; }
+.np-remote[hidden], #np-timing[hidden] { display: none; }
+#np-timing { margin: -0.4rem 0 0.6rem; }
+.sonos-list { display: grid; gap: 0.5rem; }
 
 /* library */
 .entry {

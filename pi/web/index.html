@@ -48,10 +48,14 @@
     </div>
     <dl id="srv-facts"></dl>
     <a id="srv-open" class="button wide" href="#" data-i18n>Open the box (same Wi-Fi)</a>
-    <p class="dim small" data-i18n>Playing and the box's own settings are on its own
-      page, on the same Wi-Fi as the box. Steering it from here comes later.</p>
+    <p class="dim small" data-i18n>The box's own settings, the queue and playing any
+      link are on its own page, on the same Wi-Fi as the box.</p>
   </div>
-  <div class="card nowplaying" data-box-only>
+  <!-- phase 4b: the same card on both pages; in the server app it is
+       steered through the server (app.js bapi), greyed while the box
+       cannot be reached -->
+  <div class="card nowplaying" id="np-card">
+    <p id="np-remote" class="np-remote" data-server-only hidden></p>
     <img id="np-art" alt="" hidden>
     <div id="np-title" data-i18n>Nothing playing</div>
     <div id="np-sub"></div>
@@ -65,6 +69,7 @@
       <button id="btn-fresh" title="Play from the beginning" data-i18n-title>↺</button>
       <button id="btn-stop" title="Stop" data-i18n-title>◼</button>
     </div>
+    <p id="np-timing" class="dim small" data-server-only hidden></p>
     <label class="volume"><span data-i18n>Volume</span>
       <input type="range" id="volume" min="0" max="100" step="5">
       <span id="vol-label"></span>
@@ -73,6 +78,7 @@
       <span data-i18n>Audio out:</span>
       <label><input type="radio" name="output" value="bt"> <span data-i18n>BT speaker</span></label>
       <label><input type="radio" name="output" value="local"> <span data-i18n>Built-in</span></label>
+      <button id="btn-sonos" type="button" data-server-only>Sonos …</button>
     </div>
   </div>
   <div class="card" id="queue-card" hidden data-box-only>

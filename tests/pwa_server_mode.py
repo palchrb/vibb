@@ -17,7 +17,8 @@ box mode (no meta) — exactly as before
 server mode (the meta)
  3. no box-only route is ever asked and no token is sent; GET /boxes
     picks the box (this phone's choice, else the first) and the library
-    comes with GET /ticks and /library/status?box=.
+    comes with GET /ticks and /library/status?box=; the player card is
+    the chosen box's GET /boxes/<id>/live (phase 4b, the server's route).
  4. an entry the chosen box does not have says "Not on <box>"; covers
     named cover:<sha> are /artwork?path=cover:<sha>&v=1; a new entry is
     PUT /library?box=<id>; a box's switch is POST /boxes/<id>/ticks; the
@@ -287,7 +288,9 @@ else:
     assert srv["boot"][0] == "GET /boxes", srv["boot"]
     assert set(srv["boot"]) == {"GET /boxes", "GET /library", "GET /ticks",
                                 "GET /library/status?box=bx1",
-                                "GET /storytel/status"}, srv["boot"]   # AM-185
+                                "GET /storytel/status",               # AM-185
+                                "GET /boxes/bx1/live"}, srv["boot"]   # phase 4b
+    assert srv["boot"].count("GET /boxes/bx1/live") == 1, "one poll, memoized"
     assert srv["tokens"] == [""], "the server gets no box token"
     assert srv["BOX"] == "bx1" and srv["chosenStored"] is None, "the first box, nothing stored"
     srv2 = run("server", CHOSEN="bx2")
@@ -337,7 +340,12 @@ assert 'id="boxes-card" data-server-only' in settings
 for i in ("box-picker", "srv-player", "up-box-link", "boxes-card",
           "srv-wifi-card"):
     assert re.search(rf'id="{i}"[^>]*data-server-only', html), i
-assert re.search(r'class="card nowplaying" data-box-only', html)
+assert re.search(r'class="card nowplaying" id="np-card">', html), \
+    "phase 4b: the player card is on both pages"
+player = html[html.index('<section id="tab-player">'):]
+assert player.index('id="srv-player"') < player.index('id="np-card"'), \
+    "the box's header above the card"
+assert re.search(r'id="queue-card" hidden data-box-only', html), "no queue in 4b"
 assert re.search(r'id="storytel-sync"', html) and re.search(
     r'<label class="small" data-box-only><input type="checkbox" id="storytel-sync">', html)
 main = html[html.index("<main>"):]

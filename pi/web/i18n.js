@@ -572,8 +572,19 @@
     "Address": "Adresse",
     "Version": "Versjon",
     "Open the box (same Wi-Fi)": "Åpne boksen (samme Wi-Fi)",
-    "Playing and the box's own settings are on its own page, on the same Wi-Fi as the box. Steering it from here comes later.":
-      "Avspilling og boksens egne innstillinger er på dens egen side, på samme Wi-Fi som boksen. Fjernstyring herfra kommer senere.",
+    "The box's own settings, the queue and playing any link are on its own page, on the same Wi-Fi as the box.":
+      "Boksens egne innstillinger, køen og avspilling av lenker er på dens egen side, på samme Wi-Fi som boksen.",
+    /* phase 4b: the player card through the server */
+    "Not available via the server": "Ikke tilgjengelig via serveren",
+    "{box} is not online": "{box} er ikke på nett",
+    "{box} must be updated for remote control": "{box} må oppdateres for fjernstyring",
+    "{box} did not answer": "{box} svarte ikke",
+    "The box said no ({code})": "Boksen sa nei ({code})",
+    "answer {s} s": "svar {s} s",
+    "Not online · {seen}": "Ikke på nett · {seen}",
+    "Asking the box …": "Spør boksen …",
+    "The box knows no Sonos speaker": "Boksen kjenner ingen Sonos-høyttaler",
+    "Play on {box}": "Spill på {box}",
     "Boxes": "Bokser",
     "Hidden copies": "Skjulte kopier",
     "Server": "Server",
