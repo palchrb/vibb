@@ -1704,7 +1704,9 @@ if ($("#btn-storytel-load")) {
   $("#btn-storytel-load").addEventListener("click", async () => {
     $("#btn-storytel-load").disabled = true;
     try {
-      const r = await api("/storytel/shelf", { method: "POST" });
+      // on the server: the chosen box's downloads make the counts (AM-181)
+      const r = await api(SERVER && BOX ? "/storytel/shelf?box=" + encodeURIComponent(BOX.id)
+                                        : "/storytel/shelf", { method: "POST" });
       STORYTEL_SHELF = r.series || [];
       renderStorytelShelf();
     } catch (e) { toast(e.message, 8000); }

@@ -347,6 +347,8 @@ fn = js[js.index("function openBox(b)"):]
 fn = fn[:fn.index("\n}\n")]
 assert "confirm(" not in fn and "/unlink" in fn, "unlinking is asked inside the page"
 assert 'if (TOKEN && !SERVER) headers["X-Vibb-Token"] = TOKEN;' in js
+assert '"/storytel/shelf?box=" + encodeURIComponent(BOX.id)' in js, \
+    "the server counts the chosen box's downloads on the Storytel shelf"
 print("6. box-only parts marked, server parts hidden without the meta, picker on top OK")
 
 print("\nall pwa_server_mode checks passed")
