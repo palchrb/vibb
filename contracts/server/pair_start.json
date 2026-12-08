@@ -1,0 +1,12 @@
+{
+  "request": {
+    "name": "stua",
+    "host": "stua.local",
+    "h": "8de0b3c47f112c59745f717a626932264c422a7563954872e237b223af4ad643"
+  },
+  "answer": {
+    "pair_id": "zeNw-Gc0z-dPdJ75",
+    "pwa_url": "https://vibb.example.ts.net",
+    "expires_in": 600
+  }
+}

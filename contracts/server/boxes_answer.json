@@ -1,0 +1,23 @@
+{
+  "boxes": [
+    {
+      "id": "a8773574529d2138",
+      "name": "stua",
+      "host": "stua.local",
+      "online": true,
+      "last_seen": 1796721706.884771,
+      "battery": {"pct": 64, "charging": false},
+      "disk": {"free": 812345344, "total": 31268536320},
+      "sw": null,
+      "retained": {"count": 1, "bytes": 52428800}
+    }
+  ],
+  "pending": [
+    {
+      "pair_id": "zeNw-Gc0z-dPdJ75",
+      "name": "hytta",
+      "host": "hytta.local",
+      "asked_at": 1796721706.8836029
+    }
+  ]
+}

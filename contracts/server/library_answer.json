@@ -1,0 +1,26 @@
+{
+  "version": "6ddb8418d3468936",
+  "library": {
+    "version": 1,
+    "sections": [
+      {
+        "id": "musikk",
+        "name": "Musikk",
+        "image": "cover:3f0a6c1d2b9e8f7a6c5d4e3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+        "entries": [
+          {
+            "id": "345d0c93",
+            "name": "Barnetimen",
+            "target": "https://example.com/a.rss",
+            "order": "auto",
+            "cache": 3,
+            "resume": true
+          }
+        ]
+      }
+    ],
+    "retain": [
+      "https://example.com/b.rss"
+    ]
+  }
+}

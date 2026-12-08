@@ -1,0 +1,40 @@
+{
+  "library": {
+    "version": 1,
+    "sections": [
+      {
+        "id": "musikk",
+        "name": "Musikk",
+        "image": "cover:3f0a6c1d2b9e8f7a6c5d4e3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39",
+        "entries": [
+          {
+            "id": "345d0c93",
+            "name": "Barnetimen",
+            "target": "https://example.com/a.rss",
+            "order": "auto",
+            "cache": 3,
+            "resume": true
+          }
+        ]
+      },
+      {
+        "id": "bok",
+        "name": "Bok",
+        "entries": [
+          {
+            "id": "9faf8af7",
+            "name": "Eventyr",
+            "target": "https://example.com/b.rss",
+            "order": "auto",
+            "cache": 2,
+            "resume": true
+          }
+        ]
+      }
+    ]
+  },
+  "spotify_api": {
+    "client_id": "0123456789abcdef0123456789abcdef",
+    "client_secret": "fedcba9876543210fedcba9876543210"
+  }
+}

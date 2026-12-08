@@ -1,0 +1,24 @@
+{
+  "library_version": "6ddb8418d3468936",
+  "status": {
+    "entries": {
+      "345d0c93": {"unit": "episodes", "have": 2, "want": 3, "state": "partial"}
+    }
+  },
+  "covers": {
+    "345d0c93": "9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"
+  },
+  "media": [
+    {"collection": "Sanger", "path": "/var/lib/vibb/media/Sanger",
+     "files": ["01 Bæ bæ lille lam.mp3"], "bytes": 3145728}
+  ],
+  "disk": {"free": 812345344, "total": 31268536320},
+  "battery": {"pct": 64, "charging": false},
+  "sw": null,
+  "engine": "soloist",
+  "storytel": "refused",
+  "soloist": "ok",
+  "host": "stua.local",
+  "name": "stua",
+  "retained": {"count": 1, "bytes": 52428800}
+}
