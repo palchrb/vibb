@@ -39,6 +39,7 @@ import time
 import urllib.parse
 
 from vibb import library as _library
+from vibb import listings as _listings
 from vibb import spotify_web
 from vibb import token as _token
 from vibb.paths import ART_DIR, STATE_DIR
@@ -389,6 +390,8 @@ class Link:
         self._state_at = 0.0        # monotonic, last report sent
         self._cover_paths = {}
         self.pairing = None
+        self.listings = None        # AM-183: vibb.listings.BoxListings
+        self._listing_map = None    # the last wait's (listings, l)
 
     # -- helpers ---------------------------------------------------------------
 
@@ -482,6 +485,7 @@ class Link:
             v = self.wait()
             if v != self.version:
                 self.sync_library()
+            self.sync_listings()
             if self._state_due():
                 self.send_state()
             self._ok()
@@ -510,11 +514,33 @@ class Link:
 
     def wait(self):
         v = urllib.parse.quote(self.version or "", safe="")
-        _st, _h, data = self._req("GET", f"wait?v={v}")
-        ver = _json(data).get("version")
+        lv = self._box_listings().lv or ""
+        _st, _h, data = self._req(
+            "GET", f"wait?v={v}&l={urllib.parse.quote(lv, safe='')}")
+        d = _json(data)
+        ver = d.get("version")
         if not isinstance(ver, str):
             raise LinkError(200, "wait: no version")
+        # AM-183: a server without listings leaves the box listing itself
+        self._listing_map = ((d["listings"], d.get("listings_version"))
+                             if isinstance(d.get("listings"), dict) else None)
         return ver
+
+    def _box_listings(self):
+        if self.listings is None:
+            self.listings = _listings.BoxListings(
+                get=lambda p: (lambda r: (r[0], r[2]))(
+                    self._req("GET", p, ok=(200, 404))),
+                busy=self._busy_now, wake=_library.wake_sync_for,
+                library=_library.load_library)
+        return self.listings
+
+    def sync_listings(self):
+        """AM-183: the listings the last wait named -> CACHE_DIR."""
+        if self._listing_map is None:
+            return []
+        listings, lv = self._listing_map
+        return self._box_listings().apply(listings, lv)
 
     def sync_library(self):
         """GET library (If-None-Match) -> covers -> the apply path."""
@@ -698,6 +724,8 @@ class Link:
         except OSError:
             pass
         _CFG["key"] = None
+        _listings.forget()
+        self.listings = self._listing_map = None
         self._close()
         self.failures = 0
         self.state = "revoked"
@@ -711,6 +739,8 @@ class Link:
         except FileNotFoundError:
             pass
         _CFG["key"] = None
+        _listings.forget()
+        self.listings = self._listing_map = None
         self.state = "unlinked"
         self.kick()          # the thread closes its connection and idles
         log("unlinked on the box — standalone")
@@ -895,3 +925,4 @@ def unlink():
         except FileNotFoundError:
             pass
         _CFG["key"] = None
+        _listings.forget()

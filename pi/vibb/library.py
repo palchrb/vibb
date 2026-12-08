@@ -249,6 +249,27 @@ def wake_sync(full=False):
     _sync_wake.set()
 
 
+# AM-183: targets whose listing just came from the vibb server (new
+# episodes, found by the server): the next save round takes them up too,
+# though the library itself did not change.
+_LISTED = set()
+_LISTED_LOCK = threading.Lock()
+
+
+def wake_sync_for(targets):
+    """New listings for these entries arrived: sweep them soon."""
+    with _LISTED_LOCK:
+        _LISTED.update(t for t in targets if isinstance(t, str))
+    wake_sync()
+
+
+def _take_listed():
+    with _LISTED_LOCK:
+        out = set(_LISTED)
+        _LISTED.clear()
+    return out
+
+
 def _synced_load():
     """What the last round saw, across a restart of the daemon (AM-171):
     without it the first save after every install.sh was a full round —
@@ -1038,6 +1059,7 @@ def _cache_sweeper():
         # only what the save can have changed.
         full = full or _FULL_ASKED[0] or not _SYNCED
         _FULL_ASKED[0] = False
+        listed = _take_listed()   # a full round takes them up anyway
         lib = load_library()
         try:
             # Spotify covers (oEmbed): fetch what's missing, drop orphans.
@@ -1059,9 +1081,12 @@ def _cache_sweeper():
         n_fresh = _fresh_first(entries)
         if not full:
             keep = {id(e) for e in _changed(entries)}
+            keep |= {id(e) for e in entries if e["target"] in listed}
             entries = [e for e in entries if id(e) in keep]
             n_fresh = 0
-            log("cache sweep: library saved — "
+            log("cache sweep: "
+                + ("new listings from the server" if listed and not
+                   _changed(all_entries) else "library saved") + " — "
                 + (f"{len(entries)} new or changed entr"
                    f"{'y' if len(entries) == 1 else 'ies'}" if entries
                    else "nothing new to fetch")
