@@ -92,6 +92,10 @@ CAP_IMPORT = 4 * 1024 * 1024
 CAP_COVER = 512 * 1024
 CAP_SMALL = 16 * 1024        # pair/start and the like
 CAP_PWA = 5 * 1024 * 1024    # a section logo: 3 MB of image as base64
+CAP_LIVE = 64 * 1024         # phase 4a: POST live (results + status)
+
+# Phase 4a: a command lives this long from the tap (never queued past it)
+REMOTE_TIMEOUT_S = float(os.environ.get("VIBB_REMOTE_TIMEOUT_S", "10"))
 
 
 def log(msg):

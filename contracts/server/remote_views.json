@@ -1,0 +1,20 @@
+{
+  "live": {
+    "online": true,
+    "last_seen": 1796721706.884771,
+    "remote": true,
+    "status": {
+      "source": "mpv", "target": "https://radio.nrk.no/podkast/hoerspill",
+      "playing": true, "title": "Hørespill", "position": 512.4,
+      "duration": 1800.0, "artwork": null, "episode_id": "l_8a1f",
+      "shuffle": false, "output": "bt", "volume": 40,
+      "entry_id": "278781a8"
+    },
+    "status_at": 1796721712.03,
+    "watching": true
+  },
+  "timing": {
+    "n": 120, "p50_ms": 412, "p95_ms": 1180, "deliver_p50": 2,
+    "wire_p50": 181, "box_p50": 44, "no_answer": 1, "held_pct": 99.2
+  }
+}

@@ -10,7 +10,8 @@
       "disk": {"free": 812345344, "total": 31268536320},
       "sw": "ee3d7be (server)",
       "retained": {"count": 1, "bytes": 52428800},
-      "storytel": "ok"
+      "storytel": "ok",
+      "remote": true
     }
   ],
   "pending": [

@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import covers
 import netguard
+import remote as remote_mod
 from lister import Lister
 import storytel_token
 from profiles import ProfileSync
@@ -103,6 +104,8 @@ class App:
         self.store = store
         self.profiles = profiles
         self.lister = lister or Lister(store)   # AM-183: NRK/RSS listings
+        # phase 4a: commands, leases, pushed statuses (memory only)
+        self.remote = remote_mod.Remote(store.bump)
 
 
 # --- the handler basics -------------------------------------------------------
@@ -250,6 +253,7 @@ class SyncHandler(Base):
                    ("GET", "wait"): self._wait,
                    ("POST", "state"): self._state,
                    ("POST", "storytel/token"): self._storytel_token,  # AM-184
+                   ("POST", "live"): self._live,          # phase 4a
                    }.get((method, p))
         if handler is None and m and method in ("GET", "PUT"):
             handler = self._cover_get if method == "GET" else self._cover_put
@@ -266,6 +270,7 @@ class SyncHandler(Base):
         if box is None:
             return self.send_json(401, {"error": "unlinked"})
         self.app.store.touch(box)
+        self.app.remote.touch(box)
         if m:
             return handler(box, m.group(1))
         return handler(box, q)
@@ -353,7 +358,15 @@ class SyncHandler(Base):
         # AM-188: `w` = the wifi_version the box has (may be empty); only
         # then does the answer carry `wifi`, the networks waiting for it
         given_w = blank.get("w", [None])[0]
+        # phase 4a: c=1 = the box speaks phase 4. Only then may the
+        # answer carry `cmds` and `watch`, and only then does a command
+        # or a starting lease answer it at once
+        c = self.q1(q, "c") == "1"
+        rm = self.app.remote
         deadline = time.monotonic() + cfg.WAIT_S
+        began = rm.clock()
+        token = rm.wait_begin(box, c)
+        early = False
         st.hold(box, +1)
         try:
             while True:
@@ -374,11 +387,25 @@ class SyncHandler(Base):
                         given_l is not None
                         and out["listings_version"] != given_l) or (
                         given_w is not None
-                        and out["wifi_version"] != given_w):
-                    return self.send_json(200, out)
+                        and out["wifi_version"] != given_w) or (
+                        c and (rm.due(box, token)
+                               or rm.superseded(box, token))):
+                    early = left > 0
+                    cmds = []
+                    if c:
+                        cmds, watch = rm.take(box, token)
+                        if cmds:
+                            out["cmds"] = cmds
+                        if watch:
+                            out["watch"] = watch
+                    self.send_json(200, out)
+                    if cmds:
+                        rm.written(box, cmds)
+                    return
                 st.wait_gen(gen, left)
         finally:
             st.hold(box, -1)
+            rm.wait_end(box, token, began, early)
             if st.box_exists(box):
                 st.touch(box)
 
@@ -388,6 +415,22 @@ class SyncHandler(Base):
             return
         need = self.app.store.save_report(box, body)
         self.send_json(200, {"need": need})
+
+    def _live(self, box, q):
+        """Phase 4a: {seq, results, status} from the box's side
+        connection -> {watch}: the lease's seconds left, 0 = stop. Results
+        count only for ids issued to this box. Never logged, never stored
+        in SQLite."""
+        body = self.json_body(cfg.CAP_LIVE, empty_ok=False)
+        if body is None:
+            return
+        results, status = body.get("results", []), body.get("status")
+        if not isinstance(results, list) or len(results) > 64 or not (
+                status is None or isinstance(status, dict)):
+            return self.send_json(400, {"error": "results (list) and "
+                                        "status (object or null) required"})
+        watch = self.app.remote.results(box, results, status)
+        self.send_json(200, {"watch": watch}, [("Cache-Control", "no-store")])
 
     def _storytel_token(self, box, q):
         """Phase 3: a short-lived Storytel jwt for a linked box
@@ -545,8 +588,18 @@ class PwaHandler(Base):
             if box:
                 self._wifi_view(box)
         elif path == "/boxes":
-            self.send_json(200, {"boxes": st.boxes(),
+            rm = self.app.remote
+            self.send_json(200, {"boxes": [dict(b, remote=rm.is_remote(b["id"]))
+                                           for b in st.boxes()],
                                  "pending": st.pending()})
+        elif re.fullmatch(f"/boxes/({_ID})/(live|timing)", path):
+            box, what = re.fullmatch(f"/boxes/({_ID})/(live|timing)",
+                                     path).groups()
+            if not st.box_exists(box):
+                return self.send_json(404, {"error": f"no box {box!r}"})
+            if what == "timing":
+                return self.send_json(200, self.app.remote.timing(box))
+            self._live_view(box)
         elif path == "/ticks":
             self.send_json(200, st.all_ticks())
         elif path == "/spotify/profile":
@@ -557,6 +610,22 @@ class PwaHandler(Base):
             pass
         else:
             self.send_json(404, {"error": "not found"})
+
+    def _live_view(self, box):
+        """Phase 4a: the player card's poll. Starts or renews this box's
+        lease; answered from memory (costs the box nothing)."""
+        status, status_at, watching, remote = self.app.remote.poll(box)
+        last_seen = None
+        for b in self.app.store.boxes():
+            if b["id"] == box:
+                last_seen, online = b["last_seen"], b["online"]
+                break
+        else:
+            return self.send_json(404, {"error": f"no box {box!r}"})
+        self.send_json(200, {"online": online, "last_seen": last_seen,
+                             "remote": remote, "status": status,
+                             "status_at": status_at, "watching": watching},
+                       [("Cache-Control", "no-store")])
 
     def _wifi_view(self, box):
         """AM-188: the chosen box's networks: the names its last report
@@ -713,6 +782,9 @@ class PwaHandler(Base):
             if st.pair_deny(m.group(1)):
                 return self.send_json(200, {"ok": True})
             return self.send_json(404, {"error": "no such pairing"})
+        m = re.fullmatch(f"/boxes/({_ID})/do", path)
+        if m:
+            return self._do(m.group(1), body)
         m = re.fullmatch(f"/boxes/({_ID})/(rename|unlink|ticks)", path)
         if m:
             box, what = m.groups()
@@ -727,6 +799,7 @@ class PwaHandler(Base):
                 if what == "unlink":
                     if st.unlink(box):
                         log(f"box {box} removed")
+                    self.app.remote.forget(box)
                     return self.send_json(200, {"ok": True})
                 add, rem = body.get("add") or [], body.get("remove") or []
                 if not (isinstance(add, list) and isinstance(rem, list)
@@ -738,6 +811,30 @@ class PwaHandler(Base):
             except KeyError:
                 return self.send_json(404, {"error": f"no box {box!r}"})
         self.send_json(404, {"error": "not found"})
+
+    def _do(self, box, body):
+        """Phase 4a: one tap for a box -> its own answer. Born here only
+        (Host allowlist + JSON content type, checked by do_POST; no CORS;
+        never from another site). Holds up to REMOTE_TIMEOUT_S. Op names
+        only: the box validates the args, as its own routes do."""
+        if (self.headers.get("Sec-Fetch-Site") or "") == "cross-site":
+            return self.send_json(403, {"error": "cross-site"})
+        st = self.app.store
+        if not st.box_exists(box):
+            return self.send_json(404, {"error": f"no box {box!r}"})
+        op, args = body.get("op"), body.get("args", {})
+        if not isinstance(op, str) or op not in remote_mod.OPS:
+            return self.send_json(400, {"error": "unknown op"})
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return self.send_json(400, {"error": "args must be an object"})
+        if len(json.dumps(args)) > remote_mod.ARGS_CAP:
+            return self.send_json(413, {"error": "args too big"})
+        last_seen = next((b["last_seen"] for b in st.boxes()
+                          if b["id"] == box), None)
+        code, obj = self.app.remote.submit(box, op, args, last_seen)
+        self.send_json(code, obj, [("Cache-Control", "no-store")])
 
     def _wifi_add(self, body):
         """AM-188: {ssid, password?, hidden?, boxes: [ids]} -> waits for

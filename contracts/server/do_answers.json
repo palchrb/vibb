@@ -1,0 +1,30 @@
+{
+  "request": {"op": "player.volume", "args": {"volume": 40}},
+  "answers": {
+    "200": {
+      "code": 200,
+      "body": {"routed": "mpv", "volume": 40},
+      "status": {
+        "source": "mpv", "target": "https://radio.nrk.no/podkast/hoerspill",
+        "playing": true, "title": "Hørespill", "position": 512.4,
+        "duration": 1800.0, "artwork": null, "episode_id": "l_8a1f",
+        "shuffle": false, "output": "bt", "volume": 40,
+        "entry_id": "278781a8"
+      },
+      "timing": {"deliver_ms": 2, "wire_ms": 181, "box_ms": 44,
+                 "total_ms": 412}
+    },
+    "200 refused by the box": {
+      "code": 403,
+      "body": {"error": "target-not-allowed"},
+      "status": null,
+      "timing": {"deliver_ms": 1, "wire_ms": 160, "box_ms": 0,
+                 "total_ms": 170}
+    },
+    "409 offline": {"error": "offline", "last_seen": 1796721706.884771},
+    "409 no-remote": {"error": "no-remote"},
+    "504": {"error": "no-answer", "delivered": true},
+    "400": {"error": "unknown op"},
+    "429": {"error": "too many commands"}
+  }
+}

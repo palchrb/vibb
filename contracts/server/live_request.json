@@ -1,0 +1,18 @@
+{
+  "request": {
+    "seq": 17,
+    "results": [
+      {"id": "q3V9kZ0aT1xY2wQ4eR5t6A", "code": 200,
+       "body": {"routed": "mpv", "volume": 40},
+       "box_ms": {"queue": 3, "exec": 41}}
+    ],
+    "status": {
+      "source": "mpv", "target": "https://radio.nrk.no/podkast/hoerspill",
+      "playing": true, "title": "Hørespill", "position": 512.4,
+      "duration": 1800.0, "artwork": "/var/cache/vibb/art/a1b2.jpg",
+      "episode_id": "l_8a1f", "shuffle": false, "output": "bt",
+      "volume": 40
+    }
+  },
+  "answer": {"watch": 25}
+}

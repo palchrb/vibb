@@ -75,7 +75,9 @@ st, _h, b = pwa("GET", "/boxes")
 assert [x["id"] for x in b["boxes"]] == [r["box_id"]]
 one = b["boxes"][0]
 assert set(one) == {"id", "name", "host", "online", "last_seen", "battery",
-                    "disk", "sw", "retained", "storytel"}, one
+                    "disk", "sw", "retained", "storytel",
+                    "remote"}, one             # phase 4a: remote control
+assert one["remote"] is False, "no wait with c=1 yet"
 assert one["name"] == "Kjøkken" and one["host"] == "k.local"
 
 # five wrong proofs drop a pairing

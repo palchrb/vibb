@@ -1,0 +1,12 @@
+{
+  "version": "3f2a9c41d07b5e12",
+  "listings": {
+    "278781a8": "1c0e37397b3a1687"
+  },
+  "listings_version": "946b3ffc97861c79",
+  "watch": 30,
+  "cmds": [
+    {"id": "q3V9kZ0aT1xY2wQ4eR5t6A", "op": "player.volume",
+     "args": {"volume": 40}, "ttl_ms": 9400}
+  ]
+}
