@@ -32,6 +32,7 @@ import covers
 import netguard
 import remote as remote_mod
 from lister import Lister
+import soloistkey
 import storytel_token
 from profiles import ProfileSync
 from store import Conflict, RateLimited, Store, target_id
@@ -254,6 +255,8 @@ class SyncHandler(Base):
                    ("POST", "state"): self._state,
                    ("POST", "storytel/token"): self._storytel_token,  # AM-184
                    ("POST", "live"): self._live,          # phase 4a
+                   ("GET", "settings"): self._settings_get,           # 4c
+                   ("GET", "soloist/key"): self._soloist_key_get,
                    }.get((method, p))
         if handler is None and m and method in ("GET", "PUT"):
             handler = self._cover_get if method == "GET" else self._cover_put
@@ -363,6 +366,11 @@ class SyncHandler(Base):
         # or a starting lease answer it at once
         c = self.q1(q, "c") == "1"
         rm = self.app.remote
+        # 4c: `s` = the settings_rev the box last saw; `k` = the Soloist
+        # key version it last handled (may be empty). Only with them does
+        # the answer carry `settings_rev` / `soloist_key_version`
+        given_s = blank.get("s", [None])[0]
+        given_k = blank.get("k", [None])[0]
         deadline = time.monotonic() + cfg.WAIT_S
         began = rm.clock()
         token = rm.wait_begin(box, c)
@@ -382,12 +390,20 @@ class SyncHandler(Base):
                 if given_w is not None:
                     out["wifi"] = st.wifi_pending(box)
                     out["wifi_version"] = wifi_version(out["wifi"])
+                if given_s is not None:
+                    out["settings_rev"] = st.settings_rev(box)
+                if given_k is not None:
+                    out["soloist_key_version"] = soloistkey.info()["version"]
                 left = deadline - time.monotonic()
                 if version != given or left <= 0 or (
                         given_l is not None
                         and out["listings_version"] != given_l) or (
                         given_w is not None
                         and out["wifi_version"] != given_w) or (
+                        given_s is not None
+                        and str(out["settings_rev"]) != given_s) or (
+                        given_k is not None
+                        and out["soloist_key_version"] != given_k) or (
                         c and (rm.due(box, token)
                                or rm.superseded(box, token))):
                     early = left > 0
@@ -440,6 +456,27 @@ class SyncHandler(Base):
             return
         code, obj = storytel_token.DESK.answer(box, body)
         self.send_json(code, obj, [("Cache-Control", "no-store")])
+
+    def _settings_get(self, box, q):
+        """4c: this box's settings as the server wants them, {rev,
+        values} ({0, {}} before its first report seeded them)."""
+        self.send_json(200, self.app.store.box_settings(box),
+                       [("Cache-Control", "no-store")])
+
+    def _soloist_key_get(self, box, q):
+        """The Soloist key for a Soloist box: {version, api_key | null}
+        (null: removed, or none set). The only answer that carries the
+        key: never cached, never logged. A box whose last report names
+        another engine is refused - it has nowhere to put a key."""
+        try:
+            rep, _at = self.app.store.report(box)
+        except KeyError:
+            return self.send_json(401, {"error": "unlinked"})
+        if rep.get("engine") not in (None, "soloist"):
+            return self.send_json(409, {"error": "engine-not-soloist"},
+                                  [("Cache-Control", "no-store")])
+        self.send_json(200, soloistkey.item(),
+                       [("Cache-Control", "no-store")])
 
     def _wifi_get(self, box, wid):
         """AM-188: one network waiting for this box, password included.
@@ -587,6 +624,13 @@ class PwaHandler(Base):
             box = self._box_param(q)
             if box:
                 self._wifi_view(box)
+        elif path == "/soloist/key":
+            self._soloist_key_view()
+        elif re.fullmatch(f"/boxes/({_ID})/settings", path):
+            try:
+                self.send_json(200, st.settings_view(path.split("/")[2]))
+            except KeyError:
+                self.send_json(404, {"error": "no such box"})
         elif path == "/boxes":
             rm = self.app.remote
             self.send_json(200, {"boxes": [dict(b, remote=rm.is_remote(b["id"]))
@@ -637,6 +681,14 @@ class PwaHandler(Base):
             "current": w["current"] if w else None,
             "as_of": at if w else None,
             "pending": self.app.store.wifi_rows(box)})
+
+    def _soloist_key_view(self):
+        """The Spotify (Soloist) card: whether the server holds a key and
+        when it changed - never the key - and per box how it took it."""
+        k = soloistkey.info()
+        self.send_json(200, {"set": k["set"], "changed_at": k["changed_at"],
+                             "boxes": self.app.store.key_boxes(k["version"])},
+                       [("Cache-Control", "no-store")])
 
     def _index(self):
         try:
@@ -729,6 +781,9 @@ class PwaHandler(Base):
         if not self._host_ok() or not self._json_ct():
             return
         path, q = self.query()
+        m = re.fullmatch(f"/boxes/({_ID})/settings", path)
+        if m:
+            return self._settings_put(m.group(1))
         if path != "/library":
             return self.send_json(404, {"error": "not found"})
         body = self.json_body(cfg.CAP_PWA, empty_ok=False)
@@ -746,6 +801,37 @@ class PwaHandler(Base):
         log(f"library updated ({sum(len(s['entries']) for s in lib['sections'])}"
             " entries)")
         self.send_json(200, self.app.store.pwa_doc())
+
+    def _settings_put(self, box):
+        """4c: {key: value} for one box, kept as desired state and taken
+        by the box at its next contact (also when it is off now)."""
+        body = self.json_body(cfg.CAP_SMALL, empty_ok=False)
+        if body is None:
+            return
+        try:
+            view = self.app.store.put_settings(box, body)
+        except ValueError as e:
+            return self.send_json(400, {"error": str(e)})
+        except KeyError:
+            return self.send_json(404, {"error": "no such box"})
+        except Conflict:
+            return self.send_json(409, {"error": "no-settings-yet"})
+        self.send_json(200, view)
+
+    def _soloist_key_put(self, body):
+        """The Soloist key, write-only: {api_key} sets or replaces it, ""
+        removes it. The answer is the card's view (never the key), and a
+        400 never echoes it."""
+        try:
+            if not isinstance(body.get("api_key"), str):
+                raise ValueError("api_key (a string) required")
+            before = soloistkey.info()["version"]
+            k = soloistkey.put(body["api_key"])
+        except ValueError:
+            return self.send_json(400, {"error": "bad-key-shape"})
+        if k["version"] != before:
+            self.app.store.bump()        # every box's wait answers now
+        self._soloist_key_view()
 
     def do_POST(self):
         if not self._host_ok() or not self._json_ct():
@@ -773,6 +859,8 @@ class PwaHandler(Base):
             return self.send_json(code, obj)
         if path == "/wifi":
             return self._wifi_add(body)
+        if path == "/soloist/key":
+            return self._soloist_key_put(body)
         m = re.fullmatch(f"/wifi/({_WIFI_ID})/remove", path)
         if m:
             st.wifi_remove(m.group(1))

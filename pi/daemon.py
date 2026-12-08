@@ -4173,6 +4173,57 @@ def _server_wifi_names():
         return None
 
 
+def _soloist_configure(key, why="the box's page"):
+    """POST /soloist/configure's body, and the server link's (owner
+    2026-12-08: the server app's key reaches a Soloist box this way).
+    Only the soloist engine has anywhere to put a key. Written 0600 as
+    KEY=VALUE for the unit's EnvironmentFile=, then the unit is restarted
+    (it reads the file at start; the sidecar answers needs-key / bad-key /
+    expired / ok on /soloist/health). An empty key REMOVES the file ->
+    needs-key. The key is never logged, nor put in any answer or error.
+    -> (HTTP status, answer)."""
+    if paths.GO_UNIT != "vibb-soloistd":
+        return 409, {"error": "engine-not-soloist", "engine": paths.GO_UNIT}
+    if key is None or not isinstance(key, str) or len(key) > 512 \
+            or (key and (not key.isprintable() or any(c.isspace() for c in key))):
+        return 400, {"error": "bad-key-shape"}
+    try:
+        if key:
+            _backup._write_secret_text(SOLOIST_ENV, f"SOLOIST_API_KEY={key}")
+        else:
+            try:
+                os.remove(SOLOIST_ENV)
+            except FileNotFoundError:
+                pass
+        subprocess.run(go_unit_cmd("--no-block", "restart"), timeout=10)
+        log("soloist: API key " + ("updated" if key else "removed")
+            + f" ({why}) — engine restarting")
+        return 202, {"restarting": True, "removed": not key}
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 500, {"error": "write-failed", "detail": e.__class__.__name__}
+
+
+def _server_soloist_configure(key):
+    """The server link's way in: the status of the same code."""
+    return _soloist_configure(key, why="from the server")[0]
+
+
+def _soloist_has_key():
+    return os.path.exists(SOLOIST_ENV)
+
+
+def _server_engine_busy():
+    """4c: an engine restart (the Spotify cache size or bitrate, a new
+    Soloist key) waits while Spotify plays, or the radio is busy."""
+    try:
+        if spotify_playing():
+            return True
+    except OSError:
+        if _go_unit_active():
+            return True       # the api is blocked mid-load: hold it
+    return bool(_sweep_busy_now())
+
+
 def _server_save_wifi(ssid, password, hidden):
     """AM-188: a network from the server app -> a saved profile, as
     POST /wifi/add does (no scan, no switch: no Bluetooth quiesce
@@ -4849,6 +4900,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if isinstance(body, dict) and "server_url" in body:
                 _serverlink.kick()   # the link re-reads it (AM-180)
+            _serverlink.note_settings()   # 4c: the server adopts the edit
         else:
             self._send(404, {"error": "not found"})
 
@@ -5037,38 +5089,12 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"section logo {'set' if data else 'removed'}: {sid}")
                 self._send(200, lib)
             elif self.path == "/soloist/configure":
-                # The Soloist API key, pasted in the PWA (D2/AM-46/47). Only
-                # the soloist engine has anywhere to put it. Written 0600 as
-                # KEY=VALUE for the unit's EnvironmentFile=, then the unit is
-                # restarted (it reads the file at start; the sidecar answers
-                # needs-key / bad-key / expired / ok on /soloist/health). An
-                # empty key REMOVES the file -> needs-key. Never logged.
-                key = body.get("api_key")
-                if paths.GO_UNIT != "vibb-soloistd":
-                    self._send(409, {"error": "engine-not-soloist",
-                                     "engine": paths.GO_UNIT})
-                elif key is None or not isinstance(key, str) or len(key) > 512 \
-                        or (key and (not key.isprintable() or any(c.isspace() for c in key))):
-                    self._send(400, {"error": "bad-key-shape"})
-                else:
-                    try:
-                        if key:
-                            _backup._write_secret_text(SOLOIST_ENV,
-                                                       f"SOLOIST_API_KEY={key}")
-                        else:
-                            try:
-                                os.remove(SOLOIST_ENV)
-                            except FileNotFoundError:
-                                pass
-                        subprocess.run(go_unit_cmd("--no-block", "restart"),
-                                       timeout=10)
-                        log("soloist: API key " + ("updated" if key else "removed")
-                            + " — engine restarting")
-                        self._send(202, {"restarting": True,
-                                         "removed": not key})
-                    except (OSError, subprocess.TimeoutExpired) as e:
-                        self._send(500, {"error": "write-failed",
-                                         "detail": e.__class__.__name__})
+                # The Soloist API key, pasted in the PWA (D2/AM-46/47);
+                # the same code takes the server's key (_soloist_configure)
+                code, out = _soloist_configure(body.get("api_key"))
+                self._send(code, out)
+                if code == 202:
+                    _serverlink.note_soloist_key_local()   # the box's own now
             elif self.path == "/soloist/update":
                 # the PWA's 'Update Spotify now' (token-gated). AM-156: it
                 # is a WISH, not only the kick for an expired build — the
@@ -7445,7 +7471,13 @@ def main():
                       save_wifi=_server_save_wifi,   # AM-188
                       # phase 4a/4b: the server app's player card
                       ops=REMOTE_OPS, live_status=_live_status,
-                      a2dp_active=_bt_playback_active)
+                      a2dp_active=_bt_playback_active,
+                      load_settings=load_settings,   # 4c
+                      apply_settings=update_settings,
+                      engine_busy=_server_engine_busy,
+                      soloist_engine=lambda: paths.GO_UNIT == "vibb-soloistd",
+                      soloist_configure=_server_soloist_configure,
+                      soloist_has_key=_soloist_has_key)
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
     _btcrash_start()
     # Settle the session verdict in its own thread. It used to hang off

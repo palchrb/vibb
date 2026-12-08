@@ -1,0 +1,9 @@
+{
+  "rev": 4,
+  "values": {
+    "screen_timeout_s": 30, "screen_brightness": 50, "idle_shutdown_min": 5,
+    "volume_cap": 80, "spotify_cache_gb": 20, "spotify_bitrate": 160,
+    "resume_window_h": -1, "wifi_auto_off_min": 15, "wifi_ps_bt_off": 0,
+    "wifi_probe": 1, "simple_nav": 0, "ui_lang": 0, "storytel_sync": 1
+  }
+}

@@ -9,7 +9,7 @@ Written by hand. A new file needs a row here and a test that reads it by name
 |---|---|---|---|
 | `pair_start.json` | `POST pair/start`: the request and the answer | box `serverlink.start_pairing`; server `_pair_start` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `import_request.json` | `POST import`: the box's library on first link, with `spotify_api` | box `Link.migrate` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
-| `state_report.json` | `POST state`: the box's report, incl. `retained` and `wifi` (names only, AM-188) | box `Link.build_state` + `daemon._server_report` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
+| `state_report.json` | `POST state`: the box's report, incl. `retained`, `wifi` (names only, AM-188), `settings` (4c) and `soloist_key` (how it took the server's key; never the key) | box `Link.build_state` + `daemon._server_report` | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `library_answer.json` | `GET library`: one box's library, incl. `retain` | server `_library` (`store.box_doc`) | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `boxes_answer.json` | `GET /boxes` (phone app), incl. `remote` (phase 4a) | server `store.boxes`, `store.pending` | `tests/contract_server_answers.py`, `tests/pwa_attention.py` |
 | `ticks_answer.json` | `GET /ticks` (phone app) | server `store.all_ticks` | `tests/contract_server_answers.py` |
@@ -26,3 +26,8 @@ Written by hand. A new file needs a row here and a test that reads it by name
 | `live_request.json` | `POST live`: the box's results and status, and the `{watch}` answer (phase 4a) | box `vibb.remote` (push loop); server `_live` | `tests/server_remote.py`, `tests/serverlink_remote.py` |
 | `do_answers.json` | `POST /boxes/<id>/do` (phone app): `{op, args}` and every answer by status (phase 4a) | server `_do` (`remote.submit`); PWA `bapi` | `tests/server_remote.py`, `tests/pwa_server_player.py` |
 | `remote_views.json` | `GET /boxes/<id>/live` (the player card's poll, holds the lease) and `GET /boxes/<id>/timing` (phase 4a) | server `_live_view`, `remote.timing`; PWA `pollStatus` (via `bapi`) | `tests/server_remote.py`, `tests/pwa_server_player.py` |
+| `wait_answer_settings.json` | `GET wait?v=&l=&w=&s=&k=`: with `settings_rev` and `soloist_key_version` (4c, the Soloist key) | server `_wait` | `tests/server_settings.py`, `tests/serverlink_settings.py` |
+| `settings_answer.json` | `GET settings`: this box's settings as the server wants them, `{rev, values}` (4c) | server `_settings_get` (`store.box_settings`) | `tests/server_settings.py`, `tests/serverlink_settings.py` |
+| `box_settings.json` | `PUT /boxes/<id>/settings` (phone app): the request and the answer, also `GET`'s (4c) | PWA settings rows; server `store.settings_view` | `tests/server_settings.py` |
+| `soloist_key_item.json` | `GET soloist/key`: the Soloist key (fake) and its version; `api_key` null = removed | server `_soloist_key_get` (`soloistkey.item`) | `tests/server_soloist_key.py`, `tests/serverlink_soloist_key.py` |
+| `soloist_key.json` | `POST /soloist/key` (phone app): the key in, and the write-only answer, also `GET`'s | PWA `#srv-soloist-form`; server `_soloist_key_view` | `tests/server_soloist_key.py` |

@@ -118,7 +118,8 @@ Everything lives in `./data`:
 - `secrets/` (0700): `storytel.json` (the Storytel login),
   `spotify-api.json` (the Spotify app credentials, from the first box),
   `wifi.json` (Wi-Fi passwords waiting for a box, AM-188; gone once
-  each box has answered, absent when nothing waits)
+  each box has answered, absent when nothing waits), `soloist.json`
+  (the Soloist API key set in the app, kept for boxes linked later)
 - `state/` (0700): the Storytel session
 - `cache/`: what lookups downloaded (can be deleted)
 
@@ -234,6 +235,26 @@ Where `docs/PLAN-server.md` left a choice, the simplest reading, here:
   and the 24 h field log's line once an hour per box (`link <box>: last
   hour N waits (median, shortest), N answered early, held %, longest
   gap, gaps over 5 s`). Never args, bodies or statuses.
+
+**Box settings (phase 4c)**
+- Table `box_settings` (schema 4): per box the values of the synced keys
+  (`pi/vibb/settingspec.py`, the box's own table; never `server_url`),
+  `rev`, per key the rev of its last change, `applied_rev`.
+- The first report carrying `settings` seeds the row from the box. After
+  that a reported value that differs is the box's own edit, and adopted,
+  when that key's rev <= the report's `base_rev`; otherwise the server's
+  newer value stands. `PUT /boxes/<id>/settings` is `409
+  no-settings-yet` until the box has reported once.
+- `GET wait` with `s` adds `settings_rev`; with `k`, `soloist_key_version`.
+
+**The Soloist key**
+- `POST /soloist/key {api_key}` sets or replaces it (the box's shape rule:
+  at most 512 printable characters, no whitespace), `""` removes it; the
+  same key again, or a removal with none set, changes nothing. Kept in
+  `secrets/soloist.json` with a version that changes on each set and
+  removal. `GET /soloist/key` (app) says `set`, `changed_at` and per box
+  how it took it, never the key. `GET soloist/key` (box) is the one answer
+  with the key; `409` for a box whose last report names another engine.
 
 **Import / merge**
 - For a section the server has: its name, picture and `spotify_user`

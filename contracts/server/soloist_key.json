@@ -1,0 +1,12 @@
+{
+  "request": {"api_key": "FAKE-soloist-api-key-0123456789"},
+  "answer": {
+    "set": true,
+    "changed_at": 1765195200.5,
+    "boxes": [
+      {"id": "a1b2c3d4e5f60718", "name": "Stua", "engine": "soloist",
+       "soloist": "ok", "key": {"version": "9f86d081884c7d65", "result": "applied"},
+       "waiting": false, "as_of": 1765195260.25}
+    ]
+  }
+}

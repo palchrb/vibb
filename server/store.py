@@ -15,6 +15,9 @@ Tables
                 open, state 'pending' | 'failed'. The password is NOT
                 here: wifivault.py (secrets/wifi.json, 0600) until the
                 box confirms, then gone
+  box_settings  a box's settings as desired state (4c, schema 4): the
+                values, `rev`, per key the rev of its last change, and
+                the rev the box last said it had applied (`applied_rev`)
 
 One connection, one lock: every read and write goes through Store.lock
 (an RLock), so a load->mutate->save never interleaves with another. No
@@ -33,10 +36,10 @@ import time
 import srvconfig as cfg
 import covers
 import wifivault
-from vibb import libdoc
+from vibb import libdoc, settingspec
 from vibb.spotify import is_spotify
 
-SCHEMA = 3
+SCHEMA = 4
 _MIGRATIONS = {
     1: [
         "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
@@ -73,13 +76,24 @@ _MIGRATIONS = {
              hidden INTEGER NOT NULL, open INTEGER NOT NULL,
              state TEXT NOT NULL, added_at REAL NOT NULL)""",
     ],
+    # 4: box settings as desired state (phase 4c). `vals` and `key_revs`
+    # are JSON objects {key: int}; `as_of` is the last report that
+    # carried settings. Last writer wins per key, by rev (no clocks).
+    4: [
+        """CREATE TABLE box_settings (
+             box_id TEXT PRIMARY KEY, vals TEXT NOT NULL,
+             rev INTEGER NOT NULL, key_revs TEXT NOT NULL,
+             applied_rev INTEGER NOT NULL DEFAULT 0, as_of REAL)""",
+    ],
 }
 
 # What a state report may carry; anything else is dropped on arrival.
 REPORT_KEYS = ("library_version", "status", "covers", "media", "disk",
                "battery", "sw", "engine", "storytel", "soloist", "host",
-               "name", "retained", "wifi")
+               "name", "retained", "wifi", "settings", "soloist_key")
 WIFI_PENDING_MAX = 20      # waiting networks per box
+# What a box may say about the Soloist key the server delivered.
+KEY_RESULTS = ("applied", "removed", "own", "skipped", "failed")
 
 EMPTY_DOC = {"version": 1, "sections": []}
 
@@ -107,6 +121,29 @@ def wifi_report(raw):
     cur = raw.get("current")
     return {"saved": sorted({n for n in saved if ssid_ok(n)})[:50],
             "current": cur if ssid_ok(cur) else None}
+
+
+def settings_report(raw):
+    """A report's `settings` as kept: {base_rev: int >= 0, values:
+    {synced key: valid int}}, else None (a box without 4c)."""
+    if not isinstance(raw, dict):
+        return None
+    base = raw.get("base_rev")
+    if isinstance(base, bool) or not isinstance(base, int) or base < 0:
+        base = 0
+    return {"base_rev": base,
+            "values": settingspec.valid_only(raw.get("values"))}
+
+
+def key_report(raw):
+    """A report's `soloist_key`: {version, result}, how the box took the
+    server's Soloist key, else None. Only these two fields: never a key."""
+    if not isinstance(raw, dict):
+        return None
+    v, r = raw.get("version"), raw.get("result")
+    if not isinstance(v, str) or len(v) > 64 or r not in KEY_RESULTS:
+        return None
+    return {"version": v, "result": r}
 
 
 def default_cache(target):
@@ -544,7 +581,8 @@ class Store:
                               (box_id,)).rowcount > 0
             db.execute("DELETE FROM ticks WHERE box_id=?", (box_id,))
             db.execute("DELETE FROM retained WHERE box_id=?", (box_id,))
-            wids = [r["id"] for r in db.execute(
+            db.execute("DELETE FROM box_settings WHERE box_id=?", (box_id,))
+            wids =[r["id"] for r in db.execute(
                 "SELECT id FROM wifi WHERE box_id=?", (box_id,))]
             db.execute("DELETE FROM wifi WHERE box_id=?", (box_id,))
             wifivault.drop(wids)      # its waiting passwords go with it
@@ -575,6 +613,10 @@ class Store:
         rep = {k: report[k] for k in REPORT_KEYS if k in report}
         if "wifi" in rep:
             rep["wifi"] = wifi_report(rep["wifi"])
+        if "settings" in rep:
+            rep["settings"] = settings_report(rep["settings"])
+        if "soloist_key" in rep:
+            rep["soloist_key"] = key_report(rep["soloist_key"])
         cmap = rep.get("covers") if isinstance(rep.get("covers"), dict) else {}
         cmap = {str(k)[:64]: v for k, v in cmap.items() if covers.is_sha(v)}
         rep["covers"] = cmap
@@ -591,6 +633,10 @@ class Store:
                 "INSERT INTO entry_covers VALUES (?, ?, 'box') ON CONFLICT"
                 "(entry_id) DO UPDATE SET sha=excluded.sha, source='box'",
                 [(k, v) for k, v in cmap.items() if k in known])
+            moved = (self._merge_settings(db, box_id, rep["settings"])
+                     if rep.get("settings") else False)
+        if moved:
+            self.bump()       # the box's wait carries the new settings_rev
         return sorted({v for k, v in cmap.items()
                        if k in known and not covers.have(v)})
 
@@ -721,6 +767,146 @@ class Store:
         if gone:
             self.bump()
         return gone
+
+    # --- box settings as desired state (phase 4c) ------------------------------
+    def _settings_row(self, box_id):
+        r = self.db.execute("SELECT * FROM box_settings WHERE box_id=?",
+                            (box_id,)).fetchone()
+        if r is None:
+            return None
+        return {"vals": json.loads(r["vals"]), "rev": r["rev"],
+                "key_revs": json.loads(r["key_revs"]),
+                "applied_rev": r["applied_rev"], "as_of": r["as_of"]}
+
+    def _merge_settings(self, db, box_id, s):
+        """A report's settings, inside save_report's tx. The first one
+        seeds the row (rev 1, the box's values). After that, per key: a value that differs
+        from the server's is the box's own edit when that key's rev <=
+        base_rev (the box changed it after the last server state it
+        applied) and is adopted (rev + 1); otherwise the server's newer
+        value stands and the box applies it at its next contact.
+        applied_rev = the base_rev reported, or rev when every value the
+        box reported is the server's. -> True when rev moved."""
+        vals, base = s["values"], s["base_rev"]
+        row, now = self._settings_row(box_id), time.time()
+        if row is None:
+            if not vals:
+                return False
+            # the box's own values: key rev 0, so a later edit on the box
+            # is adopted whatever rev the box has applied by then
+            db.execute("INSERT INTO box_settings VALUES (?, ?, 1, ?, 1, ?)",
+                       (box_id, json.dumps(vals),
+                        json.dumps({k: 0 for k in vals}), now))
+            cfg.log(f"settings: box {box_id} sent its settings (rev 1)")
+            return True
+        have, krevs, rev = row["vals"], row["key_revs"], row["rev"]
+        adopt = sorted(k for k, v in vals.items()
+                       if have.get(k) != v and krevs.get(k, 0) <= base)
+        if adopt:
+            rev += 1
+            for k in adopt:
+                have[k], krevs[k] = vals[k], rev
+            cfg.log(f"settings: box {box_id} changed {', '.join(adopt)} "
+                    f"on the box (rev {rev})")
+        same = all(vals.get(k) == v for k, v in have.items())
+        db.execute("UPDATE box_settings SET vals=?, rev=?, key_revs=?, "
+                   "applied_rev=?, as_of=? WHERE box_id=?",
+                   (json.dumps(have), rev, json.dumps(krevs),
+                    rev if same else min(base, rev), now, box_id))
+        return bool(adopt)
+
+    def settings_rev(self, box_id):
+        """The wait's `settings_rev`: 0 while the server has none."""
+        rows = self._q("SELECT rev FROM box_settings WHERE box_id=?",
+                       (box_id,))
+        return rows[0]["rev"] if rows else 0
+
+    def box_settings(self, box_id):
+        """The box API's GET settings: {rev, values} ({0, {}}: none)."""
+        with self.lock:
+            row = self._settings_row(box_id)
+        return ({"rev": row["rev"], "values": row["vals"]} if row
+                else {"rev": 0, "values": {}})
+
+    def settings_view(self, box_id):
+        """The PWA's view of one box's settings. `waiting`: the keys whose
+        value the box has not reported back yet (the app marks those rows
+        "venter på boksen"); `engine` from its last report (the app greys
+        the bitrate under Soloist). KeyError: no such box."""
+        with self.lock:
+            rows = self.db.execute("SELECT report FROM boxes WHERE id=?",
+                                   (box_id,)).fetchall()
+            if not rows:
+                raise KeyError(box_id)
+            row = self._settings_row(box_id)
+        rep = json.loads(rows[0]["report"]) if rows[0]["report"] else {}
+        engine = rep.get("engine") if rep.get("engine") in (
+            "soloist", "golibrespot") else None
+        if row is None:
+            return {"rev": 0, "values": None, "applied_rev": 0,
+                    "as_of": None, "waiting": [], "engine": engine}
+        told = rep.get("settings") if isinstance(rep.get("settings"),
+                                                 dict) else {}
+        told = told.get("values") or {}
+        return {"rev": row["rev"], "values": row["vals"],
+                "applied_rev": row["applied_rev"], "as_of": row["as_of"],
+                "waiting": sorted(k for k, v in row["vals"].items()
+                                  if told.get(k) != v),
+                "engine": engine}
+
+    def key_boxes(self, version):
+        """The server app's Soloist card, per box: its engine and engine
+        state from its last report, how it took the server's key, and
+        whether the current `version` still waits for it."""
+        out = []
+        for r in self._q("SELECT id, name, report, report_at FROM boxes "
+                         "ORDER BY created_at"):
+            rep = json.loads(r["report"]) if r["report"] else {}
+            engine = rep.get("engine") if rep.get("engine") in (
+                "soloist", "golibrespot") else None
+            state = rep.get("soloist")
+            got = key_report(rep.get("soloist_key"))
+            out.append({"id": r["id"], "name": r["name"], "engine": engine,
+                        "soloist": state if isinstance(state, str)
+                        and len(state) <= 32 else None,
+                        "key": got,
+                        "waiting": bool(version) and (
+                            got is None or got["version"] != version),
+                        "as_of": r["report_at"]})
+        return out
+
+    def put_settings(self, box_id, changes):
+        """The PWA's PUT /boxes/<id>/settings {key: value}: validated with
+        the box's own table (settingspec); each changed key gets the new
+        rev and the box's wait answers. Works while the box is off.
+        ValueError: bad input; KeyError: no box; Conflict: the box has not
+        reported its settings yet (nothing to change them against)."""
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError("settings: an object of {key: value}")
+        if "server_url" in changes:
+            raise ValueError("server_url is set on the box itself")
+        changes = settingspec.validate(changes)
+        with self.tx() as db:
+            if not db.execute("SELECT 1 FROM boxes WHERE id=?",
+                              (box_id,)).fetchone():
+                raise KeyError(box_id)
+            row = self._settings_row(box_id)
+            if row is None:
+                raise Conflict("no settings from that box yet")
+            have, krevs, rev = row["vals"], row["key_revs"], row["rev"]
+            moved = sorted(k for k, v in changes.items() if have.get(k) != v)
+            if moved:
+                rev += 1
+                for k in moved:
+                    have[k], krevs[k] = changes[k], rev
+                db.execute("UPDATE box_settings SET vals=?, rev=?, "
+                           "key_revs=? WHERE box_id=?",
+                           (json.dumps(have), rev, json.dumps(krevs), box_id))
+        if moved:
+            self.bump()                   # the box's wait answers now
+            cfg.log(f"settings: {', '.join(moved)} for box {box_id} "
+                    f"(rev {rev})")
+        return self.settings_view(box_id)
 
     # --- pairing --------------------------------------------------------------
     def _pair(self, pair_id):

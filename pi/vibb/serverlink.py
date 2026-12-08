@@ -25,6 +25,20 @@ server owns the library. Three parts:
   executor at once) and `watch` (the lease: someone has the player card
   open in the server app, so vibb.remote pushes the status on its own
   side connection).
+- settings as desired state (phase 4c): the wait carries the server's
+  `settings_rev` for this box; when it differs from the one the box
+  applied, `GET settings` -> the keys that differ from load_settings()
+  -> update_settings (each value checked with vibb.settingspec first; a
+  bad one is skipped and logged). Engine-restarting keys wait while
+  Spotify plays or the radio is busy; the applied rev then stays the old
+  one. The report carries {base_rev, values}; the server adopts the
+  box's own edits by that base_rev (last writer wins per key).
+- the Soloist key (owner 2026-12-08): the wait carries the server's key
+  version; a Soloist box fetches it (`GET soloist/key`) and applies it
+  through the daemon's POST /soloist/configure code, a box with another
+  engine records "skipped" and never fetches it. The key goes no further
+  than that call: never logged, never in a report (only the version and
+  how it was taken).
 
 The link's cost rules (PLAN-server.md) are this module's contract: it
 runs only while the box is on a network and not in hotspot, never wakes
@@ -43,7 +57,8 @@ The 24 h field log (PLAN-server-phase4, "Before 4a"): one line an hour
 with the waits' count and durations, failures and new connections;
 each failure's line says which request failed and how long it had run.
 
-Never logged: the box key, the pairing secret, the Authorization header.
+Never logged: the box key, the pairing secret, the Authorization header,
+a Wi-Fi password, the Soloist key.
 """
 
 import hashlib
@@ -62,6 +77,7 @@ import urllib.parse
 from vibb import library as _library
 from vibb import listings as _listings
 from vibb import remote as _remote
+from vibb import settingspec
 from vibb import spotify_web
 from vibb import token as _token
 from vibb.paths import ART_DIR, STATE_DIR
@@ -193,14 +209,47 @@ def _clean_retain(r):
     return [t for t in r if isinstance(t, str) and 0 < len(t) <= 2000][:2000]
 
 
-def _save_link_state(version, retain=()):
+def _read_link_state():
+    try:
+        with open(LINK_STATE_FILE) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _write_link_state(**kw):
+    """Merge `kw` into server-link.json (the other keys stay)."""
+    d = _read_link_state()
+    d.update(kw)
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(LINK_STATE_FILE + ".tmp", "w") as f:
-            json.dump({"version": version, "retain": list(retain)}, f)
+            json.dump(d, f)
         os.replace(LINK_STATE_FILE + ".tmp", LINK_STATE_FILE)
     except OSError:
         pass
+
+
+def _save_link_state(version, retain=()):
+    _write_link_state(version=version, retain=list(retain))
+
+
+KEY_RESULTS = ("applied", "removed", "own", "skipped", "failed")
+
+
+def _load_sync_state():
+    """4c + the Soloist key: (the settings rev the box applied, {version,
+    result} of the server's key as the box took it)."""
+    d = _read_link_state()
+    rev = d.get("settings_rev")
+    rev = rev if isinstance(rev, int) and not isinstance(rev, bool) \
+        and rev >= 0 else 0
+    k = d.get("soloist_key")
+    if not (isinstance(k, dict) and isinstance(k.get("version"), str)
+            and len(k["version"]) <= 64 and k.get("result") in KEY_RESULTS):
+        k = {"version": "", "result": None}
+    return rev, {"version": k["version"], "result": k["result"]}
 
 
 # The targets whose offline copies the box keeps although the server's
@@ -396,11 +445,22 @@ class Link:
     library_version and covers; `busy()` is library.BUSY_CHECK's answer;
     `save_wifi(ssid, password, hidden)` saves a network profile (the
     daemon's, AM-188: {"ok", "known"?}, None = busy) — without it the
-    link asks for no networks."""
+    link asks for no networks.
+
+    Phase 4c: `load_settings()` / `apply_settings(changes)` are sysinfo's
+    load_settings / update_settings (without them the link asks for no
+    settings); `engine_busy()` says Spotify plays or the radio is busy
+    (engine restarts wait). The Soloist key: `soloist_engine()` says the
+    engine is soloist, `soloist_configure(key)` is POST /soloist/configure's
+    code ("" removes) and returns its HTTP status, `soloist_has_key()`
+    says a key file is there (without soloist_configure the link asks for
+    no key)."""
 
     def __init__(self, apply, net_ok, report, busy=None, server_url=None,
                  save_wifi=None, ops=None, live_status=None,
-                 a2dp_active=None):
+                 a2dp_active=None, load_settings=None, apply_settings=None,
+                 engine_busy=None, soloist_engine=None,
+                 soloist_configure=None, soloist_has_key=None):
         self.apply = apply
         self.net_ok = net_ok
         self.report = report
@@ -408,6 +468,19 @@ class Link:
         self.server_url = server_url or (lambda: "")
         self.save_wifi = save_wifi
         self._wifi = ([], "")       # AM-188: the last wait's (ids, version)
+        self.load_settings = load_settings
+        self.apply_settings = apply_settings
+        self.engine_busy = engine_busy or (lambda: False)
+        self.soloist_engine = soloist_engine or (lambda: False)
+        self.soloist_configure = soloist_configure
+        self.soloist_has_key = soloist_has_key or (lambda: False)
+        # 4c: the rev applied (persisted), the one the last wait named,
+        # the last GET settings (rev, values) not yet fully applied
+        self._settings_applied, self._key = _load_sync_state()
+        self._settings_seen = self._settings_applied
+        self._settings_got = None
+        self._settings_held = None  # the rev whose held keys were logged
+        self._key_seen = self._key["version"]
         self.kicked = threading.Event()
         self.state = "standalone"
         self.last_ok = None
@@ -541,6 +614,8 @@ class Link:
                 self.sync_library(force=True)   # the pictures left out
             self.sync_listings()
             self.sync_wifi()
+            self.sync_settings()            # 4c
+            self.sync_soloist_key()
             if self._state_due():
                 self.send_state()
             self._ok()
@@ -598,6 +673,13 @@ class Link:
         # the same, so the wait is held and the next turn tries again
         w = ("&w=" + urllib.parse.quote(self._wifi[1], safe="")
              if self.save_wifi else "")
+        # 4c: s = the settings rev, k = the Soloist key version the last
+        # answer named (the same while an apply is held back: the wait
+        # is held, and the next turn tries again)
+        if self._settings_on():
+            w += f"&s={self._settings_seen}"
+        if self.soloist_configure is not None:
+            w += "&k=" + urllib.parse.quote(self._key_seen, safe="")
         c = "&c=1" if self.remote is not None else ""   # phase 4a
         t0 = time.monotonic()
         _st, _h, data = self._req(
@@ -622,7 +704,163 @@ class Link:
             [i for i in ids if isinstance(i, str) and WIFI_ID_RE.match(i)][:20]
             if isinstance(ids, list) else [],
             wv if isinstance(wv, str) and len(wv) <= 64 else "")
+        sr, kv = d.get("settings_rev"), d.get("soloist_key_version")
+        if isinstance(sr, int) and not isinstance(sr, bool) and sr >= 0:
+            self._settings_seen = sr
+        if isinstance(kv, str) and len(kv) <= 64:
+            self._key_seen = kv
         return ver
+
+    # -- settings as desired state (phase 4c) ------------------------------------
+
+    def _settings_on(self):
+        return self.load_settings is not None \
+            and self.apply_settings is not None
+
+    def _engine_busy_now(self):
+        try:
+            return bool(self.engine_busy()) or self._busy_now()
+        except Exception:  # noqa: BLE001 — cannot tell: hold the restart
+            return True
+
+    def synced_settings(self):
+        """The synced keys' values on the box (never server_url)."""
+        try:
+            s = self.load_settings() or {}
+        except Exception:  # noqa: BLE001
+            return {}
+        return {k: s[k] for k in settingspec.SYNCED if k in s}
+
+    def sync_settings(self):
+        """The last wait named a settings rev the box has not applied:
+        GET settings -> the keys that differ -> apply_settings. A value
+        the box's own table refuses is skipped and logged. Engine-
+        restarting keys wait while Spotify plays or the radio is busy;
+        the applied rev then stays, so the server does not adopt the old
+        value back. -> the keys applied, or None when nothing was due."""
+        if not self._settings_on():
+            return None
+        rev = self._settings_seen
+        if rev <= 0 or rev == self._settings_applied:
+            return None
+        if self._settings_got is None or self._settings_got[0] != rev:
+            _st, _h, data = self._req("GET", "settings")
+            d = _json(data)
+            r, vals = d.get("rev"), d.get("values")
+            if not isinstance(r, int) or isinstance(r, bool) or r < 0 \
+                    or not isinstance(vals, dict):
+                raise LinkError(200, "settings: bad shape")
+            self._settings_got = (r, vals)
+        r, vals = self._settings_got
+        local = self.synced_settings()
+        diff = {}
+        for k, v in vals.items():
+            if k not in settingspec.SYNCED:
+                log(f"settings: {str(k)[:40]!r} from the server refused "
+                    "(not a synced key)")
+                continue
+            try:
+                v = settingspec.check(k, v)
+            except ValueError:
+                log(f"settings: {k} from the server refused (bad value)")
+                continue
+            if local.get(k) != v:
+                diff[k] = v
+        held = sorted(k for k in diff if k in settingspec.RESTARTS_ENGINE)
+        if held and self._engine_busy_now():
+            for k in held:
+                diff.pop(k)
+        else:
+            held = []
+        if diff:
+            try:
+                self.apply_settings(diff)
+            except Exception as e:  # noqa: BLE001 — the next turn retries
+                log(f"settings rev {r}: not applied ({e.__class__.__name__})")
+                return None
+        if not held:
+            self._settings_applied = self._settings_seen = r
+            self._settings_got = None
+            _write_link_state(settings_rev=r)
+        if diff or not held:
+            self._force_state = True      # the server app sees it at once
+        if diff or not held or self._settings_held != r:
+            log(f"settings rev {r}: " + (", ".join(sorted(diff))
+                                         or "nothing new")
+                + (f" — {', '.join(held)} wait for Spotify to stop" if held
+                   else " applied"))
+        self._settings_held = r if held else None
+        return sorted(diff)
+
+    # -- the Soloist key (owner 2026-12-08) ----------------------------------
+
+    def _set_key(self, version, result):
+        self._key = {"version": version, "result": result}
+        self._key_seen = version
+        _write_link_state(soloist_key=dict(self._key))
+        self._force_state = True
+
+    def sync_soloist_key(self):
+        """The last wait named a key version the box has not handled. A
+        box with another engine records "skipped" and fetches nothing. A
+        Soloist box waits while Spotify plays or the radio is busy (the
+        engine restarts), then GET soloist/key -> soloist_configure: a
+        key -> "applied"; a removal takes off only a key that came from
+        the server ("removed"), a key set on the box stays ("own").
+        -> the result, or None when nothing was due."""
+        if self.soloist_configure is None:
+            return None
+        v = self._key_seen
+        if v == self._key["version"]:
+            return None
+        if not v:                       # the server holds none at all
+            self._key = {"version": "", "result": None}
+            _write_link_state(soloist_key=None)
+            return None
+        if not self.soloist_engine():
+            self._set_key(v, "skipped")
+            log(f"soloist key {v}: skipped (not a Soloist box)")
+            return "skipped"
+        if self._engine_busy_now():
+            return None                 # the next turn tries again
+        st, _h, data = self._req("GET", "soloist/key", ok=(200, 409))
+        if st == 409:
+            self._set_key(v, "skipped")
+            log(f"soloist key {v}: skipped (the server says not Soloist)")
+            return "skipped"
+        d = _json(data)
+        ver, key = d.get("version"), d.get("api_key")
+        data = d = None
+        if not isinstance(ver, str) or not ver or len(ver) > 64 \
+                or not (key is None or isinstance(key, str)):
+            key = None
+            raise LinkError(200, "soloist/key: bad shape")
+        try:
+            if key:
+                result = ("applied" if self.soloist_configure(key) == 202
+                          else "failed")
+            elif not self.soloist_has_key():
+                result = "removed"          # nothing there to take off
+            elif self._key["result"] == "applied":
+                result = ("removed" if self.soloist_configure("") == 202
+                          else "failed")
+            else:
+                result = "own"              # the box's own key stays
+        except Exception as e:  # noqa: BLE001 — its text is not logged
+            result = "failed"
+            log(f"soloist key {ver}: {e.__class__.__name__}")
+        key = None
+        # a failure is recorded too (no retry loop that fetches the key
+        # every turn): the app shows it; setting the key again retries
+        self._set_key(ver, result)
+        log(f"soloist key {ver}: {result}")
+        return result
+
+    def note_soloist_key_local(self):
+        """POST /soloist/configure on the box itself: from now on the key
+        is the box's own (a removal on the server leaves it)."""
+        if self._key["version"] and self._key["result"] != "skipped":
+            self._set_key(self._key["version"], "own")
 
     def sync_wifi(self):
         """AM-188: each network the last wait named -> GET wifi/<id> ->
@@ -786,6 +1024,14 @@ class Link:
         rep["library_version"] = self.version
         covers, self._cover_paths = entry_covers()
         rep["covers"] = covers
+        # 4c: the synced keys as they are on the box, and the server rev
+        # they build on (the server adopts the box's own edits by it)
+        rep["settings"] = ({"base_rev": self._settings_applied,
+                            "values": self.synced_settings()}
+                           if self._settings_on() else None)
+        # the server's Soloist key: only its version and how it was taken
+        rep["soloist_key"] = (dict(self._key) if self._key["version"]
+                              and self._key["result"] else None)
         return rep
 
     def send_state(self):
@@ -864,6 +1110,15 @@ class Link:
 
     # -- unlinking -------------------------------------------------------------
 
+    def _forget_sync(self):
+        """Unlinked: the settings and the Soloist key stay as they are on
+        the box; only what the link knew of a server's revs goes."""
+        self._settings_applied = self._settings_seen = 0
+        self._settings_got = None
+        self._key = {"version": "", "result": None}
+        self._key_seen = ""
+        _write_link_state(settings_rev=0, soloist_key=None)
+
     def revoke(self):
         """401: the server forgot this box. Keep the file for the record
         (`.revoked`), go standalone — the library stays as last mirrored."""
@@ -877,6 +1132,7 @@ class Link:
         self._wifi = ([], "")
         if self.remote is not None:
             self.remote.reset()
+        self._forget_sync()
         self._close()
         self.failures = 0
         self.state = "revoked"
@@ -895,6 +1151,7 @@ class Link:
         self._wifi = ([], "")
         if self.remote is not None:
             self.remote.reset()
+        self._forget_sync()
         self.state = "unlinked"
         self.kick()          # the thread closes its connection and idles
         log("unlinked on the box — standalone")
@@ -999,14 +1256,15 @@ LINK = None
 
 
 def start(apply, net_ok, report, busy=None, server_url=None, save_wifi=None,
-          ops=None, live_status=None, a2dp_active=None):
+          ops=None, live_status=None, a2dp_active=None, **hooks):
     """The daemon's one link thread (idles while unlinked). Phase 4a:
     `ops` (daemon.REMOTE_OPS), `live_status` and `a2dp_active` make it a
-    remote-controllable box."""
+    remote-controllable box; `hooks`: the 4c settings and Soloist key
+    callables (Link's keyword arguments)."""
     global LINK
     LINK = Link(apply, net_ok, report, busy=busy, server_url=server_url,
                 save_wifi=save_wifi, ops=ops, live_status=live_status,
-                a2dp_active=a2dp_active)
+                a2dp_active=a2dp_active, **hooks)
     threading.Thread(target=LINK.run, daemon=True,
                      name="vibb-serverlink").start()
     return LINK
@@ -1021,6 +1279,19 @@ def note_sweep():
     """library.SWEEP_DONE: a sweep pass ended — report soon."""
     if LINK is not None:
         LINK.note_sweep()
+
+
+def note_settings():
+    """PUT /settings on the box (its screen or its own page): report at
+    the next turn, so the server adopts the edit within one wait (4c)."""
+    if LINK is not None:
+        LINK._force_state = True
+
+
+def note_soloist_key_local():
+    """POST /soloist/configure on the box itself."""
+    if LINK is not None:
+        LINK.note_soloist_key_local()
 
 
 def managed():
@@ -1085,3 +1356,4 @@ def unlink():
             pass
         _CFG["key"] = None
         _listings.forget()
+        _write_link_state(settings_rev=0, soloist_key=None)
