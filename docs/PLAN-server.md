@@ -86,10 +86,11 @@ most every 5 min while linked):
  "media": [{"collection", "path", "files", "bytes"}], "disk": {"free", "total"},
  "battery": {"pct", "charging"} | null, "sw": "<short hash> (<branch>)" | null, "engine": "soloist|golibrespot",
  "storytel": "ok|none|refused", "soloist": "<state>", "host": "<name>.local", "name": "<box name>",
- "retained": {"count", "bytes"}}
+ "retained": {"count", "bytes"}, "wifi": {"saved": [names], "current": name | null} | null}
 ```
 
-No secrets, no SSIDs.
+No secrets. The names of the box's saved Wi-Fi networks and the one it is on are reported (owner
+2026-12-08, AM-188, reversing the earlier "no SSIDs"); never a password.
 
 ### The link's cost (assessed 2026-12-08, not measured)
 
@@ -148,10 +149,75 @@ below the ledger's 1 % resolution. The rules that keep it there:
   the chosen box dimmed with "Ikke på <boks>", a switch for it in the entry sheet; the add form has a switch
   per box (the chosen box on); status lines from the chosen box's report with "sist sett"; Player tab = the box's card
   (online / last seen, battery) and "Åpne boksen (samme Wi-Fi)" -> `http://<host>:3679/` (remote control
-  is phase 4); Settings tab = Boxes (pending approvals, rename, unlink) and the Storytel login. Opening
+  is phase 4); Settings tab = Boxes (pending approvals, rename, unlink), the chosen box's Wi-Fi (AM-188) and the
+  Storytel login. Opening
   `/#link=<pair_id>.<S>` shows the approval sheet.
 - On a linked box's local PWA (`managed` in `GET /library`): the library read-only with a banner and the
   link to the server PWA.
+
+## Phase 4 pre-step: Wi-Fi in advance (AM-188)
+
+Owner's decisions (2026-12-08): the parent adds a Wi-Fi network (name, password, optionally hidden) in
+the server app for one or more boxes, while they may be off. Each box saves it at its next contact (as
+`/wifi/add` does: a profile, no switch away from a working network) and confirms; the server then
+deletes the password. The box reports the names of its saved networks (never passwords), and the one
+it is on. Removing a network from a box is a live action (phase 4), not this.
+
+**On the server**
+- Table `wifi` (schema 3), one row per (box, network): `id` (16 hex), `box_id`, `ssid`, `hidden`,
+  `open`, `state` (`pending` | `failed`), `added_at`. The password is NOT in `vibb.db`: it sits in
+  `secrets/wifi.json` (`server/wifivault.py`: `{id: password}`, 0600 from creation in the 0700 dir,
+  atomic rewrite) until the box answers. A file rather than a row: the database is what every route,
+  report and backup recipe reads, and a deleted row lives on in the WAL and SQLite's free pages; a
+  rewritten small file does not. Not encrypted: the key could only live on the same disk (the server
+  keeps only the SHA-256 of a box's key, so it cannot encrypt to the box). The Storytel login lives
+  in `secrets/` on the same terms.
+- Deleted: on the box's confirm (saved -> row and password; not saved -> password, the row stays
+  `failed`); when the app removes it; when the same name is added again for that box (replaced);
+  when the box is removed (`POST /boxes/<id>/unlink`); at start, any vault entry no `pending` row
+  names. A `pending` row whose password is missing turns `failed`.
+- Never in a log, an error text or an answer to the phone app. Logged: "a network waits for N
+  box(es)", "box X saved network <id>".
+- At most 20 waiting per box (`429`).
+
+**Phone app (PWA port)**
+
+| Route | What |
+|---|---|
+| `GET /wifi?box=<id>` | `{saved: [names] \| null, current, as_of, pending: [{id, ssid, hidden, state, added_at}]}` - `saved`/`current` from the box's last report (`null` before one carries `wifi`); never a password |
+| `POST /wifi` `{ssid, password, hidden, boxes}` | `ssid` 1-32 bytes UTF-8, printable; `password` 8-63 printable ASCII, or `""`/absent = open; `hidden` bool; `boxes` 1+ distinct box ids. -> `{ok, boxes}`. `400` bad input (the text never holds the password), `404` unknown box (nothing saved), `429` |
+| `POST /wifi/<id>/remove` | takes one back (waiting or failed). Idempotent `{ok: true}` |
+
+**Box API**, prefix `/api/box/v1/`:
+
+| Route | What |
+|---|---|
+| `GET wait?v=&l=&w=<wifi_version>` | with `w` the answer adds `wifi: [ids]` (this box's `pending`, sorted) and `wifi_version` (`""` when none, else `sha256(",".join(ids))[:16]`); answers at once when that differs from `w`; adding a network wakes the wait. Without `w`, no `wifi` (an older box) |
+| `GET wifi/<id>` | `{id, ssid, password \| null, hidden}`, `Cache-Control: no-store`; `404` unless `pending` for this box. The only answer that carries a Wi-Fi password |
+| `POST wifi/<id>` `{ok: bool}` | the box saved it or could not. `{ok: true}`; `404` when nothing waits (a confirm sent twice: the box is done either way). The box never sends the password back, nor NetworkManager's text |
+
+**On the box**
+- `serverlink.Link(save_wifi=)`: after each wait, every id -> `GET wifi/<id>` -> `save_wifi(ssid,
+  password, hidden)` -> `POST wifi/<id> {ok}`; a saved one forces a state report (the app sees the name
+  at once). `save_wifi` = `daemon._server_save_wifi` = `netmgmt.wifi_add(ssid, password, hidden=)`.
+- Idempotent: a saved name is updated in place (`connection modify`: password, hidden), never a second
+  profile; an open network already saved counts as saved (`known`). So a confirm lost on the way only
+  means the same profile is written again at the next contact.
+- Busy (another Wi-Fi operation holds `WIFI_LOCK`): no confirm; `w` stays the same, the wait is held,
+  the next turn tries again.
+- The radio rule: `wifi_add` writes a profile and nothing else - no scan, no `connection up`; a
+  connected device is not switched (NM autoconnects only a device without a connection, and the link
+  runs only while the box is on a network). So it needs no Bluetooth quiesce and does not wait for
+  `BUSY_CHECK`; `/wifi/add` has never had one either.
+- Report: `wifi: {saved: netmgmt.saved_wifi(), current: the /system snapshot's network}` - profile
+  NAMES (for profiles the box makes, the SSID; one made elsewhere may be named otherwise, e.g. Raspberry
+  Pi Imager's `preconfigured`), the setup hotspot left out; one NetworkManager read, cached like the
+  snapshot (2 min, dropped by every Wi-Fi operation of the box's own).
+- The password is held only for the `nmcli` call (in its argv for that moment, as `/wifi/add` always
+  was); never logged, never in a report.
+
+Fixtures: `contracts/server/wait_answer_wifi.json`, `wifi_item_answer.json`, `wifi_done.json`,
+`wifi_add.json`, `wifi_answer.json`; `state_report.json` has `wifi`. Fixture passwords are `FAKE-...`.
 
 ## Rows
 
@@ -166,3 +232,4 @@ below the ledger's 1 % resolution. The rules that keep it there:
 | AM-185 | `contracts/server/` example JSON read by both sides' tests; quiet orange lines at the top of the server app; a linked box's Storytel card | built 2026-12-08 |
 | AM-186 | The box's own app has a Server card: status, the sync address (settings `server_url`), the server app link, and unlink without the server (owner 2026-12-08: keep "with or without a server" alive). The work lives on branch `server` until a box has run it | built 2026-12-08 |
 | AM-187 | The box reports the commit it was installed from (`sw` = `"<short hash> (<branch>)"`, install.sh -> `/usr/local/lib/vibb-py/sw.json`); the server app removes a box that is gone ("Fjern boksen", idempotent); `server/check.py` checks the owner's setup (healthz + TLS, a 55 s `hold` through the proxies, the phone app, `--public-ip-check`) | built 2026-12-08; owed: check.py against the real proxy chain, `sw` from a real install |
+| AM-188 | Wi-Fi in advance: networks added in the server app (name, password, hidden; per box) wait on the server (password in `secrets/wifi.json` 0600, not the database) and are saved by each box at its next contact (wait `wifi` ids -> `GET wifi/<id>` -> `netmgmt.wifi_add` -> `POST wifi/<id>`), then the password is deleted; the box reports its saved networks' names; the server app's Wi-Fi card (known, "Venter på <boks>", Legg til nett) | built 2026-12-08; fake NetworkManager only, owed: a real box saving a network (hidden too) without leaving its own, the card on a phone |
