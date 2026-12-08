@@ -23,6 +23,22 @@ docker compose up -d --build
 docker compose logs -f          # "vibb-server: box API on 0.0.0.0:3681, ..."
 ```
 
+Or use the image GitHub builds (`.github/workflows/server-image.yml`,
+amd64 and arm64, on every push to `server` or `main` that touches
+`server/`, `pi/vibb/` or `pi/web/`) instead of building on the host. Put
+`VIBB_IMAGE=ghcr.io/<github-user>/vibb-server:server` in `.env`, then:
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+Tags: `server` and `main` (the branch's newest build), `sha-<short>` (one
+commit, for pinning or rolling back) and `1.2.3` / `1.2` for a `v1.2.3`
+tag. A new GHCR package is private: make it public under the package's
+settings on GitHub, or `docker login ghcr.io` on the host with a token
+that has `read:packages`. The compose file and `.env` still come from the
+checkout.
+
 The image is built from the repo root (`context: ..`) and copies only
 `pi/vibb`, `pi/web` and `server`. It runs as uid 10001 with a read-only
 root filesystem, `/tmp` on tmpfs and `./data` as `/data`. The healthcheck
