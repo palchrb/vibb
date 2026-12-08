@@ -148,23 +148,68 @@ def write_config(cfg):
 
 
 def _load_link_state():
+    """-> (version or None, retain list). retain: the targets this box
+    no longer shows but keeps the offline copies of (unticked on the
+    server, owner 2026-12-08) — the apply path must not prune them."""
     try:
         with open(LINK_STATE_FILE) as f:
             d = json.load(f)
         v = d.get("version")
-        return v if isinstance(v, str) else None
+        r = d.get("retain")
+        return (v if isinstance(v, str) else None,
+                _clean_retain(r))
     except (OSError, ValueError, AttributeError):
-        return None
+        return None, []
 
 
-def _save_link_state(version):
+def _clean_retain(r):
+    if not isinstance(r, list):
+        return []
+    return [t for t in r if isinstance(t, str) and 0 < len(t) <= 2000][:2000]
+
+
+def _save_link_state(version, retain=()):
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(LINK_STATE_FILE + ".tmp", "w") as f:
-            json.dump({"version": version}, f)
+            json.dump({"version": version, "retain": list(retain)}, f)
         os.replace(LINK_STATE_FILE + ".tmp", LINK_STATE_FILE)
     except OSError:
         pass
+
+
+# The targets whose offline copies the box keeps although the server's
+# library no longer shows them on this box. Set from the same answer the
+# library comes in, BEFORE the apply path prunes (daemon.apply_library
+# reads retained()).
+_RETAIN = {"targets": _load_link_state()[1]}
+
+
+def retained():
+    """Targets kept offline though not in this box's library (unticked)."""
+    return list(_RETAIN["targets"])
+
+
+def retained_usage():
+    """{"count", "bytes"} of the kept copies on disk, for the state
+    report (the server app shows the space). Walks only those dirs."""
+    from vibb import content
+    count = total = 0
+    for t in retained():
+        key = content.cache_key_for(t)
+        if not key:
+            continue
+        d = os.path.join(content.CACHE_DIR, key)
+        if not os.path.isdir(d):
+            continue
+        count += 1
+        for root, _dirs, files in os.walk(d):
+            for name in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, name))
+                except OSError:
+                    pass
+    return {"count": count, "bytes": total}
 
 
 # --- one HTTP(S) connection ----------------------------------------------------
@@ -332,7 +377,7 @@ class Link:
         self.kicked = threading.Event()
         self.state = "standalone"
         self.last_ok = None
-        self.version = _load_link_state()
+        self.version = _load_link_state()[0]
         self.failures = 0
         self.conn = None
         self._conn_key = None
@@ -486,9 +531,11 @@ class Link:
         lib = self.fetch_section_covers(lib)
         if lib is None:
             return False                       # unlinked while waiting
+        retain = _clean_retain(lib.pop("retain", None))
+        _RETAIN["targets"] = retain            # before the apply prunes
         applied = self.apply(lib)
         self.version = ver
-        _save_link_state(ver)
+        _save_link_state(ver, retain)
         self._prune_server_art(applied if isinstance(applied, dict) else lib)
         self._force_state = True               # tell the server we have it
         n = sum(len(s.get("entries") or []) for s in lib.get("sections", []))

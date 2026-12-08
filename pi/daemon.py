@@ -4012,6 +4012,9 @@ def apply_library(body):
     try:
         keep = [e["target"] for s in lib["sections"] for e in s["entries"]
                 if e.get("cache")]
+        # a linked box keeps the copies of entries the server unticked
+        # for it (owner 2026-12-08): hidden, not deleted
+        keep += _serverlink.retained() if _serverlink.linked() else []
         gone = content.prune_cache(keep)
         _sysinfo.invalidate_dir_sizes()  # /system sizes are stale
         if gone:
@@ -4070,6 +4073,7 @@ def _server_report():
         "soloist": _engine_state() if soloist else None,
         "host": _netmgmt.mdns_host(),
         "name": _box_name(),
+        "retained": _serverlink.retained_usage(),
     }
 
 

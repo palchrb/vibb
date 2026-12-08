@@ -31,7 +31,7 @@ import covers
 from vibb import libdoc
 from vibb.spotify import is_spotify
 
-SCHEMA = 1
+SCHEMA = 2
 _MIGRATIONS = {
     1: [
         "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
@@ -52,12 +52,20 @@ _MIGRATIONS = {
              expires_at REAL NOT NULL, state TEXT NOT NULL,
              wrong INTEGER NOT NULL DEFAULT 0)""",
     ],
+    # 2: entries a box HAD and was unticked from: the box keeps their
+    # offline copies (owner 2026-12-08) until the entry leaves the shared
+    # document, or the box is ticked for it again.
+    2: [
+        """CREATE TABLE retained (
+             box_id TEXT NOT NULL, entry_id TEXT NOT NULL,
+             PRIMARY KEY (box_id, entry_id))""",
+    ],
 }
 
 # What a state report may carry; anything else is dropped on arrival.
 REPORT_KEYS = ("library_version", "status", "covers", "media", "disk",
                "battery", "sw", "engine", "storytel", "soloist", "host",
-               "name")
+               "name", "retained")
 
 EMPTY_DOC = {"version": 1, "sections": []}
 
@@ -202,10 +210,20 @@ class Store:
     def _tick(self, box_id, ids):
         self.db.executemany("INSERT OR IGNORE INTO ticks VALUES (?, ?)",
                             [(box_id, i) for i in ids])
+        self.db.executemany("DELETE FROM retained WHERE box_id=? AND "
+                            "entry_id=?", [(box_id, i) for i in ids])
 
     def _drop_ticks(self, ids):
+        """Entries gone from the shared document: off every box, and no
+        box keeps their copies any more."""
         self.db.executemany("DELETE FROM ticks WHERE entry_id=?",
                             [(i,) for i in ids])
+        self.db.executemany("DELETE FROM retained WHERE entry_id=?",
+                            [(i,) for i in ids])
+
+    def _retained(self, box_id):
+        return {r["entry_id"] for r in self.db.execute(
+            "SELECT entry_id FROM retained WHERE box_id=?", (box_id,))}
 
     def all_ticks(self):
         """{box id: [entry ids]} for every linked box."""
@@ -223,11 +241,20 @@ class Store:
         empty dropped. -> (version, doc)."""
         with self.lock:
             doc, ticks = self.doc(), self._ticks(box_id)
+            kept = self._retained(box_id) - ticks
         out = {"version": doc.get("version", 1), "sections": []}
+        retain = []
         for s in doc["sections"]:
             es = [e for e in s["entries"] if e["id"] in ticks]
             if es:
                 out["sections"].append(dict(s, entries=es))
+            retain += [e["target"] for e in s["entries"]
+                       if e["id"] in kept and e.get("cache")]
+        if retain:
+            # targets whose offline copies the box keeps although it no
+            # longer shows them (unticked); absent when none, so a box
+            # that never had one keeps the plain document's version
+            out["retain"] = sorted(retain)
         return version_of(out), out
 
     def pwa_doc(self):
@@ -463,7 +490,8 @@ class Store:
                         "online": self.online(r["id"], r["last_seen"]),
                         "last_seen": r["last_seen"],
                         "battery": rep.get("battery"),
-                        "disk": rep.get("disk"), "sw": rep.get("sw")})
+                        "disk": rep.get("disk"), "sw": rep.get("sw"),
+                        "retained": rep.get("retained")})
         return out
 
     def rename(self, box_id, name):
@@ -478,6 +506,7 @@ class Store:
                               (box_id,)).rowcount:
                 raise KeyError(box_id)
             db.execute("DELETE FROM ticks WHERE box_id=?", (box_id,))
+            db.execute("DELETE FROM retained WHERE box_id=?", (box_id,))
         self.bump()   # its wait answers, and its next call is a 401
 
     def set_ticks(self, box_id, add, remove):
@@ -488,8 +517,12 @@ class Store:
                 raise KeyError(box_id)
             known = entry_ids(self.doc())
             self._tick(box_id, [i for i in add if i in known])
+            had = self._ticks(box_id)
+            gone = [i for i in remove if i in had]
             db.executemany("DELETE FROM ticks WHERE box_id=? AND entry_id=?",
-                           [(box_id, i) for i in remove])
+                           [(box_id, i) for i in gone])
+            db.executemany("INSERT OR IGNORE INTO retained VALUES (?, ?)",
+                           [(box_id, i) for i in gone])
         self.bump()
 
     def save_report(self, box_id, report):

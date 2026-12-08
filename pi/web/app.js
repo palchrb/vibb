@@ -1256,9 +1256,45 @@ function showPane(name) {
   }
 }
 $("#btn-add-open").addEventListener("click", () => {
+  renderAddBoxes();
   showPane("menu");
   showSheet("#add-sheet");
 });
+
+/* On the server the link form picks its boxes as it adds (owner
+   2026-12-08): a switch per box, the chosen box on. */
+function renderAddBoxes() {
+  const f = $("#add-boxes");
+  f.textContent = "";
+  f.hidden = !SERVER || !BOXES.length;
+  if (f.hidden) return;
+  const l = document.createElement("span");
+  l.className = "field-label";
+  l.textContent = T("Boxes");
+  f.appendChild(l);
+  const order = BOX ? [BOX, ...BOXES.filter((b) => b.id !== BOX.id)] : BOXES;
+  for (const b of order) {
+    const row = document.createElement("label");
+    row.className = "switch-row";
+    const txt = document.createElement("span");
+    txt.className = "set-label";
+    txt.textContent = T("On {box}", { box: b.name });
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.setAttribute("role", "switch");
+    cb.dataset.box = b.id;
+    cb.checked = !!BOX && b.id === BOX.id;
+    const sw = document.createElement("span");
+    sw.className = "switch";
+    sw.setAttribute("aria-hidden", "true");
+    row.append(txt, cb, sw);
+    f.appendChild(row);
+  }
+}
+function addBoxesChosen() {
+  return Array.from(document.querySelectorAll("#add-boxes input"))
+    .filter((cb) => cb.checked).map((cb) => cb.dataset.box);
+}
 /* a managed box's page: the library is the server's, but the box's own
    audio is still uploaded here — the one pane, without the way back to
    the adding menu */
@@ -1272,7 +1308,7 @@ document.querySelectorAll("[data-open-pane]").forEach((b) => {
   b.addEventListener("click", () => showPane(b.dataset.openPane));
 });
 
-async function saveLibrary(mutate) {
+async function saveLibrary(mutate, path) {
   // Read-modify-write: EVERY save re-fetches the server's current
   // document and applies only THIS change (keyed by stable ids),
   // instead of PUTting this tab's whole in-memory copy. A client with
@@ -1282,7 +1318,7 @@ async function saveLibrary(mutate) {
   // matter how many times it was toggled (2026-07-19).
   const fresh = await api("/library");
   if (mutate) mutate(fresh);
-  LIB = await api(libPutPath(), { method: "PUT", body: fresh });
+  LIB = await api(path || libPutPath(), { method: "PUT", body: fresh });
 }
 /* On the server a new entry goes to the chosen box: ?box= ticks the
    entry ids the document did not have yet for it (AM-181). */
@@ -1410,6 +1446,8 @@ $("#add-form").addEventListener("submit", async (ev) => {
             { name: sec.name, user: sec.spotify_user }));
     return;
   }
+  // on the server: the boxes ticked in the form (the PUT ticks none)
+  const boxes = SERVER ? addBoxesChosen() : null;
   try {
     await saveLibrary((lib) => {
       let s2 = lib.sections.find(
@@ -1417,7 +1455,18 @@ $("#add-form").addEventListener("submit", async (ev) => {
       if (s2 && s2.spotify_user) return;  // warned above
       if (!s2) { s2 = { name: sectionName, entries: [] }; lib.sections.push(s2); }
       s2.entries.push(entry);
-    });
+    }, boxes ? "/library" : null);
+    if (boxes && boxes.length) {
+      let id = null;
+      for (const s2 of LIB.sections) for (const en of s2.entries)
+        if (en.target === entry.target) id = en.id;
+      if (id) {
+        for (const b of boxes) {
+          await api("/boxes/" + encodeURIComponent(b) + "/ticks",
+                    { method: "POST", body: { add: [id] } });
+        }
+      }
+    }
     $("#add-name").value = $("#add-target").value = "";
     addLookupReset();
     toast(T("Added “{name}”", { name: entry.name }));
@@ -2423,6 +2472,14 @@ function boxFacts(b, dl) {
   if (b.disk && typeof b.disk.free === "number") {
     rows.push([T("SD card free"), T("{free} of {total}",
       { free: fmtBytes(b.disk.free), total: fmtBytes(b.disk.total) })]);
+  }
+  // copies kept for entries taken off this box (hidden, still on its card)
+  const kept = b.retained;
+  if (kept && kept.count > 0 && typeof kept.bytes === "number") {
+    const size = fmtBytes(kept.bytes);
+    rows.push([T("Hidden copies"), kept.count === 1
+      ? T("1 entry · {size}", { size })
+      : T("{n} entries · {size}", { n: kept.count, size })]);
   }
   if (b.host) rows.push([T("Address"), b.host]);
   if (b.sw) rows.push([T("Version"), String(b.sw).slice(0, 12)]);

@@ -52,6 +52,9 @@ Everything JSON unless said. Python 3.11 stdlib on both sides (Pillow optional f
 - Ticks: per box a set of entry ids. A box's library = the shared document filtered to its ticks, empty
   sections dropped. `version` = `sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")))[:16]` of
   that filtered document.
+- Unticking an entry from a box that had it keeps the box's offline copies (`retained`, schema 2): the
+  entry is hidden on that box until it is ticked again; removing the entry from the library removes it from
+  every box's ticks and copies. The server app shows each box's hidden copies (count, size).
 - Removing an entry removes it from every box's ticks. Follow-profile sections are synced by the server
   (`spotify_web`, every 6 h and on change); a new entry in such a section is ticked for every box that has
   any entry of that section.
@@ -68,7 +71,7 @@ Bodies are capped (state 256 KB, import 4 MB, cover 512 KB).
 | `GET pair/<pair_id>?proof=<S>` | no auth. `202 {"state": "waiting"}` / `200 {box_id, key}` exactly once / `404` expired, denied or collected / `403` wrong proof (5 wrong = pairing dropped) |
 | `GET healthz` | no auth, `{"ok": true}` |
 | `POST import` `{library, spotify_api?}` | once per box (`409` after). The box's normalized library, section images already as `cover:<sha>` (covers PUT first). Merge: sections by id (the server's name/picture win), entries by id (the server's fields win), new ones appended; this box is ticked for all its imported entries. `spotify_api` stored only when the server has none. -> `{version}` |
-| `GET library` | `{version, library}` for this box; `ETag: "<version>"`, `If-None-Match` -> 304 |
+| `GET library` | `{version, library}` for this box; `ETag: "<version>"`, `If-None-Match` -> 304. `library.retain` (only when non-empty): targets the box was unticked from and keeps the offline copies of (owner 2026-12-08); the box removes it before its apply path and does not prune those targets |
 | `GET wait?v=<version>` | long-poll up to `VIBB_WAIT_S`; answers at once when this box's version != `v`. -> `{version}`. Marks the box online while held |
 | `POST state` | the report below -> `{need: [sha256, ...]}` covers the server lacks |
 | `PUT covers/<sha256>` | raw `image/jpeg` or `image/png`, hash checked -> 204 |
@@ -81,7 +84,8 @@ most every 5 min while linked):
 {"library_version", "status": <library_status() unchanged>, "covers": {entry_id: sha256},
  "media": [{"collection", "path", "files", "bytes"}], "disk": {"free", "total"},
  "battery": {"pct", "charging"} | null, "sw": "<git rev>", "engine": "soloist|golibrespot",
- "storytel": "ok|none|refused", "soloist": "<state>", "host": "<name>.local", "name": "<box name>"}
+ "storytel": "ok|none|refused", "soloist": "<state>", "host": "<name>.local", "name": "<box name>",
+ "retained": {"count", "bytes"}}
 ```
 
 No secrets, no SSIDs.
@@ -140,8 +144,8 @@ below the ledger's 1 % resolution. The rules that keep it there:
   `POST /boxes/<id>/rename {name}`; `POST /boxes/<id>/unlink`; `GET /ticks` -> `{box_id: [entry ids]}`;
   `POST /boxes/<id>/ticks {add: [], remove: []}`.
 - In server mode the PWA: box picker at the top of every tab (remembered per phone); library rows not on
-  the chosen box dimmed with "Ikke på <boks>", a switch for it in the entry sheet; a new entry goes to the
-  chosen box; status lines from the chosen box's report with "sist sett"; Player tab = the box's card
+  the chosen box dimmed with "Ikke på <boks>", a switch for it in the entry sheet; the add form has a switch
+  per box (the chosen box on); status lines from the chosen box's report with "sist sett"; Player tab = the box's card
   (online / last seen, battery) and "Åpne boksen (samme Wi-Fi)" -> `http://<host>:3679/` (remote control
   is phase 4); Settings tab = Boxes (pending approvals, rename, unlink) and the Storytel login. Opening
   `/#link=<pair_id>.<S>` shows the approval sheet.
@@ -152,6 +156,7 @@ below the ledger's 1 % resolution. The rules that keep it there:
 
 | Row | What | State |
 |---|---|---|
-| AM-179 | Server: store, box API, pairing, merge/import, ticks, PWA routes, SSRF guard, Docker | |
-| AM-180 | Box: `serverlink.py`, pairing screen, migration, server mode 409s, install `VIBB_SERVER=` | |
-| AM-181 | PWA: server mode (box picker, ticks, approval, boxes, read-only local library) | |
+| AM-179 | Server: store, box API, pairing, merge/import, ticks, PWA routes, SSRF guard, Docker | built 2026-12-08; Docker untested here |
+| AM-180 | Box: `serverlink.py`, pairing screen, migration, server mode 409s, install `VIBB_SERVER=` | built 2026-12-08; owed: real box + proxy, QR off the LCD, wlan0 packet check |
+| AM-181 | PWA: server mode (box picker, ticks, approval, boxes, read-only local library) | built 2026-12-08; headless Chromium only |
+| AM-182 | Unticked entries keep their copies on the box (`retain`, schema 2); the add form's switch per box; hidden copies on the box card | built 2026-12-08 |

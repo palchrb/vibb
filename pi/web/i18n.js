@@ -575,6 +575,9 @@
     "Playing and the box's own settings are on its own page, on the same Wi-Fi as the box. Steering it from here comes later.":
       "Avspilling og boksens egne innstillinger er på dens egen side, på samme Wi-Fi som boksen. Fjernstyring herfra kommer senere.",
     "Boxes": "Bokser",
+    "Hidden copies": "Skjulte kopier",
+    "1 entry · {size}": "1 oppføring · {size}",
+    "{n} entries · {size}": "{n} oppføringer · {size}",
     "Not on {box}": "Ikke på {box}",
     "On {box}": "På {box}",
     "Status from {box} · last seen {ago}": "Status fra {box} · sist sett {ago}",
