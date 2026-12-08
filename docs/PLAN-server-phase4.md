@@ -8,7 +8,7 @@
 5. Fjerntrykk på spill/pause/volum teller som knappetrykk for auto-av (2 min); leien, lenken og pushene teller aldri.
 6. 4b gjenbruker spillerkortet: `bapi()` er `api()` på boksen og en sti → operasjon-tabell på serveren; mål p50 ≤ 0,7 s, p95 ≤ 1,5 s.
 7. Svakere enn boksens side: litt tregere, episodebilde og kø mangler, ingen rå-lenke, ingenting når boksen er av.
-8. 4c: innstillinger er ønsket tilstand på serveren, nyeste endring vinner per nøkkel; aldri `server_url` eller Soloist-nøkkel.
+8. 4c: innstillinger er ønsket tilstand på serveren, nyeste endring vinner per nøkkel; aldri `server_url`. Soloist-nøkkelen leveres fra serveren (eieren 2026-12-08, AM-190).
 9. 4d/4e: skann og paring nektes mens lyd går over BT; «hotspot av» går ikke fjernt (lenken er nede i hotspot).
 10. Kompromittert server: kan spille bibliotekinnhold høyt, endre innstillinger, glemme nett, slå av; ikke kode, filer eller token.
 
@@ -253,6 +253,9 @@ and the owner's yes. Not in this design.
   `wifi_probe`, `wifi_ps_bt_off`), Spotify (`spotify_cache_gb`, `spotify_bitrate`), `storytel_sync`.
   **Never:** `server_url` (it would let a server move the box elsewhere), the Soloist key and pairing
   (`/soloist/configure`, `/soloist/pair`), the box token, Storytel credentials.
+  **Changed by the owner (2026-12-08, AM-190):** the Soloist API KEY is set once in the server app and
+  delivered like AM-188's Wi-Fi passwords (write-only, `secrets/soloist.json`, kept for new boxes); pairing
+  stays out of settings (a 4f action).
 
 **Merge (per key, no clocks).** The server stores `values`, `rev`, and per key the `rev` of its last change.
 - First report with no server row: the box's values seed it (rev 1).
