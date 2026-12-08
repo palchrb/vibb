@@ -37,6 +37,7 @@ from server_harness import (  # noqa: E402
 import lister  # noqa: E402
 from vibb import content  # noqa: E402
 from vibb.listings import map_version, version_of  # noqa: E402
+from contract_server_files import load, same_shape  # noqa: E402
 
 LISTER = APP.lister
 
@@ -176,6 +177,8 @@ assert st == 200 and set(r) == {"version", "listings", "listings_version"}, r
 assert set(r["listings"]) == {eid(POD), eid(SER), eid(FEED)}, r["listings"]
 assert r["listings_version"] == map_version(r["listings"])
 MAP_A, LV_A, VA = r["listings"], r["listings_version"], r["version"]
+same_shape(load("wait_answer_phase2.json"), r, "wait with l=",
+           maps={"listings"})   # contracts/server/ (AM-185)
 st, _h, r = box("GET", "wait?v=x", auth=A)
 assert r == {"version": VA}, "no l=: the phase-1 answer"
 st, _h, r = box("GET", "wait?v=x&l=", auth=B)
@@ -194,6 +197,7 @@ st, h, r = box("GET", f"listings/{eid(POD)}", auth=A)
 assert st == 200 and set(r) == {"version", "files"}, (st, r)
 assert r["version"] == MAP_A[eid(POD)] == version_of(r["files"])
 assert r["files"] == {"catalog-minpod.json": raw_pod.decode()}
+same_shape(load("listing_answer.json"), r, "NRK listing", maps={"files"})
 assert h["etag"] == f'"{r["version"]}"'
 st, h, r2 = box("GET", f"listings/{eid(POD)}", auth=A,
                 headers={"If-None-Match": h["etag"]})
@@ -201,6 +205,7 @@ assert st == 304 and r2 == b"", st
 st, _h, r = box("GET", f"listings/{eid(FEED)}", auth=B)
 assert st == 200 and r["files"] == {
     f"{content.feed_key(FEED)}/feed.json": raw_feed.decode()}
+same_shape(load("listing_answer_feed.json"), r, "RSS listing", maps={"files"})
 assert box("GET", f"listings/{eid(POD)}", auth=B)[0] == 404, "not ticked for B"
 assert box("GET", f"listings/{eid(SP)}", auth=A)[0] == 404, "not listable"
 assert box("GET", f"listings/{eid(BAD)}", auth=A)[0] == 404, "never listed"

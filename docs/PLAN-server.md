@@ -160,3 +160,6 @@ below the ledger's 1 % resolution. The rules that keep it there:
 | AM-180 | Box: `serverlink.py`, pairing screen, migration, server mode 409s, install `VIBB_SERVER=` | built 2026-12-08; owed: real box + proxy, QR off the LCD, wlan0 packet check |
 | AM-181 | PWA: server mode (box picker, ticks, approval, boxes, read-only local library) | built 2026-12-08; headless Chromium only |
 | AM-182 | Unticked entries keep their copies on the box (`retain`, schema 2); the add form's switch per box; hidden copies on the box card | built 2026-12-08 |
+| AM-183 | Phase 2: the server lists NRK/RSS (`server/lister.py`, `wait` listings, `GET listings/<id>`); a linked box stops asking the sources (`docs/PLAN-server-phase2.md`). Found on the way: `content.py` run as the sweep's subprocess died on import since 2026-07-25 (`vibb/token.py` shadowed stdlib `token`) - fixed; on the box look for `sync exited 1` | built 2026-12-08; real NRK/RSS untested |
+| AM-184 | Phase 3: the Storytel password leaves linked boxes; `POST storytel/token`, proactive asks (sweep, Sonos), Sonos notice "Trenger server" with "A: spill her" (`docs/PLAN-server-phase3.md`) | built 2026-12-08; real Storytel untested |
+| AM-185 | `contracts/server/` example JSON read by both sides' tests; quiet orange lines at the top of the server app; a linked box's Storytel card | built 2026-12-08 |

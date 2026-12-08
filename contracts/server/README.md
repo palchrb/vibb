@@ -13,5 +13,7 @@ Written by hand. A new file needs a row here and a test that reads it by name
 | `library_answer.json` | `GET library`: one box's library, incl. `retain` | server `_library` (`store.box_doc`) | `tests/contract_server_answers.py`, `tests/contract_server_box.py` |
 | `boxes_answer.json` | `GET /boxes` (phone app) | server `store.boxes`, `store.pending` | `tests/contract_server_answers.py`, `tests/pwa_attention.py` |
 | `ticks_answer.json` | `GET /ticks` (phone app) | server `store.all_ticks` | `tests/contract_server_answers.py` |
-
-Phase 2/3, added by those rows: `wait_answer.json`, `listing_answer.json`, `storytel_token_answers.json`.
+| `wait_answer_phase2.json` | `GET wait?v=&l=`: the version plus this box's listings map (phase 2) | server `_wait` | `tests/server_listings.py` |
+| `listing_answer.json` | `GET listings/<id>` for an NRK entry: `{version, files}` (phase 2) | server `_listing` (`lister`) | `tests/server_listings.py` |
+| `listing_answer_feed.json` | `GET listings/<id>` for an RSS entry (phase 2) | server `_listing` (`lister`) | `tests/server_listings.py` |
+| `storytel_token_answers.json` | `POST storytel/token`: every answer by status (phase 3) | server `_storytel_token` | `tests/server_storytel_token.py`, `tests/storytel_server_token.py` |
