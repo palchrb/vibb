@@ -89,7 +89,10 @@ def fake_nmcli(*args, timeout=60):
     if a[:2] == ["-t", "-f"] and "show" in a:
         if "--active" in a:
             return 0, "Hjemme"
-        return 0, "\n".join(f"{n}:802-11-wireless" for n in NM)
+        # profiles by uuid (the netplan fix): "u-<name>" stands in
+        return 0, "\n".join(f"u-{n}:802-11-wireless:{n}" for n in NM)
+    if a[:2] == ["-g", "802-11-wireless.ssid"]:
+        return 0, NM[a[-1][2:]]["ssid"]
     if a[:2] == ["connection", "add"]:
         name = a[a.index("con-name") + 1]
         if name in REFUSE:
@@ -99,8 +102,8 @@ def fake_nmcli(*args, timeout=60):
                     if "802-11-wireless-security.psk" in a else None,
                     "hidden": "802-11-wireless.hidden" in a}
         return 0, "Connection successfully added."
-    if a[:3] == ["connection", "modify", "id"]:
-        p = NM[a[3]]
+    if a[:3] == ["connection", "modify", "uuid"]:
+        p = NM[a[3][2:]]
         if "802-11-wireless-security.psk" in a:
             p["psk"] = a[a.index("802-11-wireless-security.psk") + 1]
         if "802-11-wireless.hidden" in a:
