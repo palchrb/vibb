@@ -402,32 +402,60 @@ def _fit_cover(data):
 
 # --- the covers the box has (state report) -------------------------------------
 
-_SHA_CACHE = {}  # path -> ((mtime_ns, size), sha or None)
+_SHA_CACHE = {}  # path -> ((mtime_ns, size), sha or None, fitted or None)
+COVER_SRC_MAX = 16 * 1024 * 1024   # a bigger "cover" is not decoded at all
 
 
-def _file_sha(path):
-    """sha256 of a JPEG/PNG cover file under COVER_MAX, else None. Cached
-    on (mtime, size): the report runs every few minutes, the files rarely
-    change."""
+def _cover_load(path):
+    """-> (sha, fitted): the sha256 of what the server gets for this cover
+    file, and those bytes when they are NOT the file's own (a downscale).
+    A JPEG/PNG under COVER_MAX goes as it is; a bigger one as a 300 px
+    JPEG (_fit_cover, the section logos' rule). Entry covers used to be
+    skipped over the cap, silently: a feed's cover.jpg written before
+    content._download_image downscaled is ~600 KB, and Snipp Snapp Snute
+    sat without a picture in the server app (field 2026-12-15). Cached on
+    (mtime, size): the report runs every few minutes, the files rarely
+    change, and only a downscale's ~30 KB is kept in memory."""
     try:
         st = os.stat(path)
     except OSError:
-        return None
+        return None, None
     key = (st.st_mtime_ns, st.st_size)
     hit = _SHA_CACHE.get(path)
     if hit and hit[0] == key:
-        return hit[1]
-    sha = None
-    if st.st_size <= COVER_MAX:
+        return hit[1], hit[2]
+    sha = fitted = None
+    if st.st_size <= COVER_SRC_MAX:
         try:
             with open(path, "rb") as f:
-                data = f.read()
-            if _image_type(data):
+                raw = f.read()
+            data = _fit_cover(raw)
+            if data:
                 sha = hashlib.sha256(data).hexdigest()
+                fitted = None if data is raw else data
         except OSError:
-            sha = None
-    _SHA_CACHE[path] = (key, sha)
-    return sha
+            pass
+    _SHA_CACHE[path] = (key, sha, fitted)
+    return sha, fitted
+
+
+def _file_sha(path):
+    """sha256 of what the server gets for a cover file, else None."""
+    return _cover_load(path)[0]
+
+
+def _cover_bytes(path):
+    """The bytes a cover PUT sends for this file, else None."""
+    sha, fitted = _cover_load(path)
+    if not sha:
+        return None
+    if fitted is not None:
+        return fitted
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def entry_covers(lib=None):
@@ -1064,12 +1092,8 @@ class Link:
                 # next report when the radio is free asks again
                 self._covers_owed = True
                 return
-            try:
-                with open(path, "rb") as f:
-                    raw = f.read()
-            except OSError:
-                continue
-            if hashlib.sha256(raw).hexdigest() != sha:
+            raw = _cover_bytes(path)           # downscaled when too big
+            if not raw or hashlib.sha256(raw).hexdigest() != sha:
                 continue                       # changed since the report
             self._req("PUT", f"covers/{sha}", raw, ok=(200, 201, 204),
                       ctype=_image_type(raw) or "image/jpeg")
