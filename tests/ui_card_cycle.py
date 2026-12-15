@@ -204,15 +204,26 @@ try:
     assert inp._events() == ["settings"], "the combo must still work"
     print("7. A+B opens settings with no long-press en route OK")
 
-    # 8. and A no longer holds AT ALL: it is a plain press everywhere,
-    #    which is what frees it from ever racing the combo again
+    # 8. A's hold ("Fra starten?", owner 2026-12-15) fires on RELEASE
+    #    only, never while held — so it can never race the combo (pin 7)
+    #    — and only in now-playing; elsewhere a held A is a plain A
     inp = mk()
     inp._pressed("a")
     T[0] += ui.GpioInput.LONG_S + 1.0
-    assert inp._events() == [], "A must not produce a hold any more"
+    assert inp._events() == [], "A must not fire while held"
     inp._released("a")
-    assert inp._events() == ["a"], "and the press is still play/pause"
-    print("8. A has no hold gesture left OK")
+    assert inp._events() == ["a_long"], "a held A is the question"
+    inp = mk(now_view=False)
+    inp._pressed("a")
+    T[0] += ui.GpioInput.LONG_S + 1.0
+    inp._released("a")
+    assert inp._events() == ["a"], "outside now-playing A stays a plain A"
+    inp = mk()
+    inp._pressed("a")
+    T[0] += ui.GpioInput.LONG_S - 0.2
+    inp._released("a")
+    assert inp._events() == ["a"], "a short A is still play/pause"
+    print("8. A holds only on release, only in now-playing OK")
 finally:
     ui.time.monotonic = real_mono
 

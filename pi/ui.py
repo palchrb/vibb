@@ -601,6 +601,8 @@ LOADING_MAX_S = 25.0     # AM-135: the dots box never outlives this
 # said, and this only bounds a daemon that never stops saying it
 STARTING_MAX_S = 60.0
 SPOT_REFUSED_S = 6.0
+RESTART_ASK_S = 5.0   # "Fra starten?" (hold A) waits this long; then no
+RESTART_DIM = 0.55    # how far the now-playing card dims behind it
 CARD_TTL_S = 5.0   # the card lives this long past the last press. Three
 #                    seconds could not carry a three-tab cycle: a press
 #                    only counts on RELEASE, must stay under LONG_S, and
@@ -914,6 +916,8 @@ class FifoInput:
         for ch in os.read(self.fd, 64).decode(errors="ignore"):
             if ch in "abxy":
                 events.append(ch)
+            elif ch == "h":
+                events.append("a_long")
             elif ch == "l":
                 events.append("b_long")
             elif ch == "o":
@@ -943,7 +947,9 @@ class GpioInput:
     In gesture_mode (the now-playing view) B, X and Y resolve
     short-vs-hold: release before LONG_S -> the plain press, held LONG_S
     -> '<name>_long' (fires while still held — but never while the A+B
-    combo is forming). A does NOT hold: it is play/pause, the one
+    combo is forming). A held LONG_S -> 'a_long' on RELEASE (the
+    "from the start?" question), so a hold that grows into the A+B combo
+    is still swallowed as one; before that, A did not hold: it is play/pause, the one
     control a child finds without looking, and it stays a plain press
     everywhere. Shuffle used to live on a hold here and moved to the
     card cycle, which shows its state instead of hiding it."""
@@ -964,6 +970,7 @@ class GpioInput:
         self.tainted = set()  # a/b releases to swallow (combo attempt)
         self._long_sent = {}  # name -> the hold already fired
         self._b_gesture = False   # hold-B armed when B was pressed
+        self._a_gesture = False   # hold-A armed: A pressed in now-playing
         self.wake = threading.Event()  # any button activity ends poll()
         for name, btn in self.buttons.items():
             btn.when_pressed = lambda n=name: self._pressed(n)
@@ -973,6 +980,9 @@ class GpioInput:
     def _pressed(self, name):
         self.wake.set()  # end the current poll() immediately
         self.down[name] = time.monotonic()
+        if name == "a":
+            # judged by the mode the press STARTED in, like B
+            self._a_gesture = self.gesture_mode
         if name in ("x", "y"):
             # now-playing: short X = volume, held X = output;
             #              short Y = next, held Y = episode picker.
@@ -1017,6 +1027,13 @@ class GpioInput:
         if name == "b" and self._b_gesture:
             if not self._long_sent.get("b"):
                 self.queue.append("b")
+            return
+        if (name == "a" and self._a_gesture
+                and time.monotonic() - held_since >= self.LONG_S):
+            # on RELEASE, never while held: A is half the settings
+            # combo, and a question popping up at 0.8 s would take the
+            # screen while a grown-up is still reaching for B
+            self.queue.append("a_long")
             return
         self.queue.append(name)
 
@@ -1096,6 +1113,7 @@ class LgpioInput(GpioInput):
         self.tainted = set()
         self._long_sent = {}
         self._b_gesture = False
+        self._a_gesture = False
         self.wake = threading.Event()  # set by inherited handlers; unused
         self._level = {n: 1 for n in self.PINS}   # pull-up: 1 = released
         self._edge_at = {n: 0.0 for n in self.PINS}
@@ -1571,6 +1589,8 @@ class App:
         except Exception:  # noqa: BLE001 — a default language, never a crash
             pass
         self.volume_flash = 0.0     # show volume overlay until this time
+        self.restart_ask_until = 0.0  # "Fra starten?" is up until this time
+        self.restart_ask_key = None   # ...for this track (_track_key)
         self.volume_shown = None
         self.vol_mode_until = 0.0   # while set: a card is up and owns B/Y
         self.card_idx = 0           # which tab of CARDS that card shows
@@ -2179,6 +2199,8 @@ class App:
             if self.view != "extras" and self.extras():
                 self.push("extras")
             return
+        if ev == "a_long" and self.view != "now":
+            ev = "a"   # the hold only means something while playing
         if self.view == "now":
             self.handle_now(ev)
             return
@@ -2209,7 +2231,23 @@ class App:
         # A = play/pause: the same physical button that selects in the
         # menus — pick something / pause it feel like one action. B is
         # previous (hold = back to the menu, mirroring short-B in menus).
+        # Hold A: "Fra starten?" — the episode from 0:00, no by itself.
         st = self.status or {}
+        if time.monotonic() < getattr(self, "restart_ask_until", 0.0):
+            # the question is modal: A says yes, any other button no
+            self.restart_ask_until = 0.0
+            if ev == "a":
+                self._restart_from_top()
+            return
+        if ev == "a_long":
+            popup = (st.get("bt_waiting") or st.get("bt_lost")
+                     or st.get("bt_ready") or self._storytel_refused())
+            if not popup and self._can_restart(st):
+                self.vol_mode_until = self.volume_flash = 0.0  # no card
+                self.restart_ask_until = time.monotonic() + RESTART_ASK_S
+                self.restart_ask_key = self._track_key(st)
+                return
+            ev = "a"   # nothing to restart (live radio): a plain A
         if ev == "x" and (st.get("bt_waiting") or st.get("bt_lost")):
             # the popup is modal for X: volume without sound is pointless
             self._bt_connect_last()
@@ -2403,11 +2441,44 @@ class App:
             # echoed clamp and the next repeat fight over the last 5s
             target = max(0.0, min(float(base) + dirn * step,
                                   float(dur) - SEEK_TAIL_S))
-            self._pos_expect = target
-            self._seek_dirty = True
-            spawn = not self._seek_posting
-            if spawn:
-                self._seek_posting = True
+            spawn = self._seek_queue(target)
+        self._seek_commit(st, target, spawn)
+
+    def _seek_queue(self, target):
+        """Under _seek_post_lock: the new target for the single-flight
+        poster. -> whether a poster must be started."""
+        self._pos_expect = target
+        self._seek_dirty = True
+        spawn = not self._seek_posting
+        if spawn:
+            self._seek_posting = True
+        return spawn
+
+    def _seek_to(self, target):
+        """One absolute seek through the same poster as the seek card."""
+        st = self.status or {}
+        with self._seek_post_lock:
+            spawn = self._seek_queue(float(target))
+        self._seek_commit(st, float(target), spawn)
+
+    @staticmethod
+    def _can_restart(st):
+        """Something with a length and a place in it: a podcast, a book,
+        a song. Live radio has no duration and nowhere to go."""
+        return (st.get("duration") is not None
+                and st.get("position") is not None
+                and bool(st.get("target")))
+
+    def _restart_from_top(self):
+        """The question's yes: the SAME track from 0:00 — a deliberate
+        seek, so the daemon writes the bookmark there too. Not when the
+        track changed under the question (an episode ran out): then the
+        yes would restart something nobody was asked about."""
+        if self._track_key(self.status or {}) != self.restart_ask_key:
+            return
+        self._seek_to(0.0)
+
+    def _seek_commit(self, st, target, spawn):
         self._pos_at = time.monotonic()
         self._pos_until = self._pos_at + SEEK_RECONCILE_S
         self._pos_key = self._track_key(st)
@@ -4015,7 +4086,32 @@ class App:
                     if not self._spotify_overlay(d):
                         self._loading_overlay(d)
         self._output_overlay(d)  # deliberate hold-X confirmation sits on top
+        self._restart_overlay(d, img)  # hold A's question: over everything
         return rolls
+
+    def _restart_overlay(self, d, img):
+        """Hold A in now-playing: "Fra starten?" over the dimmed card,
+        with the episode's name and a bar that runs out in RESTART_ASK_S.
+        Nothing pressed = no: it goes and the episode plays on."""
+        left = getattr(self, "restart_ask_until", 0.0) - time.monotonic()
+        if left <= 0:
+            return False
+        img.paste(Image.blend(img, Image.new("RGB", img.size, (0, 0, 0)),
+                              RESTART_DIM))
+        fill, accent = NOTICE_TONES["wait"]
+        notice(d, "wait", "sound", self.t("m_from_start_q"),
+               (self.status or {}).get("title"),
+               [("A", self.t("m_chip_yes")), ("B", self.t("m_chip_no"))])
+        x0, _, x1, y1 = NOTICE_BOX
+        bx0, bx1 = x0 + 12, x1 - 12
+        frac = max(0.0, min(1.0, left / RESTART_ASK_S))
+        d.rounded_rectangle([bx0, y1 - 7, bx1, y1 - 4], radius=2,
+                            fill=tuple((a + 2 * f) // 3
+                                       for a, f in zip(accent, fill)))
+        d.rounded_rectangle([bx0, y1 - 7, bx0 + int((bx1 - bx0) * frac),
+                             y1 - 4], radius=2, fill=accent)
+        self.notice_anim = True   # repaint: the bar runs, then it goes
+        return True
 
     def _volume_overlay(self, d):
         """The transient card X opens, and the tab strip that says there

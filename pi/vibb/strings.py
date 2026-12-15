@@ -94,6 +94,10 @@ STR = {
     "m_chip_start":          {"no": "start",            "en": "start"},
     "m_chip_new_code":       {"no": "ny kode",          "en": "new"},
     "m_chip_cancel":         {"no": "avbryt",           "en": "cancel"},
+    # hold A in now-playing: the episode from the top? (no by itself)
+    "m_from_start_q":        {"no": "Fra starten?",     "en": "Start over?"},
+    "m_chip_yes":            {"no": "ja",               "en": "yes"},
+    "m_chip_no":             {"no": "nei",              "en": "no"},
 }
 
 # which keys are notice TITLES / LINES / CHIPS — the fit test measures each
@@ -104,7 +108,7 @@ TITLES = ("spotify_starting", "spotify_refused", "speaker_lost", "speaker_off",
           "m_sending", "m_hotspot", "m_net_error", "m_not_ready",
           "m_no_answer", "m_failed", "m_not_here", "m_off_q", "m_restart_q",
           "m_turning_off", "m_restarting", "m_start_q", "m_new_code_q",
-          "m_not_now", "st_needs_server")
+          "m_not_now", "st_needs_server", "m_from_start_q")
 LINES = ("wait_a_bit", "spotify_not_ready", "ask_grownup", "turn_it_on",
          "connecting", "now_you_can_play", "spotify_needs_net",
          "output_switched", "no_sound_card", "needs_net",
@@ -120,7 +124,8 @@ CHIP_ROWS = (("chip_connect", "chip_play_here"), ("chip_retry",),
              ("m_chip_turn_off", "m_chip_cancel"),
              ("m_chip_restart", "m_chip_cancel"),
              ("m_chip_start", "m_chip_cancel"),
-             ("m_chip_new_code", "m_chip_cancel"))
+             ("m_chip_new_code", "m_chip_cancel"),
+             ("m_chip_yes", "m_chip_no"))
 
 
 def lang_of(settings):
