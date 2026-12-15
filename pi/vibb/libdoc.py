@@ -12,6 +12,10 @@ import urllib.parse
 from vibb import storytel
 
 ORDERS = ("auto", "newest_first", "oldest_first")
+# A Storytel series entry's books: "shelf" (the default, never stored) =
+# the hearted books on the account's bookshelf; "series" = every released
+# subscription audiobook of the series, from Storytel's catalog.
+STORYTEL_BOOKS = ("shelf", "series")
 
 
 def _no_cache(target):
@@ -112,12 +116,24 @@ def normalize_library(obj, default_cache=None):
             resume = e.get("resume", True)  # False = always play from the start
             if not isinstance(resume, bool):
                 raise ValueError("resume must be true or false")
+            books = e.get("storytel")
+            if books is None:
+                books = "shelf"
+            if books not in STORYTEL_BOOKS:
+                raise ValueError(f"storytel must be one of {STORYTEL_BOOKS}")
+            if books == "series" and not target.startswith("storytel:series:"):
+                raise ValueError('storytel "series" is only for a Storytel '
+                                 "series")
             eid = str(e.get("id") or hashlib.sha1(target.encode()).hexdigest()[:8])
             if eid in seen:
                 raise ValueError(f"duplicate entry id {eid}")
             seen.add(eid)
-            sec["entries"].append(
-                {"id": eid, "name": ename, "target": target, "order": order,
-                 "cache": cache, "resume": resume})
+            entry = {"id": eid, "name": ename, "target": target,
+                     "order": order, "cache": cache, "resume": resume}
+            if books == "series":
+                # stored only when set: every other document (and its
+                # version hash on the vibb server) stays byte-identical
+                entry["storytel"] = "series"
+            sec["entries"].append(entry)
         out["sections"].append(sec)
     return out

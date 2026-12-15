@@ -79,6 +79,20 @@ API = "https://api.storytel.net"
 BOOKSHELF = API + "/libraries/bookshelf"
 ASSET = API + "/assets/v2/consumables/{cid}/abook"      # /abook is required
 BOOKMARK = API + "/bookmarks/positional"
+# A whole series from Storytel's catalog (not upstream's: the explore API
+# the Storytel app's series page reads; shape pinned by the v21 Accept).
+# Field 2026-12-15: with ?store=<the jwt's store claim> it answers with NO
+# Authorization; 10 items a page, nextPageToken until absent.
+SERIES_LIST = API + "/explore/lists/series/{sid}"
+SERIES_QUERY = (("includeListDetails", "true"), ("includeFormats", "abook"),
+                ("kidsMode", "false"), ("orderBy", "seriesOrder"))
+SERIES_ACCEPT = "application/vnd.storytel.explore-v21+json"
+MAX_SERIES_PAGES = 40
+MAX_SERIES_BOOKS = 300
+MAX_PAGE_TOKEN = 256
+SERIES_BUDGET_S = 120.0   # the whole read, every page
+STORE_RE = re.compile(r"^[A-Za-z0-9-]{1,32}$")
+CID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")   # it names files on the card
 AES_KEY = b"VQZBJ6TD8M9WBUWT"
 AES_IV = b"joiwef08u23j341a"
 # One honest agent; if Storytel ever gates on it, this is the one line to
@@ -760,6 +774,177 @@ def normalize_shelf(raw):
     return out
 
 
+# --- a whole series from the catalog: OURS too (owner 2026-12-15) -----------
+def _store_claim(jwt):
+    """The `store` claim of a Storytel jwt ("STHP-NO"), or None. Only the
+    payload is decoded, nothing is verified: the claim only says which
+    catalog to read. Neither the jwt nor the claim is ever logged."""
+    import base64
+    try:
+        part = jwt.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(part.encode()))
+    except (AttributeError, IndexError, ValueError, TypeError):
+        return None
+    store = claims.get("store") if isinstance(claims, dict) else None
+    return store if isinstance(store, str) and STORE_RE.match(store) else None
+
+
+def _duration_ms(d):
+    """The catalog's {hours, minutes, seconds} -> ms (the shelf carries
+    durationInMilliseconds; without this the progress bar's 96-98 % bug
+    from shelf_durations would be back)."""
+    if not isinstance(d, dict):
+        return 0
+    try:
+        return int((float(d.get("hours") or 0) * 3600
+                    + float(d.get("minutes") or 0) * 60
+                    + float(d.get("seconds") or 0)) * 1000)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _in_subscription(fmt):
+    """A released abook format a subscription may play. availabilityInfo
+    absent: nothing more is known, the book stays (the server is the
+    authority at download time); present: it needs a released
+    subscription row (a purchase-only or not-yet-released book is out)."""
+    if fmt.get("isReleased") is False:
+        return False
+    avail = fmt.get("availabilityInfo")
+    if avail is None:
+        return True
+    return isinstance(avail, list) and any(
+        isinstance(a, dict) and a.get("type") == "subscription"
+        and a.get("isReleased") is not False for a in avail)
+
+
+def normalize_series_page(raw):
+    """One page of the catalog's series list -> (books, facts). Pure.
+
+    books: the same dicts as normalize_shelf's, for the items with a
+    released abook in the subscription. THE KEY IS THE ITEM's OWN `id`
+    (the consumable id, what asset_url takes) — never the abook format's
+    id or bookId, which differ for many books (field 2026-12-15).
+    facts: {"name", "cover", "total", "items", "next"} of the page."""
+    if not isinstance(raw, dict):
+        raise ValueError("storytel: series page is not an object")
+    items = raw.get("items")
+    if not isinstance(items, list):
+        raise ValueError("storytel: series page has no items")
+    books = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        fmt = next((f for f in item.get("formats") or []
+                    if isinstance(f, dict) and f.get("type") == "abook"), None)
+        if not fmt or not _in_subscription(fmt):
+            continue                      # ebook-only, unreleased, purchase
+        cid = str(item.get("id") or "")
+        if not CID_RE.match(cid):
+            continue
+        si = item.get("seriesInfo") or {}
+        books.append({
+            "consumable_id": cid,
+            "title": item.get("title"),
+            "order": si.get("orderInSeries") or 0,
+            "duration_ms": _duration_ms(item.get("duration")),
+            "cover": _cover(item, fmt),
+            "kids": bool(item.get("kidsBook")),
+            "locked": bool(fmt.get("isLockedContent")),
+            "geo": bool(fmt.get("isGeoRestricted")),
+        })
+    meta = raw.get("listMetadata") or {}
+    total = raw.get("totalCount")
+    return books, {
+        "name": raw.get("title"),
+        "cover": ((meta.get("imageUrl") or {}).get("url")
+                  if isinstance(meta, dict) else None),
+        "total": total if isinstance(total, int) and total >= 0 else None,
+        "items": len(items),
+        "next": raw.get("nextPageToken"),
+    }
+
+
+def series_list(series_id, timeout=15):
+    """Every listable book of a series from the catalog, all pages ->
+    {"name", "cover", "books"} with books in reading order (as the shelf).
+
+    RAISES (OSError / RuntimeError / ValueError) on anything less than a
+    whole read — a failed page, a repeated or odd page token, the time
+    budget, fewer items than the list's totalCount, nothing listable —
+    so the caller keeps the last good listing: a partial list must never
+    prune anything. Capped at MAX_SERIES_PAGES / MAX_SERIES_BOOKS (a cap
+    is a whole read of what it keeps, logged).
+
+    With the jwt's store claim the pages go WITHOUT Authorization (field-
+    verified 2026-12-15). Without one the bearer goes instead, with one
+    fresh token on a 401 (_api) — that path is UNVERIFIED in the field.
+    A linked box's jwt comes from the vibb server (_bearer)."""
+    if not CID_RE.match(str(series_id)):
+        raise ValueError("storytel: bad series id")
+    store = _store_claim(_bearer(timeout=timeout))
+    end = time.monotonic() + SERIES_BUDGET_S
+    base = SERIES_LIST.format(sid=series_id)
+    books, seen, tokens = [], set(), set()
+    name = cover = total = None
+    raw_items, capped, token = 0, False, None
+    for page in range(MAX_SERIES_PAGES):
+        left = end - time.monotonic()
+        if left <= 0:
+            raise OSError(f"storytel: series {series_id} took too long")
+        q = list(SERIES_QUERY)
+        if store:
+            q.append(("store", store))
+        if token:
+            q.append(("nextPageToken", token))
+        url = base + "?" + urllib.parse.urlencode(q)
+        hdrs = {"Accept": SERIES_ACCEPT}
+        t = min(float(timeout), left)
+        if store:
+            status, _h, body = _request(url, headers=hdrs, timeout=t)
+        else:
+            status, _h, body = _api(url, headers=hdrs, timeout=t)
+        if status != 200:
+            raise OSError(f"storytel: series {series_id} page {page + 1}: "
+                          f"{status}")
+        got, facts = normalize_series_page(json.loads(body or b"{}"))
+        if page == 0:
+            name, cover, total = facts["name"], facts["cover"], facts["total"]
+        raw_items += facts["items"]
+        for b in got:
+            if b["consumable_id"] not in seen:   # first sighting wins
+                seen.add(b["consumable_id"])
+                books.append(b)
+        if len(books) >= MAX_SERIES_BOOKS:
+            capped = True
+            break
+        nxt = facts["next"]
+        if nxt is None or nxt == "":
+            break
+        if not isinstance(nxt, (str, int)) or len(str(nxt)) > MAX_PAGE_TOKEN:
+            raise ValueError(f"storytel: series {series_id}: odd page token")
+        nxt = str(nxt)
+        if nxt in tokens:
+            raise ValueError(f"storytel: series {series_id}: page token "
+                             "repeated")
+        tokens.add(nxt)
+        token = nxt
+    else:
+        capped = True                     # pages left unread
+    if capped:
+        _log(f"series {series_id}: capped at {len(books[:MAX_SERIES_BOOKS])} "
+             f"book(s) ({MAX_SERIES_PAGES} pages / {MAX_SERIES_BOOKS} books)")
+    elif total is not None and raw_items < total:
+        raise ValueError(f"storytel: series {series_id}: {raw_items} of "
+                         f"{total} items read")
+    if not books:
+        raise ValueError(f"storytel: series {series_id}: nothing listable")
+    books = books[:MAX_SERIES_BOOKS]
+    books.sort(key=lambda b: (b["order"], b["title"] or ""))
+    return {"name": name, "cover": cover, "books": books}
+
+
 # --- on-disk layout: storytel owns its own cache format ---------------------
 # CACHE_DIR/storytel-<hash>/ holds, for one target:
 #   shelf.json                 the book list (title/order/duration), written
@@ -769,16 +954,21 @@ def normalize_shelf(raw):
 _SHELF_JSON = "shelf.json"
 
 
-def write_shelf(target, name, books):
+def write_shelf(target, name, books, source=None):
     """Persist the book list for a target so expand_entries reads it with
     NO network — the same discipline as the RSS feed.json cache. `books`
-    is the normalize_shelf 'books' list. Best-effort."""
+    is the normalize_shelf 'books' list. source "series": the list came
+    from the catalog's whole series (absent for the bookshelf, so a shelf
+    listing is written exactly as before). Best-effort."""
     d = cache_dir(target)
+    doc = {"target": target, "name": name, "books": books}
+    if source:
+        doc["source"] = source
     try:
         os.makedirs(d, exist_ok=True)
         tmp = os.path.join(d, _SHELF_JSON + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"target": target, "name": name, "books": books}, f)
+            json.dump(doc, f)
         os.replace(tmp, os.path.join(d, _SHELF_JSON))
     except OSError as e:
         _log(f"write_shelf {target}: {e}")
@@ -877,6 +1067,106 @@ def downloaded_count(target):
         return sum(1 for f in os.listdir(d) if f.endswith(".mp3"))
     except OSError:
         return 0
+
+
+# --- a whole series' download window: from where the child is --------------
+def _bookmark(target):
+    """The entry's playback bookmark (bookmarks.py's file), or {}. Read
+    here, stdlib only, because sync runs as a bare subprocess; the file is
+    STATE_DIR/<state_key>.json and a Storytel target's state_key is the
+    sha1 rule of libdoc.state_key — the same 12 hex as cache_dir."""
+    import hashlib
+    key = hashlib.sha1(target.encode()).hexdigest()[:12]
+    try:
+        with open(os.path.join(STATE_DIR, f"{key}.json"),
+                  encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _book_of(ids, eid, url):
+    """The index in `ids` of a bookmark record (its id, else its file's
+    name), or None."""
+    if eid is not None and str(eid) in ids:
+        return ids.index(str(eid))
+    if isinstance(url, str) and url.endswith(".mp3"):
+        stem = os.path.basename(url)[:-4]
+        if stem in ids:
+            return ids.index(stem)
+    return None
+
+
+def bookmark_index(target, ids):
+    """Where the child is in a series listed as `ids` (reading order).
+
+    The top-level bookmark is the book playing or last played (the player
+    rolls it onto the next book when one ends). When a queue ran out, the
+    player drops it and keeps only the `done` records — then the book
+    after the latest finished one. 0 when nothing is known."""
+    st = _bookmark(target)
+    i = _book_of(ids, st.get("id"), st.get("url"))
+    if i is not None:
+        return i
+    eps = st.get("episodes")
+    best = None
+    if isinstance(eps, dict):
+        for k, rec in eps.items():
+            if not isinstance(rec, dict):
+                continue
+            j = _book_of(ids, k, rec.get("url"))
+            if j is None:
+                continue
+            at = rec.get("updated") or 0
+            if best is None or at > best[0]:
+                best = (at, j + 1 if rec.get("done") else j)
+    if best is None or not ids:
+        return 0
+    return min(best[1], len(ids) - 1)   # never past the series' end
+
+
+def series_window(target, ids, count):
+    """The ids a whole-series entry downloads: all (count < 0), else
+    `count` books from where the child is onward, in reading order — a
+    child at book 10 of 22 with 3 gets 10-12, not 1-3. The first `count`
+    when there is no bookmark."""
+    if count < 0:
+        return list(ids)
+    start = bookmark_index(target, ids)
+    return list(ids[start:start + max(count, 0)])
+
+
+def _drop_unlisted(target, books):
+    """Delete the downloaded books (mp3, its .part, its jpg) that are not
+    in `books` — when an entry goes back from the whole series to the
+    hearted books (owner 2026-12-15). The series face and every bookmark
+    stay. Returns how many books went."""
+    keep = {str(b.get("consumable_id")) for b in books}
+    d = cache_dir(target)
+    gone = set()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    for f in names:
+        for ext in (".mp3.part", ".mp3", ".jpg"):
+            if f.endswith(ext):
+                stem = f[:-len(ext)]
+                break
+        else:
+            continue
+        if f == "cover.jpg" or stem in keep:
+            continue
+        try:
+            os.remove(os.path.join(d, f))
+            if ext != ".jpg":
+                gone.add(stem)
+        except OSError:
+            pass
+    if gone:
+        _log(f"{target}: removed {len(gone)} book(s) that are not hearted")
+    return len(gone)
 
 
 # --- the sync-out outbox: a MAP keyed per book, never a log -----------------
@@ -1034,10 +1324,17 @@ def _download(url, dest, timeout=120, resume=False):
     os.replace(tmp, dest)
 
 
-def sync(target, count):
+def sync(target, count, mode="shelf"):
     """Download a target's books. `count` books in reading order, or all
     when count < 0. Writes shelf.json (the FULL listing, so the picker
     shows every book) but downloads only the requested prefix.
+
+    mode "series" (a series entry set to the whole series): the listing
+    is every book of the series from the catalog (series_list), and
+    `count` books are taken from where the child is (series_window). A
+    listing that cannot be read whole raises before anything is written:
+    the last good list stays. Back on the shelf after a whole series, the
+    downloaded books that are not hearted are deleted (_drop_unlisted).
 
     Raises on an auth/network failure so the supervising _sync_one sees a
     non-zero exit; a killed mid-download leaves a .part that the next run
@@ -1047,12 +1344,27 @@ def sync(target, count):
     parsed = parse_target(target)
     if not parsed:
         return
-    grp = next((g for g in normalize_shelf(bookshelf_cached())
-                if g["target"] == target), None)
-    if not grp:
-        _log(f"{target} is not on the shelf")
-        return
-    write_shelf(target, grp["name"], grp["books"])
+    whole = mode == "series" and parsed[0] == "series"
+    prev = read_shelf(target) or {}
+    was_series = prev.get("source") == "series"
+    if whole:
+        grp = series_list(parsed[1])
+        grp["name"] = grp["name"] or prev.get("name")
+    else:
+        raw = bookshelf_cached()
+        grp = next((g for g in normalize_shelf(raw)
+                    if g["target"] == target), None)
+        if not grp and was_series and (raw.get("items") or {}):
+            # back from the whole series with none of it hearted: the
+            # hearted list is empty (an empty shelf answer is not trusted)
+            grp = {"name": prev.get("name"), "cover": None, "books": []}
+        if not grp:
+            _log(f"{target} is not on the shelf")
+            return
+    write_shelf(target, grp["name"], grp["books"],
+                source="series" if whole else None)
+    if was_series and not whole:
+        _drop_unlisted(target, grp["books"])
     d = cache_dir(target)
     os.makedirs(d, exist_ok=True)
     cover_url = grp.get("cover")
@@ -1062,7 +1374,13 @@ def sync(target, count):
             _download(cover_url, cover)
         except OSError as e:
             _log(f"cover {target}: {e}")
-    books = grp["books"] if count < 0 else grp["books"][:max(count, 0)]
+    if whole:
+        want = set(series_window(
+            target, [str(b.get("consumable_id")) for b in grp["books"]],
+            count))
+        books = [b for b in grp["books"] if str(b.get("consumable_id")) in want]
+    else:
+        books = grp["books"] if count < 0 else grp["books"][:max(count, 0)]
     _log(f"{grp['name']}: {len(books)} book(s) to check "
          f"({sum(1 for b in books if os.path.exists(book_path(target, b.get('consumable_id'))))} "
          "already on disk)")
@@ -1104,12 +1422,15 @@ def sync(target, count):
 
 if __name__ == "__main__":
     # The sweep runs this as: python3 storytel.py sync <target> <count>
-    if len(sys.argv) >= 4 and sys.argv[1] == "sync":
+    # [series] — "series": the entry wants the whole series (libdoc)
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "sync" \
+            and sys.argv[4:] in ([], ["series"]):
         try:
-            sync(sys.argv[2], int(sys.argv[3]))
+            sync(sys.argv[2], int(sys.argv[3]),
+                 "series" if sys.argv[4:] else "shelf")
         except (OSError, RuntimeError, ValueError) as exc:
             _log(f"sync failed: {exc}")
             sys.exit(1)
     else:
-        _log("usage: storytel.py sync <target> <count>")
+        _log("usage: storytel.py sync <target> <count> [series]")
         sys.exit(2)

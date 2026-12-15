@@ -184,6 +184,17 @@
     "{name}: no pre-cache": "{name}: lastes ikke ned",
     "{name}: downloading every book": "{name}: laster ned alle bøkene",
     "{name}: downloading the first {n}": "{name}: laster ned de første {n}",
+    "{name}: downloading {n} from where the child is":
+      "{name}: laster ned {n} fra der barnet er",
+    "{n} from where the child is": "{n} fra der barnet er",
+    "Books": "Bøker",
+    "Hearted only": "Bare hjertede",
+    "Whole series": "Hele serien",
+    "Whole series: every book of the series in Storytel, hearted or not.":
+      "Hele serien: alle bøkene i serien på Storytel, hjertet eller ikke.",
+    "{name}: the whole series, {n} books from where the child is":
+      "{name}: hele serien, {n} bøker fra der barnet er",
+    "{name}: only the hearted books": "{name}: bare de hjertede bøkene",
     "{name}: keeps every episode offline": "{name}: beholder alle episodene på boksen",
     "{name}: keeps the newest {n} offline": "{name}: beholder de {n} nyeste på boksen",
     "{name}: no offline copies": "{name}: lagrer ingenting på boksen",

@@ -279,9 +279,25 @@ def _synced_load():
             d = json.load(f)
         if isinstance(d, dict):
             _SYNCED.clear()
-            _SYNCED.update({str(k): int(v) for k, v in d.items()})
+            _SYNCED.update({str(k): v if isinstance(v, str) else int(v)
+                            for k, v in d.items()})
     except (OSError, ValueError, TypeError):
         pass
+
+
+def _sync_key(e):
+    """What a round remembers of an entry's choice: its cache setting, and
+    for a Storytel series on the whole series "<cache>|series" — so the
+    switch either way is a change the next save round takes up."""
+    n = e.get("cache") or 0
+    return f"{n}|series" if e.get("storytel") == "series" else n
+
+
+def _storytel_args(e, n):
+    """storytel.py's command line for an entry (the status row matches the
+    running sync by it)."""
+    return (["sync", e["target"], str(n)]
+            + (["series"] if e.get("storytel") == "series" else []))
 
 
 def _synced_save():
@@ -299,7 +315,7 @@ def _changed(entries):
     library, or with another cache setting. (An entry whose sync playback
     cut short is not recorded as seen, so it counts until it is done.)"""
     return [e for e in entries
-            if _SYNCED.get(e["target"]) != (e.get("cache") or 0)]
+            if _SYNCED.get(e["target"]) != _sync_key(e)]
 
 
 def _fresh_first(entries):
@@ -310,7 +326,7 @@ def _fresh_first(entries):
         return 0
     def fresh(e):
         n = e.get("cache") or 0
-        return n != 0 and _SYNCED.get(e["target"]) != n
+        return n != 0 and _SYNCED.get(e["target"]) != _sync_key(e)
     head = [e for e in entries if fresh(e)]
     if head:
         entries[:] = head + [e for e in entries if not fresh(e)]
@@ -1177,16 +1193,17 @@ def _cache_sweeper():
                             f"pass (no token: {st_token})")
                 if st_token:
                     continue
-                log(f"cache sweep: {e['name']} (storytel {n})")
+                st_args = _storytel_args(e, n)
+                log(f"cache sweep: {e['name']} (storytel {n}"
+                    + (", whole series)" if len(st_args) > 3 else ")"))
                 worked, t0 = True, time.monotonic()
                 try:
-                    worked = _sync_one(["sync", e["target"], str(n)],
-                                       mod=storytel.__file__)
+                    worked = _sync_one(st_args, mod=storytel.__file__)
                     _log_outcome(e["name"], worked, t0)
                 except SweepYield:
                     log(f"cache sweep yields to playback ({e['name']} "
                         "abandoned — retried once the box is quiet)")
-                    interrupted.append((["sync", e["target"], str(n)], storytel.__file__, e, True))
+                    interrupted.append((st_args, storytel.__file__, e, True))
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     log(f"cache sweep failed for {e['name']}: {exc!r}")
                 try:
@@ -1248,10 +1265,10 @@ def _cache_sweeper():
         # take it up again (AM-171), like the full round always did
         owed = {it[2]["target"] for it in left} | {w[2] for w in left_warm}
         _SYNCED.clear()
-        _SYNCED.update({e["target"]: (e.get("cache") or 0)
+        _SYNCED.update({e["target"]: _sync_key(e)
                         for e in all_entries if e["target"] not in owed})
         _synced_save()
-        owed = {e["target"]: (e.get("cache") or 0)
+        owed = {e["target"]: _sync_key(e)
                 for e in all_entries if e["target"] in owed}
         # a library save ends it (False); so does the full round's hour
         full = _wait_next_round(left, left_warm, saves_at, next_full, owed)
@@ -1619,9 +1636,12 @@ def _entry_status(e, facts):
         ids = _picked(os.path.join(d, "shelf.json"), lambda s: [
             str(b["consumable_id"]) for b in s.get("books") or []
             if b.get("consumable_id")])
-        return _files_status("books", None if ids in (_ABSENT, None) else ids,
-                             n, True, _names(d), (".mp3",),
-                             ["sync", target, str(n)])
+        ids = None if ids in (_ABSENT, None) else ids
+        if ids is not None and e.get("storytel") == "series":
+            # the whole series: n books from where the child is
+            ids, n = storytel.series_window(target, ids, n), -1
+        return _files_status("books", ids, n, True, _names(d), (".mp3",),
+                             _storytel_args(e, e.get("cache") or 0))
     argv = _sync_args_for(target, n)
     if not argv:
         return None

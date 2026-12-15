@@ -1306,7 +1306,9 @@ function openEntry(e, s) {
                        : T("{name}: no pre-cache", hole))
             : kind === "storytel"
             ? (e.cache < 0 ? T("{name}: downloading every book", hole)
-                           : T("{name}: downloading the first {n}", hole))
+               : e.storytel === "series"
+               ? T("{name}: downloading {n} from where the child is", hole)
+               : T("{name}: downloading the first {n}", hole))
             : e.cache < 0 ? T("{name}: keeps every episode offline", hole)
             : e.cache ? T("{name}: keeps the newest {n} offline", hole)
                       : T("{name}: no offline copies", hole));
@@ -1320,21 +1322,66 @@ function openEntry(e, s) {
         (e.cache || 0) !== 0 ? -1 : 0, saveCache));
     } else if (kind !== "local") {
       const story = kind === "storytel";
-      const cache = document.createElement("select");
-      // storytel is download-only, so there is no 'no offline' choice —
-      // an entry that keeps nothing offline plays nothing
-      for (const n of (story ? [-1, 5, 10, 20] : CACHE_OPTIONS)) {
-        const o = document.createElement("option");
-        o.value = String(n);
-        o.textContent = story ? (n < 0 ? T("download all") : T("first {n}", { n }))
-                      : n === 0 ? T("no offline") : n < 0 ? T("keep all")
-                      : T("keep {n}", { n });
-        if ((e.cache || 0) === n) o.selected = true;
-        cache.appendChild(o);
+      const countField = () => {
+        // the whole series counts from where the child is (storytel.py)
+        const whole = e.storytel === "series";
+        const cache = document.createElement("select");
+        // storytel is download-only, so there is no 'no offline' choice —
+        // an entry that keeps nothing offline plays nothing
+        const opts = !story ? CACHE_OPTIONS
+          : whole || e.cache === 3 ? [-1, 3, 5, 10, 20] : [-1, 5, 10, 20];
+        for (const n of opts) {
+          const o = document.createElement("option");
+          o.value = String(n);
+          o.textContent = story
+            ? (n < 0 ? T("download all")
+               : whole ? T("{n} from where the child is", { n })
+               : T("first {n}", { n }))
+            : n === 0 ? T("no offline") : n < 0 ? T("keep all")
+            : T("keep {n}", { n });
+          if ((e.cache || 0) === n) o.selected = true;
+          cache.appendChild(o);
+        }
+        cache.addEventListener("change", () => saveCache(Number(cache.value)));
+        return field(story ? T("Books downloaded to the box")
+                           : T("Episodes kept offline"), cache);
+      };
+      if (story && e.target.startsWith("storytel:series:")) {
+        // a series: the books hearted in Storytel, or every book of it
+        // (libdoc's "storytel": "series"). The whole series proposes 3
+        // books from where the child is; the count below still says.
+        let count = null;
+        const books = segmented(T("Books"),
+          [["shelf", T("Hearted only")], ["series", T("Whole series")]],
+          e.storytel === "series" ? "series" : "shelf", async (v) => {
+            const whole = v === "series";
+            if (whole === (e.storytel === "series")) return;
+            await saveLibrary((lib) => {
+              const t = libEntry(lib, e.id);
+              if (!t) return;
+              if (whole) { t.storytel = "series"; t.cache = 3; }
+              else delete t.storytel;
+            });
+            if (whole) { e.storytel = "series"; e.cache = 3; }
+            else delete e.storytel;
+            const next = countField();
+            count.replaceWith(next);
+            count = next;
+            toast(whole
+              ? T("{name}: the whole series, {n} books from where the child is",
+                  { name: e.name, n: e.cache })
+              : T("{name}: only the hearted books", { name: e.name }));
+            loadLibrary();
+          });
+        const hint = document.createElement("small");
+        hint.textContent = T("Whole series: every book of the series in Storytel, hearted or not.");
+        books.appendChild(hint);
+        body.appendChild(books);
+        count = countField();
+        body.appendChild(count);
+      } else {
+        body.appendChild(countField());
       }
-      cache.addEventListener("change", () => saveCache(Number(cache.value)));
-      body.appendChild(field(story ? T("Books downloaded to the box")
-                                   : T("Episodes kept offline"), cache));
     }
   }
 
