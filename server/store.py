@@ -177,7 +177,8 @@ def entry_ids(doc):
 
 def target_id(target):
     """An entry's id for a target: the same rule as libdoc."""
-    return hashlib.sha1(target.encode()).hexdigest()[:8]
+    return hashlib.sha1(libdoc.canonical_target(target).encode()) \
+        .hexdigest()[:8]
 
 
 def key_hash(key):
@@ -203,6 +204,7 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self._migrate()
+        self._fold_stored()
         self.cond = threading.Condition()
         self.gen = 0
         self._held = {}     # box id -> long-polls being held right now
@@ -271,7 +273,62 @@ class Store:
                 json.dumps(EMPTY_DOC))
 
     def _save_doc(self, doc):
+        """Store the shared document, duplicates folded. -> it as saved."""
+        doc = self._fold_duplicates(doc)
         self._set_meta("library", doc)
+        return doc
+
+    def _fold_duplicates(self, doc):
+        """Entries naming the same target (libdoc.canonical_target has run
+        in normalize) become ONE: the first in document order keeps its
+        id, name, section and settings; every box ticked for, or keeping
+        copies of, a later one now has the first; a cover the first lacks
+        comes from the later one. Field 2026-12-15: two boxes had pasted
+        the same Spotify playlist (different ?si=) and the same NRK podcast
+        ("Https://" on one), and each saw only its own half. Runs inside
+        the caller's transaction."""
+        first, fold = {}, {}
+        for s in doc["sections"]:
+            keep = []
+            for e in s["entries"]:
+                k = e["target"]
+                if k in first:
+                    fold[e["id"]] = first[k]
+                    continue
+                first[k] = e["id"]
+                keep.append(e)
+            s["entries"] = keep
+        db = self.db
+        for old, new in fold.items():
+            db.execute("INSERT OR IGNORE INTO ticks SELECT box_id, ? "
+                       "FROM ticks WHERE entry_id=?", (new, old))
+            db.execute("INSERT OR IGNORE INTO retained SELECT box_id, ? "
+                       "FROM retained WHERE entry_id=?", (new, old))
+            db.execute("DELETE FROM retained WHERE entry_id=? AND box_id IN "
+                       "(SELECT box_id FROM ticks WHERE entry_id=?)",
+                       (new, new))     # ticked now: not a kept copy
+            db.execute("INSERT OR IGNORE INTO entry_covers SELECT ?, sha, "
+                       "source FROM entry_covers WHERE entry_id=?", (new, old))
+            for t in ("ticks", "retained", "entry_covers"):
+                db.execute(f"DELETE FROM {t} WHERE entry_id=?", (old,))
+            cfg.log(f"library: entry {old} folded into {new} (same target)")
+        return doc
+
+    def _fold_stored(self):
+        """Once per start: the stored document under today's rules
+        (canonical targets, duplicates folded). A document saved before
+        canonical_target existed gets its two-entry pairs merged here."""
+        with self.tx():
+            doc = self._meta("library", None)
+            if not doc:
+                return
+            try:
+                new = normalize(doc)
+            except ValueError as e:
+                cfg.log(f"library: stored document not re-normalized ({e})")
+                return
+            if self._save_doc(new) != doc:   # unchanged: the same bytes
+                cfg.log("library: stored document brought to today's rules")
 
     def _ticks(self, box_id):
         return {r["entry_id"] for r in self.db.execute(
@@ -376,7 +433,7 @@ class Store:
                         pend[s["id"]] = sorted(set(pend.get(s["id"], []))
                                                | {box_id})
                 self._set_meta("follow_first", pend)
-            self._save_doc(lib)
+            lib = self._save_doc(lib)
         self.bump()
         return lib, self._follows(old) != self._follows(lib)
 
@@ -428,8 +485,8 @@ class Store:
                         have.add(e["id"])
                         added += 1
             doc = normalize(doc)
+            self._tick(box_id, mine)   # before the save: it folds ticks
             self._save_doc(doc)
-            self._tick(box_id, mine)
             db.execute("UPDATE boxes SET imported=1 WHERE id=?", (box_id,))
         self.bump()
         cfg.log(f"import from box {box_id}: {len(mine)} entries, "

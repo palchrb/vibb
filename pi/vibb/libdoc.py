@@ -7,6 +7,7 @@ Spotify warms at once under soloist), the server passes its own."""
 
 import hashlib
 import re
+import urllib.parse
 
 from vibb import storytel
 
@@ -27,6 +28,38 @@ def state_key(target):
 
 
 # --- library (parent-curated named links) --------------------------------------
+
+def canonical_target(target):
+    """One spelling per thing, so two boxes that pasted the same playlist
+    are one entry on the vibb server (ids default to a hash of the
+    target). Field 2026-12-15: Spotify's share links carry a fresh
+    ?si=&utm_source=&pi= every time, and a phone wrote "Https://" for an
+    NRK podcast — the same content became two entries, each on one box.
+
+    Only Spotify and NRK are rewritten. Everything the box keys on them is
+    already spelling-proof: Spotify bookmarks and warm state go by the
+    spotify: URI, NRK caches and bookmarks by the slug. A plain feed's
+    cache folder and bookmark are a hash of its exact address, so a feed
+    is left exactly as typed (a rewrite would orphan its downloads)."""
+    t = str(target or "").strip()
+    try:
+        u = urllib.parse.urlsplit(t)
+        host = (u.hostname or "").lower()
+    except ValueError:
+        return t
+    if u.scheme.lower() not in ("http", "https") or not host:
+        return t
+    if host == "open.spotify.com":
+        # nothing in a Spotify link's query or fragment names the content;
+        # /intl-no/ is a locale prefix the web player adds
+        path = re.sub(r"^/intl-[a-z]{2}(?:-[a-z]{2})?(?=/)", "", u.path,
+                      flags=re.I)
+        return urllib.parse.urlunsplit(("https", host, path, "", ""))
+    if host == "radio.nrk.no":
+        path = u.path.rstrip("/") or "/"
+        return urllib.parse.urlunsplit(("https", host, path, "", ""))
+    return t
+
 
 def _slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-") or "x"
@@ -60,7 +93,7 @@ def normalize_library(obj, default_cache=None):
         for e in s.get("entries") or []:
             if not isinstance(e, dict):
                 raise ValueError("entry must be an object")
-            target = str(e.get("target") or "").strip()
+            target = canonical_target(e.get("target"))
             ename = str(e.get("name") or "").strip()
             if not target or not ename:
                 raise ValueError("entry needs a name and a target")
