@@ -2293,13 +2293,35 @@ class Orchestrator:
         queue. prev >5s in restarts the episode — same as mpv rule."""
         if self.sonos_idx is None or not self.sonos_queue:
             return {"error": "no queue"}
-        if delta < 0 and self.sonos_pending is None \
-                and (self._sonos_position() or 0) > 5:
-            # >5s in -> restart the track. Skipped while a jump is still
-            # settling: the snapshot then carries the PREVIOUS track's
-            # position, and prev "restarted" instead of stepping back
-            # (field 2026-08-09, mash session two)
+        # A jump still on its way (a mash queued in the coalescer, or a
+        # start mid hand-off): the snapshot then carries the PREVIOUS
+        # track's position, and prev "restarted" instead of stepping back
+        # (field 2026-08-09, mash session two). A jump that has LANDED
+        # seeded the snapshot with its own position, so it is trusted.
+        # This used to ask sonos_pending instead, which only the
+        # sharelink poller ever clears: on a Storytel book, a podcast or
+        # NRK (url kind) it stayed set for the whole session, and prev
+        # NEVER restarted — picking an episode and pressing prev to hear
+        # it from the top went to the episode before (field 2026-12-15).
+        busy = (self._sonos_stepping or self._sonos_step_want is not None
+                or self._sonos_start is not None)
+        # NOT on long-form audio — the box's own rule (_command_locked,
+        # PREV_RESTART_MAX_S): a restart there costs the bookmark of a
+        # book, and the seek card is the way back to its top. Unknown
+        # length counts as short, exactly as on the box.
+        dur = ((self.sonos_snap or {}).get("dur_s")
+               or (self.sonos_queue[self.sonos_idx].get("dur_s")
+                   if 0 <= self.sonos_idx < len(self.sonos_queue)
+                   else None))
+        long_form = (isinstance(dur, (int, float))
+                     and dur > PREV_RESTART_MAX_S)
+        if (delta < 0 and not busy and not long_form
+                and (self._sonos_position() or 0) > 5):
+            # >5s in -> restart the track. Asked for: the bookmark guard
+            # must let the top of the track be written (it keeps the old
+            # second only when "nothing asked for it")
             idx = self.sonos_idx
+            self._seek_at = time.monotonic()
         else:
             n = len(self.sonos_queue)
             base = (self._sonos_step_want
