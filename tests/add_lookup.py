@@ -256,14 +256,46 @@ with open(os.path.join(CACHE, "catalog-series-radioresepsjonen.json"), "w") as f
                "episodes": []}, f)
 assert lookup("https://radio.nrk.no/serie/radioresepsjonen")[1]["image"] is None, \
     "a cover on the internet is not the phone's to fetch"
+# a show with a picture: fetched to where _catalog_image looks, 300 px
+# (owner 2026-12-15: the vibb server never syncs, so it had none)
+import io as _io  # noqa: E402
+from PIL import Image as _Image  # noqa: E402
+_buf = _io.BytesIO()
+_Image.new("RGB", (600, 600), (9, 9, 9)).save(_buf, "JPEG")
+SQ = "https://gfx.nrk.no/med_bilde_sq.jpg"
+ANSWERS[PSAPI + "/radio/catalog/podcast/med_bilde"] = json.dumps(
+    {"series": {"titles": {"title": "Med bilde"},
+                "squareImage": [{"url": SQ, "width": 300}]}}).encode()
+ANSWERS[SQ] = _buf.getvalue()
+FETCHED.clear()
+st, got, _ = lookup("https://radio.nrk.no/podkast/med_bilde")
+want = os.path.join(CACHE, "med_bilde", "cover.jpg")
+assert got["image"] == want and FETCHED[-1] == SQ, (got, FETCHED)
+assert _Image.open(want).size == (300, 300)
+FETCHED.clear()
+assert lookup("https://radio.nrk.no/podkast/med_bilde")[1]["image"] == want
+assert SQ not in FETCHED, "a cover already there is not fetched again"
 print("1b. NRK: podcast, series, one episode from one psapi request; live "
-      "radio from none OK")
+      "radio from none; a show's picture fetched once OK")
 
 FETCHED.clear()
 st, got, took = lookup(HOST + "/feed.xml")
 assert st == 200 and got == {"name": "Eventyr for de små", "kind": "feed",
                              "image": None}, got
-assert FEED_HITS == ["/feed.xml"] and not FETCHED, (FEED_HITS, FETCHED)
+# the channel's picture is fetched once, best effort, to where the sync
+# keeps it (owner 2026-12-15: the vibb server lists but never syncs, so
+# an RSS show added there had no cover); this fake answers nothing
+assert FEED_HITS == ["/feed.xml"] and FETCHED == ["https://x/i.jpg"], \
+    (FEED_HITS, FETCHED)
+assert content._feed_head_image(
+    b'<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">'
+    b'<channel><title>T</title><itunes:image href="https://c/ch.jpg"/>'
+    b'<item><itunes:image href="https://c/ep.jpg"/></item>') == \
+    "https://c/ch.jpg"
+assert content._feed_head_image(
+    b"<rss><channel><item><image><url>https://c/ep.jpg</url></image>"
+    b"</item>") is None, "an episode's picture is not the show's"
+assert content._feed_head_image(b"\x00 not xml") is None
 head = content._feed_head(HOST + "/feed.xml", 5)
 assert len(head) == content.LOOKUP_FEED_BYTES < len(FEED_XML), \
     "the top of the feed is enough — the rest is not read"

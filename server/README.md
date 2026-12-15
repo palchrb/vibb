@@ -65,6 +65,7 @@ VIBB_SERVER_DATA=/tmp/vibb-data VIBB_PWA_URL=http://localhost:3680 \
 | `VIBB_REMOTE_TIMEOUT_S` | `10` | phase 4a: how long a tap from the phone app lives (never queued past it) |
 | `VIBB_SPOTIFY_DEFAULT_CACHE` | `1` | a new Spotify entry's offline choice (others: 0) |
 | `VIBB_PROFILE_SYNC_S` | `21600` | follow-profile sections, every 6 h (and on change) |
+| `VIBB_COVERFILL` | `1` | `0` turns off fetching covers no box sent (Spotify, NRK, RSS; one at a time, a failure retried after a day; a box's cover always wins) |
 | `VIBB_ALLOW_PRIVATE_FETCH` | | `1` turns the SSRF guard off. Tests only |
 | `VIBB_PROBE_ADDR` | `1.1.1.1:443` | the box modules' "is there internet" probe, which `/lookup` asks first |
 | `VIBB_SYNC_PUBLISH`, `VIBB_PWA_PUBLISH` | `3681`, `127.0.0.1:3680` | compose port mappings on the host |

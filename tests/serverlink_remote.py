@@ -402,7 +402,7 @@ env.update(VIBB_SERVER_DATA=os.path.join(TMP, "server-data"),
            VIBB_PWA_BIND=f"127.0.0.1:{PWA_P}", VIBB_WAIT_S="3",
            VIBB_PWA_URL="https://phone.test", VIBB_PWA_HOSTS="phone.test",
            VIBB_PUBLIC_URL=f"http://127.0.0.1:{SYNC_P}",
-           VIBB_PROFILE_SYNC_S="3600", VIBB_LISTER="0",
+           VIBB_PROFILE_SYNC_S="3600", VIBB_LISTER="0", VIBB_COVERFILL="0",
            VIBB_REMOTE_TIMEOUT_S="5", PYTHONPATH=os.path.join(REPO, "pi"))
 proc = subprocess.Popen([sys.executable, os.path.join(REPO, "server",
                                                       "vibbserver.py")],

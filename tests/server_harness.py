@@ -27,6 +27,7 @@ os.environ["VIBB_PROFILE_SYNC_S"] = "3600"
 # AM-183: the NRK/RSS lister would ask the real sources about the tests'
 # entries; tests/server_listings.py turns it on with its fetches stubbed
 os.environ.setdefault("VIBB_LISTER", "0")
+os.environ.setdefault("VIBB_COVERFILL", "0")   # no network in tests
 os.environ.pop("VIBB_ALLOW_PRIVATE_FETCH", None)
 os.environ.pop("VIBB_SPOTIFY_DEFAULT_CACHE", None)
 for _k in list(os.environ):

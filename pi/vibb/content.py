@@ -1403,6 +1403,52 @@ def _feed_title(head):
     return None
 
 
+def _feed_head_image(head):
+    """The channel's picture out of the first bytes of a feed: its
+    <itunes:image href> or <image><url>, whichever comes first. Read like
+    _feed_title: the feed is cut off on purpose."""
+    parser = ET.XMLPullParser(events=("start", "end"))
+    try:
+        parser.feed(head)
+    except ET.ParseError:
+        pass
+    path = []
+    try:
+        for ev, el in parser.read_events():
+            if ev == "start":
+                path.append(el.tag)
+                if path == ["rss", "channel", f"{_ITUNES}image"] \
+                        and el.get("href"):
+                    return el.get("href")
+                if path[:2] == ["rss", "channel"] and len(path) == 3 \
+                        and path[2] == "item":
+                    return None   # the channel's own tags are behind us
+                continue
+            if path == ["rss", "channel", "image", "url"] and el.text:
+                return el.text.strip()
+            if path:
+                path.pop()
+    except ET.ParseError:
+        pass
+    return None
+
+
+def _lookup_cover(url, dest, deadline):
+    """Best effort: a collection's picture to `dest` (300 px), inside what
+    is left of the lookup's budget. A failure only logs — the name is what
+    the lookup is for, and the sync fetches the cover anyway."""
+    if os.path.exists(dest) or not (isinstance(url, str)
+                                    and url.startswith("https://")):
+        return
+    try:
+        spare = deadline - time.monotonic() - 0.5
+        if spare >= 1:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            _download_image(url, dest, timeout=min(LOOKUP_REQUEST_S, spare))
+    except Exception as e:  # noqa: BLE001 — best effort, see above
+        _log(f"lookup: no cover for {url} ({_why(e)})")
+
+
 def _lookup_network(target, kind, deadline):
     def left():
         t = deadline - time.monotonic()
@@ -1446,11 +1492,21 @@ def _lookup_network(target, kind, deadline):
         d = json.loads(_get(url, timeout=left()))
         titles = ((d.get(key) or {}).get("titles") or {}) \
             if isinstance(d, dict) else {}
-        return titles.get("title"), collection_image(target)
+        slug = _nrk_slug(target)
+        if slug and key == "series" and isinstance(d, dict):
+            # the show's picture, where _catalog_image looks for it: the
+            # vibb server lists but never syncs, so without this an NRK
+            # show added there had no cover (owner 2026-12-15)
+            s = d.get("series") or {}
+            _lookup_cover(_pick_image(s.get("squareImage") or s.get("image")),
+                          os.path.join(CACHE_DIR, slug, "cover.jpg"), deadline)
+        img = collection_image(target)
+        return titles.get("title"), img if img and os.path.isfile(img) else None
     # a feed: the address itself, as expand_entries would fetch it
     local = os.path.join(CACHE_DIR, feed_key(target), "cover.jpg")
-    return (_feed_title(_feed_head(target, left())),
-            local if os.path.exists(local) else None)
+    head = _feed_head(target, left())
+    _lookup_cover(_feed_head_image(head), local, deadline)
+    return (_feed_title(head), local if os.path.exists(local) else None)
 
 
 def lookup(target):

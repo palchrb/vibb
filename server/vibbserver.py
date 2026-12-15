@@ -29,6 +29,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import covers
+import coverfill
 import netguard
 import remote as remote_mod
 from lister import Lister
@@ -106,6 +107,7 @@ class App:
         self.store = store
         self.profiles = profiles
         self.lister = lister or Lister(store)   # AM-183: NRK/RSS listings
+        self.coverfill = coverfill.CoverFill(store)  # covers no box sent
         # phase 4a: commands, leases, pushed statuses (memory only)
         self.remote = remote_mod.Remote(store.bump)
 
@@ -751,7 +753,7 @@ class PwaHandler(Base):
             return self.send_json(400, {"error": "a folder is added on the "
                                         "box itself"})
         try:
-            found = content.lookup(target)
+            found, sha = coverfill.fetch_cover(target)
         except content.LookupRefused as e:
             return self.send_json(400, {"error": str(e)})
         except Exception as e:
@@ -760,18 +762,9 @@ class PwaHandler(Base):
                 e, content.LookupFailed) else "") or "lookup failed"})
         out = {"name": found.get("name"), "kind": found.get("kind"),
                "image": None}
-        img = found.get("image")
-        real = os.path.realpath(img) if isinstance(img, str) else ""
-        if real.startswith(os.path.realpath(cfg.CACHE) + os.sep):
-            try:
-                with open(real, "rb") as f:
-                    thumb = covers.thumbnail(f.read())
-            except OSError:
-                thumb = None
-            if thumb:
-                sha = covers.store(thumb)
-                self.app.store.set_lookup_cover(target_id(target), sha)
-                out["image"], out["image_v"] = "cover:" + sha, 1
+        if sha:
+            self.app.store.set_lookup_cover(target_id(target), sha)
+            out["image"], out["image_v"] = "cover:" + sha, 1
         self.send_json(200, out)
 
     def _spotify_profile(self, q):
@@ -1082,6 +1075,7 @@ def serve(app, sync, pwa):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
     app.profiles.start()
     app.lister.start()
+    app.coverfill.start()
 
 
 def main():
