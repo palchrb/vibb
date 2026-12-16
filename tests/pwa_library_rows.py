@@ -25,8 +25,11 @@ markup and style
     are not <dialog>; the toast is above them; rows fetch covers lazily.
  8. AM-176: a category's sheet renames it — any category, also one that
     follows a profile or holds the Storytel books; its id (and picture)
-    stay, a name already taken is refused, and the Storytel picker
-    proposes the category the books are in.
+    stay, and the Storytel picker proposes the category the books are in.
+ 9. a name already taken asks to merge the two: the entries move (ids
+    kept, so ticks and places stay), the other keeps its name and
+    picture, takes this one's only when it has none; a followed category
+    is never merged.
 """
 import json
 import os
@@ -144,7 +147,7 @@ global.setInterval = () => 0;
 global.clearTimeout = () => {};
 global.clearInterval = () => {};
 let src = fs.readFileSync(process.env.APPJS, "utf8");
-src += "\n;globalThis.__t = { artSrc, entryKind, entryMeta, isFolded, setFolded };";
+src += "\n;globalThis.__t = { artSrc, entryKind, entryMeta, isFolded, setFolded, mergeSections };";
 (0, eval)(src);
 const t = globalThis.__t;
 const E = (target, extra) => Object.assign(
@@ -176,6 +179,24 @@ console.log(JSON.stringify({
     t.setFolded(own, true); t.setFolded(followed, false);
     return first.concat([t.isFolded(own), t.isFolded(followed)]);
   })(),
+  merge: (() => {
+    const lib = () => ({ version: 1, sections: [
+      { id: "a", name: "Sverre techno", image: "cover:aa",
+        entries: [E("t1", { id: "1" }), E("t2", { id: "2" })] },
+      { id: "b", name: "Sverre Techno", entries: [E("t3", { id: "3" })] },
+      { id: "c", name: "Bøker", entries: [] },
+    ] });
+    const one = lib();
+    const ok = t.mergeSections(one, "a", "b");
+    const two = lib();
+    two.sections[1].image = "cover:bb";
+    t.mergeSections(two, "a", "b");
+    const gone = lib();
+    return { ok, one, keepsOwn: two.sections[0].image,
+             gone: t.mergeSections(gone, "a", "zz"),
+             goneSame: JSON.stringify(gone) === JSON.stringify(lib()),
+             self: t.mergeSections(lib(), "a", "a") };
+  })(),
 }));
 """
 APP = os.path.join(REPO, "pi", "web", "app.js")
@@ -194,6 +215,19 @@ if r is not None:
     assert got["url"] is None and got["none"] is None, \
         "a cover on the internet is not the phone's to fetch"
     print("4. artSrc: a versioned address for a file, nothing for a URL OK")
+    m = got["merge"]
+    assert m["ok"] is True
+    assert [x["id"] for x in m["one"]["sections"]] == ["b", "c"], m["one"]
+    b = m["one"]["sections"][0]
+    assert b["name"] == "Sverre Techno", "the other one keeps its name"
+    assert [e["id"] for e in b["entries"]] == ["3", "1", "2"], \
+        "the entries move to its end, in order, ids kept"
+    assert b["image"] == "cover:aa", "it takes the picture when it has none"
+    assert m["keepsOwn"] == "cover:bb", "its own picture wins"
+    assert m["gone"] is False and m["goneSame"], \
+        "a category gone under the sheet: nothing changes"
+    assert m["self"] is False
+    print("9. merge: entries move with their ids, name/picture rules OK")
     assert got["kinds"] == ["spotify", "spotify", "storytel", "local", "nrk",
                             "feed"], got["kinds"]
     assert got["meta"] == [
@@ -260,6 +294,12 @@ pane = js[js.index("function showPane(name)"):]
 pane = pane[:pane.index("\n}\n")]
 assert "isStorytel(y.target)" in pane and '$("#storytel-section").value = home.name' in pane, \
     "the Storytel picker proposes the category the books are in, whatever it is called"
+ask = js[js.index("function askMerge("):]
+ask = ask[:ask.index("\n}\n")]
+i = ask.index("s.spotify_user || other.spotify_user")
+assert i < ask.index("saveLibrary"), "a followed category is never merged"
+assert "mergeSections(lib, s.id, other.id)" in ask, "merged by id, through saveLibrary"
+assert "askMerge(s, other, name, ask)" in fn, "a taken name asks to merge"
 print("8. any category renames (id and picture stay); Storytel follows it OK")
 
 print("\nall pwa_library_rows checks passed")

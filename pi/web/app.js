@@ -1419,6 +1419,71 @@ function openEntry(e, s) {
   showSheet("#entry-sheet");
 }
 
+/* Merge category `fromId` into `intoId` (a rename to a name already
+   taken): the entries move to the end of the other one, in their order,
+   and keep their ids — so every box's ticks, offline copies and places
+   stay as they were. The other one keeps its name and picture; it takes
+   this one's picture only when it has none. -> false when either is gone
+   (the library changed under the sheet). */
+function mergeSections(lib, fromId, intoId) {
+  const from = lib.sections.find((x) => x.id === fromId);
+  const into = lib.sections.find((x) => x.id === intoId);
+  if (!from || !into || from === into) return false;
+  into.entries.push(...from.entries);
+  if (!into.image && from.image) into.image = from.image;
+  lib.sections = lib.sections.filter((x) => x !== from);
+  return true;
+}
+
+/* The question under the name field when the name is taken. A category
+   that follows a Spotify profile is rebuilt from the profile at every
+   sweep, so nothing can move into or out of it: another name, then. */
+function askMerge(s, other, name, ask) {
+  if (s.spotify_user || other.spotify_user) {
+    name.value = s.name;
+    toast(T("“{name}” already exists, and a category that follows a Spotify profile can't be merged — pick another name",
+            { name: other.name }));
+    return;
+  }
+  ask.textContent = "";
+  const p = document.createElement("p");
+  p.className = "small";
+  p.textContent = T("“{name}” already exists. Merge them? Everything in “{from}” moves there, and “{from}” goes away.",
+                    { name: other.name, from: s.name });
+  const row = document.createElement("div");
+  row.className = "controls";
+  const yes = document.createElement("button");
+  yes.type = "button";
+  yes.textContent = T("Merge");
+  const no = document.createElement("button");
+  no.type = "button";
+  no.textContent = T("Pick another name");
+  no.addEventListener("click", () => {
+    ask.hidden = true;
+    name.value = s.name;
+    name.focus();
+  });
+  yes.addEventListener("click", async () => {
+    yes.disabled = no.disabled = true;
+    try {
+      await saveLibrary((lib) => {
+        if (!mergeSections(lib, s.id, other.id)) {
+          throw new Error(T("The library changed — try again"));
+        }
+      });
+      closeSheets();
+      toast(T("Merged into “{name}”", { name: other.name }));
+      loadLibrary();
+    } catch (err) {
+      yes.disabled = no.disabled = false;
+      toast(err.message);
+    }
+  });
+  row.append(yes, no);
+  ask.append(p, row);
+  ask.hidden = false;
+}
+
 /* The category's sheet: its picture for the box's home screen, and the
    way out of a followed profile. (Was three small text buttons in the
    category's heading.) */
@@ -1431,20 +1496,20 @@ function openSection(s) {
   // Any category can be renamed — one that follows a profile and the one
   // the Storytel books live in too. Its id (and with it the picture's
   // file and the box's memory of it) stays; only the word changes. Two
-  // categories with one name are refused: adding looks a category up by
-  // its name.
+  // categories with one name cannot be (adding looks a category up by its
+  // name): a name already taken asks to merge the two instead.
   const name = document.createElement("input");
   name.value = s.name;
+  const ask = document.createElement("div");
+  ask.hidden = true;
   name.addEventListener("change", async () => {
+    ask.hidden = true;
     const v = name.value.trim();
     if (!v) { name.value = s.name; toast(T("It needs a name")); return; }
     if (v === s.name) return;
-    if (LIB.sections.some((x) => x.id !== s.id
-                                 && x.name.toLowerCase() === v.toLowerCase())) {
-      name.value = s.name;
-      toast(T("There is already a category called “{name}”", { name: v }));
-      return;
-    }
+    const other = LIB.sections.find(
+      (x) => x.id !== s.id && x.name.toLowerCase() === v.toLowerCase());
+    if (other) { askMerge(s, other, name, ask); return; }
     try {
       await saveLibrary((lib) => {
         const t = lib.sections.find((x) => x.id === s.id);
@@ -1456,7 +1521,7 @@ function openSection(s) {
       loadLibrary();
     } catch (err) { name.value = s.name; toast(err.message); }
   });
-  body.appendChild(field(T("Category name"), name));
+  body.append(field(T("Category name"), name), ask);
   const logo = document.createElement("button");
   logo.type = "button";
   logo.className = "wide";

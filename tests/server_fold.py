@@ -14,6 +14,9 @@ and the other showed as "Ikke på <box>").
  4. A document stored before this rule: folded on the next start - ticks
     and kept copies move over, a missing cover comes along, the later
     entry's rows are gone.
+ 5. Two categories merged in the phone app (a rename to a name already
+    taken: the entries move, one category goes): every box keeps its
+    ticks and sees the entries under the category that stayed.
 """
 import hashlib
 import json
@@ -96,6 +99,24 @@ doc3 = doc3.get("library", doc3)
 assert [e["id"] for e in entries(doc3) if e["target"] == NRK] == [nrk_id]
 assert "dupe0001" not in {i for v in pwa("GET", "/ticks")[2].values() for i in v}
 print("3. a PWA duplicate folds into the entry already there OK")
+
+# 5 -------------------------------------------------------------------------
+before = {k: set(v) for k, v in pwa("GET", "/ticks")[2].items()}
+doc5 = pwa("GET", "/library")[2]
+doc5 = doc5.get("library", doc5)
+into = next(x for x in doc5["sections"] if x["id"] == "musikk")
+frm = next(x for x in doc5["sections"] if x["id"] == "nrk")
+moved = [e["id"] for e in frm["entries"]]
+into["entries"] += frm["entries"]                  # what mergeSections does
+doc5["sections"] = [x for x in doc5["sections"] if x is not frm]
+st, _h, out = pwa("PUT", f"/library?box={box_id(EDITH)}", doc5)
+assert st == 200, (st, out)
+after = {k: set(v) for k, v in pwa("GET", "/ticks")[2].items()}
+assert after == before, (before, after)
+r = box("GET", "library", auth=SVERRE)[2]["library"]
+secs = {x["id"]: [e["id"] for e in x["entries"]] for x in r["sections"]}
+assert "nrk" not in secs and set(moved) <= set(secs["musikk"]), secs
+print("5. a merged category: ticks kept, entries under the one that stayed OK")
 
 # 4 -------------------------------------------------------------------------
 path = os.path.join(tempfile.mkdtemp(), "old.db")
