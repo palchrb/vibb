@@ -24,6 +24,7 @@
 <section class="card">
   <h2 data-i18n>Status</h2>
   <p id="bk-status" class="dim" data-i18n>Checking…</p>
+  <p id="bk-linked" class="small" hidden data-i18n>Linked to a server: bookmarks and settings are kept there</p>
 </section>
 
 <section class="card">
@@ -61,7 +62,12 @@
 
 <section class="card">
   <h2 data-i18n>Back up now</h2>
-  <p class="dim small" data-i18n>Backups also run on their own a few times a day.</p>
+  <label class="switch-row">
+    <span class="set-label" data-i18n>Back up on its own</span>
+    <input type="checkbox" role="switch" id="bk-scheduled">
+    <span class="switch" aria-hidden="true"></span>
+  </label>
+  <p id="bk-scheduled-on" class="dim small" data-i18n>Backups also run on their own a few times a day.</p>
   <button type="button" id="bk-now" data-i18n>Back up now</button>
   <p id="bk-now-msg" class="dim small"></p>
 </section>
@@ -135,6 +141,7 @@ async function loadStatus() {
   const el = $("#bk-status");
   try {
     const s = await api("/backup/status");
+    showSchedule(s);
     if (!s.configured) {
       el.textContent = T("No storage connected yet — set one up below.");
       return;
@@ -155,6 +162,28 @@ async function loadStatus() {
     el.textContent = e.message;
   }
 }
+
+/* Phase 5: a box linked to a vibb server keeps its bookmarks and settings
+   there, so its scheduled backup is off unless turned on here. */
+function showSchedule(s) {
+  $("#bk-linked").hidden = !s.linked;
+  $("#bk-scheduled").checked = !!s.scheduled;
+  $("#bk-scheduled-on").hidden = !s.scheduled;
+}
+
+$("#bk-scheduled").addEventListener("change", async () => {
+  const box = $("#bk-scheduled");
+  box.disabled = true;
+  try {
+    showSchedule(await api("/backup/schedule",
+                           { method: "POST", body: { on: box.checked } }));
+  } catch (e) {
+    box.checked = !box.checked;
+    toast(e.message);
+  } finally {
+    box.disabled = false;
+  }
+});
 
 /* Only ever called from the "Show backups" button: this spawns restic on
    the box, so it must be something the owner asked for, not a side effect

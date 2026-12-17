@@ -39,6 +39,15 @@ server owns the library. Three parts:
   engine records "skipped" and never fetches it. The key goes no further
   than that call: never logged, never in a report (only the version and
   how it was taken).
+- bookmarks on the server (phase 5, docs/PLAN-server-phase5.md): the
+  report carries the bookmark files (backup's progress list, one list)
+  whose sha the server has not acknowledged, the names gone since, and
+  `full` once after a link; the server is a mirror of this box's own,
+  used when a new box REPLACES this one: after a link whose collect said
+  `replaced`, `GET bookmarks` writes the files the new box lacks (never
+  over one it has). A changed file counts as a status change (30 s
+  debounce); while audio plays, uploads for them alone are at most one
+  per BM_UPLOAD_S; while BUSY none at all. File contents are never logged.
 
 The link's cost rules (PLAN-server.md) are this module's contract: it
 runs only while the box is on a network and not in hotspot, never wakes
@@ -58,7 +67,7 @@ with the waits' count and durations, failures and new connections;
 each failure's line says which request failed and how long it had run.
 
 Never logged: the box key, the pairing secret, the Authorization header,
-a Wi-Fi password, the Soloist key.
+a Wi-Fi password, the Soloist key, a bookmark file's contents.
 """
 
 import hashlib
@@ -74,6 +83,7 @@ import threading
 import time
 import urllib.parse
 
+from vibb import backup as _backup
 from vibb import library as _library
 from vibb import listings as _listings
 from vibb import remote as _remote
@@ -106,6 +116,14 @@ NET_POLL_S = float(os.environ.get("VIBB_LINK_NET_POLL_S", "15"))
 BUSY_POLL_S = float(os.environ.get("VIBB_LINK_BUSY_POLL_S", "30"))
 HOUR_S = 3600.0                     # the link's hourly field-log line
 COVER_MAX = 512 * 1024              # the server's cap on a cover PUT
+# Phase 5: bookmarks. Uploads for them alone while audio plays: at most one
+# per BM_UPLOAD_S. The caps are the server's (store.BM_*): one file's JSON,
+# and a report's whole `bookmarks` value.
+BM_UPLOAD_S = float(os.environ.get("VIBB_LINK_BM_UPLOAD_S", "600"))
+BM_FILE = os.path.join(STATE_DIR, "server-bookmarks.json")   # the ack map
+BM_FILE_MAX = 128 * 1024
+BM_REPORT_MAX = 192 * 1024
+BM_NAME_RE = re.compile(r"^(state|soloist)/[A-Za-z0-9._/-]{1,200}\.json$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 WIFI_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
@@ -475,6 +493,104 @@ def entry_covers(lib=None):
     return covers, paths
 
 
+# --- bookmarks (phase 5) ----------------------------------------------------------
+
+def _compact(v):
+    """JSON as the request carries it (Conn.request's separators)."""
+    return json.dumps(v, separators=(",", ":"))
+
+
+def _soloist_store():
+    return os.path.join(_backup.SOLOIST_DATA, "vibb")
+
+
+def bookmark_files():
+    """{name: path} of the files a linked box keeps on the server: backup's
+    progress list (_progress_files - one list, so a file new to STATE_DIR
+    gets one decision, not two) under their names: `state/<file>` and
+    `soloist/<path in Soloist's store>`."""
+    out, store = {}, _soloist_store()
+    for path in _backup._progress_files():
+        if os.path.dirname(path) == STATE_DIR:
+            out["state/" + os.path.basename(path)] = path
+            continue
+        rel = os.path.relpath(path, store)
+        if not rel.startswith(".."):
+            out["soloist/" + rel.replace(os.sep, "/")] = path
+    return out
+
+
+def bookmark_name_ok(name):
+    return (isinstance(name, str) and bool(BM_NAME_RE.fullmatch(name))
+            and ".." not in name)
+
+
+def bookmark_path(name):
+    """Where a name from the server is written, or None: a bad name, a
+    state file backup leaves out, or a path outside its root."""
+    if not bookmark_name_ok(name):
+        return None
+    kind, rel = name.split("/", 1)
+    if kind == "state":
+        if "/" in rel or rel in _backup._STATE_EXCLUDE:
+            return None
+        return os.path.join(STATE_DIR, rel)
+    root = os.path.realpath(_soloist_store())
+    path = os.path.realpath(os.path.join(root, rel))
+    return path if path.startswith(root + os.sep) else None
+
+
+_BM_SHA = {}   # path -> ((mtime_ns, size), sha256 of the file)
+
+
+def _bm_sha(path):
+    """-> (sha256 of the file, its mtime) or None. Cached on (mtime_ns,
+    size): an unchanged file is not read again every report."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _BM_SHA.get(path)
+    if hit and hit[0] == key:
+        return hit[1], st.st_mtime
+    try:
+        with open(path, "rb") as f:
+            sha = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+    _BM_SHA[path] = (key, sha)
+    return sha, st.st_mtime
+
+
+def _load_bm(box_id):
+    """The ack map {box, ack: {name: sha}, full}: what the server said it
+    stored. Another box id (a new link), or no readable file (a reset):
+    empty, and `full` owed."""
+    try:
+        with open(BM_FILE) as f:
+            d = json.load(f)
+        ack = d.get("ack")
+        if d.get("box") == box_id and isinstance(ack, dict) \
+                and isinstance(d.get("full"), bool):
+            return {"box": box_id, "full": d["full"],
+                    "ack": {k: v for k, v in ack.items()
+                            if isinstance(k, str) and isinstance(v, str)}}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"box": box_id, "ack": {}, "full": True}
+
+
+def _save_bm(bm):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(BM_FILE + ".tmp", "w") as f:
+            json.dump(bm, f)
+        os.replace(BM_FILE + ".tmp", BM_FILE)
+    except OSError:
+        pass
+
+
 # --- the link -------------------------------------------------------------------
 
 class Link:
@@ -493,13 +609,17 @@ class Link:
     engine is soloist, `soloist_configure(key)` is POST /soloist/configure's
     code ("" removes) and returns its HTTP status, `soloist_has_key()`
     says a key file is there (without soloist_configure the link asks for
-    no key)."""
+    no key).
+
+    Phase 5: `playing()` says audio plays (bookmarks change every ~30 s
+    then, and their uploads are capped at one per BM_UPLOAD_S)."""
 
     def __init__(self, apply, net_ok, report, busy=None, server_url=None,
                  save_wifi=None, ops=None, live_status=None,
                  a2dp_active=None, load_settings=None, apply_settings=None,
                  engine_busy=None, soloist_engine=None,
-                 soloist_configure=None, soloist_has_key=None):
+                 soloist_configure=None, soloist_has_key=None,
+                 playing=None):
         self.apply = apply
         self.net_ok = net_ok
         self.report = report
@@ -545,6 +665,17 @@ class Link:
         self._art_owed = False      # section pictures that met BUSY
         self._hour = {"at": time.monotonic(), "waits": [], "fail": 0,
                       "opened": 0}
+        # phase 5: the ack map (loaded per box id), {name: sha} the box
+        # will not send again until the file changes (too big, not JSON,
+        # or not taken by the server), the last report that carried them,
+        # what the report being sent carries, and whether this server
+        # keeps bookmarks at all (an older one answers no bookmarks_ack)
+        self.playing = playing or (lambda: False)
+        self._bm = None
+        self._bm_skip = {}
+        self._bm_at = time.monotonic()
+        self._bm_sent = None
+        self._bm_server = True
 
     # -- helpers ---------------------------------------------------------------
 
@@ -561,6 +692,7 @@ class Link:
             self.conn.close()
             self._hour["opened"] += self.conn.opened
         self.conn, self._conn_key, self._fresh = None, None, True
+        self._bm_server = True      # a new connection asks again
 
     def _conn_for(self, cfg):
         key = (cfg["url"], cfg["box_id"], cfg["key"])
@@ -576,6 +708,7 @@ class Link:
 
     _req_at = None
     _req_what = None
+    _bm_sent = None     # phase 5: the bookmarks the report being sent carries
 
     def _req(self, method, path, body=None, headers=None, ok=(200,),
              ctype="application/json", timeout=None):
@@ -642,6 +775,10 @@ class Link:
                     self.migrate(cfg)
                     if not linked():
                         return "idle"     # unlinked while it waited
+                if cfg.get("restore_bookmarks"):
+                    self.restore_bookmarks(cfg)     # phase 5: replaced a box
+                    if not linked():
+                        return "idle"
                 self.sync_library()
                 self.send_state()
                 self._fresh = False
@@ -1051,6 +1188,8 @@ class Link:
             return True             # covers that met BUSY (phase 4a)
         if now - self._state_at >= STATE_FLOOR_S:
             return True
+        if self._bm_due(now):
+            return True             # phase 5: a bookmark file changed
         key = self._status_now()
         if key is not None and key != self._status_key:
             if self._changed_at is None:
@@ -1072,6 +1211,8 @@ class Link:
         # the server's Soloist key: only its version and how it was taken
         rep["soloist_key"] = (dict(self._key) if self._key["version"]
                               and self._key["result"] else None)
+        # phase 5: the bookmark files the server lacks (null: none, or BUSY)
+        rep["bookmarks"] = self.build_bookmarks()
         return rep
 
     def send_state(self):
@@ -1081,7 +1222,9 @@ class Link:
         self._status_key = json.dumps(rep.get("status"), sort_keys=True)
         self._changed_at = None
         self._force_state = self._sweep = False
-        need = _json(data).get("need") or []
+        ans = _json(data)
+        self._bm_acked(ans)
+        need = ans.get("need") or []
         self._covers_owed = False
         for sha in need[:50]:
             path = self._cover_paths.get(sha) if isinstance(sha, str) else None
@@ -1097,6 +1240,203 @@ class Link:
                 continue                       # changed since the report
             self._req("PUT", f"covers/{sha}", raw, ok=(200, 201, 204),
                       ctype=_image_type(raw) or "image/jpeg")
+
+    # -- bookmarks (phase 5) -----------------------------------------------------
+
+    def _bm_state(self):
+        cfg = read_config()
+        if cfg is None:
+            return None
+        if self._bm is None or self._bm["box"] != cfg["box_id"]:
+            self._bm = _load_bm(cfg["box_id"])
+            self._bm_skip = {}
+        return self._bm
+
+    def _bm_skipped(self, name, sha, why):
+        if self._bm_skip.get(name) != sha:
+            log(f"bookmarks: {name} not sent ({why})")
+        self._bm_skip[name] = sha
+
+    def _bm_pending(self):
+        """-> ([(mtime, name, path, sha)] of the files the server has not
+        acknowledged as they are now, [names] gone since they were), or
+        None when there is no link."""
+        bm = self._bm_state()
+        if bm is None:
+            return None
+        files, changed = bookmark_files(), []
+        for name, path in sorted(files.items()):
+            if not bookmark_name_ok(name):
+                self._bm_skipped(name, "", "a name the server refuses")
+                continue
+            got = _bm_sha(path)
+            if got is None:
+                continue
+            sha, mtime = got
+            if bm["ack"].get(name) == sha or self._bm_skip.get(name) == sha:
+                continue
+            changed.append((mtime, name, path, sha))
+        gone = sorted(n for n in bm["ack"] if n not in files)
+        return changed, gone
+
+    def _bm_due(self, now):
+        """A report for the bookmarks' sake: never while BUSY; while
+        audio plays at most one per BM_UPLOAD_S; else once the newest
+        change is STATE_DEBOUNCE_S old (a pause or a stop, settled)."""
+        if not self._bm_server:
+            return False
+        got = self._bm_pending()
+        if got is None:
+            return False
+        changed, gone = got
+        if not changed and not gone and not self._bm["full"]:
+            return False
+        if self._busy_now():
+            return False
+        try:
+            playing = bool(self.playing())
+        except Exception:  # noqa: BLE001 — cannot tell: the cap holds
+            playing = True
+        if playing:
+            return now - self._bm_at >= BM_UPLOAD_S
+        age = time.time() - max([c[0] for c in changed] or [0])
+        return age >= STATE_DEBOUNCE_S or age < 0
+
+    def build_bookmarks(self):
+        """The report's `bookmarks`: the files the server has not
+        acknowledged, oldest change first, up to BM_REPORT_MAX (the rest
+        go next report); `gone`; `full` once after a link or an ack reset,
+        only when every file fits in this one report (else the sweep is
+        dropped, logged). None: nothing to send, BUSY, or a server that
+        keeps no bookmarks."""
+        self._bm_sent = None
+        if not self._bm_server:
+            return None
+        got = self._bm_pending()
+        if got is None:
+            return None
+        changed, gone = got
+        bm = self._bm
+        if (not changed and not gone and not bm["full"]) or self._busy_now():
+            return None
+        out = {"files": {}, "gone": gone, "full": False}
+        size, more = len(_compact(out)), False
+        for _mtime, name, path, sha in sorted(changed):
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                data = json.loads(raw)
+            except (OSError, ValueError):
+                self._bm_skipped(name, sha, "not JSON")
+                continue
+            if hashlib.sha256(raw).hexdigest() != sha:
+                continue                    # changed since: the next report
+            if not isinstance(data, (dict, list)):
+                self._bm_skipped(name, sha, "not a JSON object")
+                continue
+            if len(_compact(data)) > BM_FILE_MAX:
+                self._bm_skipped(name, sha, f"over {BM_FILE_MAX} bytes")
+                continue
+            item = {"sha": sha, "data": data}
+            n = len(_compact(item)) + len(_compact(name)) + 2   # "name":..,
+            if size + n > BM_REPORT_MAX:
+                more = True
+                break
+            out["files"][name] = item
+            size += n
+        if bm["full"]:
+            if more:
+                bm["full"] = False
+                _save_bm(bm)
+                log("bookmarks: too many to send at once - sent in parts, "
+                    "no full sweep")
+            else:
+                out["full"] = True
+        if not out["files"] and not out["gone"] and not out["full"]:
+            return None
+        self._bm_sent = out
+        return out
+
+    def _bm_acked(self, ans):
+        """The POST state answer's `bookmarks_ack` -> the ack map. A sent
+        file the server did not take is not sent again until it changes;
+        an answer without the key: this server keeps no bookmarks."""
+        sent, self._bm_sent = self._bm_sent, None
+        if sent is None:
+            return
+        self._bm_at = time.monotonic()
+        ack = ans.get("bookmarks_ack")
+        if not isinstance(ack, dict):
+            self._bm_server = False
+            log("bookmarks: this server keeps none (no bookmarks_ack)")
+            return
+        bm = self._bm
+        for name, item in sent["files"].items():
+            if ack.get(name) == item["sha"]:
+                bm["ack"][name] = item["sha"]
+            else:
+                self._bm_skipped(name, item["sha"], "the server refused it")
+        for name in sent["gone"]:
+            bm["ack"].pop(name, None)
+        if sent["full"]:
+            bm["full"] = False
+        _save_bm(bm)
+        if sent["files"] or sent["gone"]:
+            log(f"bookmarks: {len(ack)} stored on the server"
+                + (f", {len(sent['gone'])} gone" if sent["gone"] else "")
+                + (" (full)" if sent["full"] else ""))
+
+    def restore_bookmarks(self, cfg):
+        """After a link that REPLACED a box: GET bookmarks -> each file this
+        box does not have, written atomically (never over one it has); a
+        bad name or a value that is not a JSON object is skipped, logged
+        by name. Then the ack map starts empty with `full` owed. Waits
+        while BUSY (once, like the import)."""
+        if not self._quiet():
+            return
+        _st, _h, data = self._req("GET", "bookmarks")
+        files = _json(data).get("files")
+        data = None
+        if not isinstance(files, dict):
+            raise LinkError(200, "bookmarks: bad shape")
+        wrote = have = bad = 0
+        for name, val in sorted(files.items()):
+            path = bookmark_path(name)
+            if path is None or not isinstance(val, (dict, list)):
+                bad += 1
+                log(f"bookmarks: {str(name)[:120]!r} from the server skipped "
+                    + ("(bad name)" if path is None else "(not JSON)"))
+                continue
+            if os.path.lexists(path):
+                have += 1
+                continue
+            try:
+                owner = _backup._target_owner(path)
+                _backup._makedirs_owned(os.path.dirname(path), owner)
+                tmp = path + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(val, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if owner:
+                    try:
+                        os.chown(tmp, *owner)
+                    except OSError:
+                        pass
+                os.replace(tmp, path)
+                wrote += 1
+            except OSError as e:
+                bad += 1
+                log(f"bookmarks: {name} not written ({e.__class__.__name__})")
+        files = None
+        new = read_config() or cfg
+        new.pop("restore_bookmarks", None)
+        write_config(new)
+        self._bm = {"box": new["box_id"], "ack": {}, "full": True}
+        self._bm_skip = {}
+        _save_bm(self._bm)
+        log(f"bookmarks from the replaced box: {wrote} written, {have} "
+            "kept (already here)" + (f", {bad} skipped" if bad else ""))
 
     # -- first link ------------------------------------------------------------
 
@@ -1154,6 +1494,7 @@ class Link:
         self._key = {"version": "", "result": None}
         self._key_seen = ""
         _write_link_state(settings_rev=0, soloist_key=None)
+        self._bm, self._bm_skip, self._bm_sent = None, {}, None
 
     def revoke(self):
         """401: the server forgot this box. Keep the file for the record
@@ -1266,11 +1607,18 @@ class Pairing:
                             and d["box_id"] and d["key"]):
                         self.state = "failed"
                         return
-                    write_config({"url": self.url, "box_id": d["box_id"],
-                                  "key": d["key"], "pwa_url": self.pwa_url,
-                                  "linked_at": int(time.time())})
+                    cfg = {"url": self.url, "box_id": d["box_id"],
+                           "key": d["key"], "pwa_url": self.pwa_url,
+                           "linked_at": int(time.time())}
+                    if d.get("replaced") is True:
+                        # phase 5: the link fetches the replaced box's
+                        # bookmarks before its first report
+                        cfg["restore_bookmarks"] = True
+                    write_config(cfg)
                     self.state = "linked"
-                    log(f"linked as box {d['box_id']}")
+                    log(f"linked as box {d['box_id']}"
+                        + (" (replacing a box)" if d.get("replaced") is True
+                           else ""))
                     if self.on_linked:
                         self.on_linked()
                     return
@@ -1296,7 +1644,7 @@ def start(apply, net_ok, report, busy=None, server_url=None, save_wifi=None,
     """The daemon's one link thread (idles while unlinked). Phase 4a:
     `ops` (daemon.REMOTE_OPS), `live_status` and `a2dp_active` make it a
     remote-controllable box; `hooks`: the 4c settings and Soloist key
-    callables (Link's keyword arguments)."""
+    callables, phase 5's `playing` (Link's keyword arguments)."""
     global LINK
     LINK = Link(apply, net_ok, report, busy=busy, server_url=server_url,
                 save_wifi=save_wifi, ops=ops, live_status=live_status,

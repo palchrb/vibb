@@ -102,6 +102,9 @@ _STATE_EXCLUDE = frozenset({
     # The server link's last applied library version (AM-180): bookkeeping
     # about the server, which re-sends what it owns after any restore.
     "server-link.json",
+    # Phase 5: which bookmark files the vibb server has acknowledged -
+    # bookkeeping about the server (serverlink.BM_FILE).
+    "server-bookmarks.json",
 })
 
 RESTORE_TMP_SUFFIX = ".vibbrestore.tmp"
@@ -381,13 +384,40 @@ def apply_tree(tree):
 
 
 # --- backend config (generic: any rclone remote, pasted in the PWA) ---------
-def load_repo():
-    """The configured restic repo string, or "" when unset."""
+def _read_conf():
     try:
         with open(BACKUP_CONF) as f:
-            return json.load(f).get("repo") or ""
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return ""
+        return {}
+
+
+def load_repo():
+    """The configured restic repo string, or "" when unset."""
+    return _read_conf().get("repo") or ""
+
+
+def linked():
+    """The box is linked to a vibb server (serverlink's SERVER_FILE)."""
+    return os.path.exists(SERVER_FILE)
+
+
+def scheduled():
+    """Does the scheduled backup (the timer, the way down) run? The
+    owner's choice on the backup page when made; else on for a box on its
+    own and OFF for a box linked to a vibb server (phase 5: its bookmarks
+    and settings are on the server, and so is its library)."""
+    v = _read_conf().get("scheduled")
+    return v if isinstance(v, bool) else not linked()
+
+
+def set_scheduled(on):
+    """The backup page's switch. -> status()."""
+    if not isinstance(on, bool):
+        raise ValueError("on (true/false) required")
+    _write_secret_json(BACKUP_CONF, dict(_read_conf(), scheduled=on))
+    return status()
 
 
 def configured():
@@ -405,7 +435,8 @@ def status():
     SUCCEEDED. Without it a box whose every run has failed for a month looks
     identical to a healthy one (QA 2026-08-17)."""
     out = {"configured": configured(), "repo": load_repo(),
-           "last_ok": None, "last_error": None}
+           "last_ok": None, "last_error": None,
+           "linked": linked(), "scheduled": scheduled()}
     try:
         with open(LAST_FILE) as f:
             last = json.load(f)
@@ -520,7 +551,7 @@ def configure(rclone_conf_text, repo=None, repo_password=None, path=None):
         _restore_bytes(RCLONE_CONF, prev_conf)
         _restore_bytes(RESTIC_PASS_FILE, prev_pass)
         raise
-    _write_secret_json(BACKUP_CONF, {"repo": repo})
+    _write_secret_json(BACKUP_CONF, dict(_read_conf(), repo=repo))
     return status()
 
 
@@ -827,6 +858,12 @@ def main(argv=None):
     """
     if not configured():
         print("backup: no backend configured — nothing to do")
+        return 0
+    if not scheduled():
+        print("backup: the scheduled backup is off"
+              + (" (linked to a vibb server: bookmarks and settings are "
+                 "kept there)" if linked() else "")
+              + " — turn it on on the backup page")
         return 0
     if not clock_trusted():
         print("backup: clock not trusted yet (no RTC) — skipping this run")

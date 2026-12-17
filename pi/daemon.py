@@ -5179,6 +5179,13 @@ class Handler(BaseHTTPRequestHandler):
                     threading.Thread(target=_audio_policy_run, args=("request",),
                                      daemon=True).start()
                     self._send(202, {"started": True})
+            elif self.path == "/backup/schedule":
+                # phase 5: the scheduled backup on or off (off by default
+                # on a box linked to a vibb server). Privileged: a POST.
+                try:
+                    self._send(200, _backup.set_scheduled(body.get("on")))
+                except ValueError as e:
+                    self._send(400, {"error": str(e)})
             elif self.path == "/backup/now":
                 try:
                     r = _backup.backup_now()
@@ -7500,7 +7507,8 @@ def main():
                       engine_busy=_server_engine_busy,
                       soloist_engine=lambda: paths.GO_UNIT == "vibb-soloistd",
                       soloist_configure=_server_soloist_configure,
-                      soloist_has_key=_soloist_has_key)
+                      soloist_has_key=_soloist_has_key,
+                      playing=_audible_now)   # phase 5: the bookmarks' cap
     threading.Thread(target=_wifi_ps_governor, daemon=True).start()
     # Settle the session verdict in its own thread. It used to hang off
     # the boot-resume thread, which returned early on the common boots

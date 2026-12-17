@@ -87,7 +87,8 @@ def call(path, method="POST", body=None, tok=None):
 for path, b in (("/backup/configure", {"rclone_conf": "[r]\ntype = s3\n",
                                        "repo_password": "p"}),
                 ("/backup/now", {}),
-                ("/backup/restore", {})):
+                ("/backup/restore", {}),
+                ("/backup/schedule", {"on": False})):     # phase 5
     st, _ = call(path, body=b)
     assert st == 401, f"{path} must be privileged, got {st}"
 assert not CALLS, "a refused call must not have reached the engine"
@@ -167,6 +168,18 @@ st, _ = call("/backup/restore", tok=TOKEN, body={"snapshot": "2222"})
 assert st == 400, st
 assert daemon._RESTORING[0] is False, "same for a rejected bundle"
 print("6. a failed restore releases the writers instead of wedging them OK")
+
+# --- 7. phase 5: the scheduled backup on/off (the page's switch) ------------
+assert not os.path.exists(backup.BACKUP_CONF), "the refused POST wrote nothing"
+st, body = call("/backup/schedule", tok=TOKEN, body={"on": False})
+assert st == 200, (st, body)
+assert json.load(open(backup.BACKUP_CONF)) == {"scheduled": False}
+assert backup.scheduled() is False
+st, body = call("/backup/schedule", tok=TOKEN, body={"on": "yes"})
+assert st == 400, (st, body)
+assert call("/backup/schedule", tok=TOKEN, body={"on": True})[0] == 200
+assert backup.scheduled() is True
+print("7. the scheduled backup is switched on and off, privileged OK")
 
 print("\nBACKUP ROUTES OK — all privileged, the open-GET default is "
       "overridden, a restore reboots, and a failed one lets go.")

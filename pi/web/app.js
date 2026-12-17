@@ -2981,6 +2981,11 @@ function boxFacts(b, dl) {
       ? T("1 entry · {size}", { size })
       : T("{n} entries · {size}", { n: kept.count, size })]);
   }
+  // phase 5: its bookmark files kept here, and when the newest came
+  const bm = b.bookmarks;
+  if (bm && bm.count > 0) {
+    rows.push([T("Bookmarks"), T("{n}, last saved {ago}", { n: bm.count, ago: ago(bm.at) })]);
+  }
   if (b.host) rows.push([T("Address"), b.host]);
   // "<hash> (<branch>)" as install.sh recorded it (AM-187)
   if (b.sw) rows.push([T("Version"), String(b.sw).slice(0, 72)]);
@@ -3378,6 +3383,11 @@ function openBox(b) {
     unlink.hidden = true;
     const p = document.createElement("p");
     p.className = "dim small";
+    // phase 5 (owner 2026-12-17): unlinking deletes its bookmarks at once
+    const bmNote = document.createElement("p");
+    bmNote.className = "small";
+    bmNote.textContent = T("The bookmarks of “{name}” are deleted too. If it is to be replaced, approve the new box as its replacement first.",
+      { name: b.name });
     p.textContent = gone
       ? T("“{name}” leaves this list, with what it last reported and the choice of what it has. If it is still linked, it runs on its own the next time it is on, with the library it has. It can be linked again from the box's screen.",
           { name: b.name })
@@ -3409,7 +3419,7 @@ function openBox(b) {
       unlink.hidden = false;
     });
     ask.textContent = "";
-    ask.append(p, yes, no);
+    ask.append(p, bmNote, yes, no);
   });
   ask.appendChild(unlink);
   body.appendChild(ask);
@@ -3510,6 +3520,46 @@ function openApproval(link) {
   what.className = "dim small";
   what.textContent = T("The box gets its library from here, and this app shows what is on it. Only approve a box you have in front of you.");
   body.appendChild(what);
+  /* phase 5: a new box, or the replacement of a linked one (a dead SD
+     card): it takes over that box's library, settings, Wi-Fi networks
+     and bookmarks, and the old one is unlinked */
+  let replaces = null;
+  if (BOXES.length) {
+    const f = document.createElement("div");
+    f.className = "field";
+    const hint = document.createElement("p");
+    hint.className = "dim small";
+    hint.hidden = true;
+    const choice = (label, id) => {
+      const row = document.createElement("label");
+      row.className = "switch-row";
+      const txt = document.createElement("span");
+      txt.className = "set-label";
+      txt.textContent = label;
+      const rb = document.createElement("input");
+      rb.type = "radio";
+      rb.name = "link-as";
+      rb.checked = id === null;
+      const sw = document.createElement("span");
+      sw.className = "switch";
+      sw.setAttribute("aria-hidden", "true");
+      rb.addEventListener("change", () => {
+        replaces = id;
+        const old = BOXES.find((x) => x.id === id);
+        hint.hidden = !old;
+        if (old) {
+          hint.textContent = T("“{name}” takes over the library, settings, Wi-Fi networks and bookmarks of “{old}”, which is unlinked.",
+            { name: p.name || "?", old: old.name });
+        }
+      });
+      row.append(txt, rb, sw);
+      f.appendChild(row);
+    };
+    choice(T("New box"), null);
+    for (const b of BOXES) choice(T("Replaces {name}", { name: b.name }), b.id);
+    f.appendChild(hint);
+    body.appendChild(f);
+  }
   const yes = document.createElement("button");
   yes.type = "button";
   yes.className = "primary wide";
@@ -3518,10 +3568,11 @@ function openApproval(link) {
     yes.disabled = true;
     const known = new Set(BOXES.map((b) => b.id));
     try {
-      const r = await api("/link", { method: "POST",
-        body: { pair_id: link.pair_id, s: link.s } });
+      const req = { pair_id: link.pair_id, s: link.s };
+      if (replaces) req.replaces = replaces;
+      const r = await api("/link", { method: "POST", body: req });
       LINK_OFFER = null;
-      const id = r && (r.box_id || r.id);
+      const id = (r && (r.box_id || r.id)) || replaces;
       if (id) storeSet(BOX_KEY, id); else CHOOSE_NEW = known;
       toast(T("“{name}” is linked", { name: p.name || "?" }));
       closeSheets();
@@ -3550,6 +3601,7 @@ function showManaged(m) {
   const banner = $("#lib-managed");
   if (!banner) return;
   banner.hidden = !MANAGED;
+  $("#backup-linked").hidden = !MANAGED;   // phase 5: restic is not needed
   $("#btn-add-open").hidden = !!MANAGED;
   $("#btn-own-open").hidden = !MANAGED;
   if (MANAGED) renderStorytelManaged();

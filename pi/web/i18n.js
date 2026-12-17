@@ -539,6 +539,9 @@
     "Save and connect": "Lagre og koble til",
     "Back up now": "Ta kopi nå",
     "Backups also run on their own a few times a day.": "Boksen tar også kopi av seg selv noen ganger om dagen.",
+    // phase 5: a box linked to a vibb server keeps its places there
+    "Linked to a server: bookmarks and settings are kept there": "Tilkoblet server: bokmerker og innstillinger ligger der",
+    "Back up on its own": "Ta kopi av seg selv",
     "Restore": "Gjenopprett",
     "Replaces this box's library, settings, logins and bookmarks with a saved copy, then <strong>reboots</strong>. The box keeps its own QR code — restoring never brings back an old one — and a Bluetooth speaker has to be paired again.":
       "Erstatter bibliotek, innstillinger, innlogginger og bokmerker på denne boksen med en lagret kopi, og <strong>starter boksen på nytt</strong>. Boksen beholder sin egen QR-kode — en gjenoppretting henter aldri tilbake en gammel — og Bluetooth-høyttaleren må kobles til på nytt.",
@@ -667,6 +670,15 @@
     "The box gets its library from here, and this app shows what is on it. Only approve a box you have in front of you.":
       "Boksen får biblioteket sitt herfra, og denne appen viser hva som er på den. Godkjenn bare en boks du har foran deg.",
     "“{name}” is linked": "«{name}» er koblet til",
+    // phase 5: bookmarks on the server, and replacing a box
+    "New box": "Ny boks",
+    "Replaces {name}": "Erstatter {name}",
+    "“{name}” takes over the library, settings, Wi-Fi networks and bookmarks of “{old}”, which is unlinked.":
+      "«{name}» tar over biblioteket, innstillingene, Wi-Fi-nettene og bokmerkene til «{old}», som kobles fra.",
+    "Bookmarks": "Bokmerker",
+    "{n}, last saved {ago}": "{n}, sist lagret {ago}",
+    "The bookmarks of “{name}” are deleted too. If it is to be replaced, approve the new box as its replacement first.":
+      "Bokmerkene til «{name}» slettes også. Skal den erstattes, godkjenn den nye boksen som erstatning først.",
     "The library is managed by the server": "Biblioteket styres av serveren",
     "The library is managed by the server — change it in the server app.":
       "Biblioteket styres av serveren — endre det i server-appen.",
