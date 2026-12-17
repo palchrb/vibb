@@ -250,6 +250,10 @@ class SyncHandler(Base):
         if method == "GET" and m:
             code, obj = self.app.store.pair_collect(
                 m.group(1), self.q1(q, "proof"))
+            if obj.get("replaced"):
+                # phase 5: the old box's commands and lease are not the
+                # new one's
+                self.app.remote.forget(obj["box_id"])
             return self.send_json(code, obj)
         m = re.fullmatch(r"covers/([0-9a-f]{64})", p)
         handler = {("POST", "import"): self._import,
@@ -260,6 +264,7 @@ class SyncHandler(Base):
                    ("POST", "live"): self._live,          # phase 4a
                    ("GET", "settings"): self._settings_get,           # 4c
                    ("GET", "soloist/key"): self._soloist_key_get,
+                   ("GET", "bookmarks"): self._bookmarks_get,   # phase 5
                    }.get((method, p))
         if handler is None and m and method in ("GET", "PUT"):
             handler = self._cover_get if method == "GET" else self._cover_put
@@ -394,7 +399,9 @@ class SyncHandler(Base):
         try:
             while True:
                 gen = st.gen
-                if not st.box_exists(box):
+                # unlinked, or replaced (phase 5: a new key on the row):
+                # this held wait answers 401 at once
+                if st.auth(self.headers.get("Authorization")) != box:
                     return self.send_json(401, {"error": "unlinked"})
                 version = st.box_doc(box)[0]
                 out = {"version": version}
@@ -437,15 +444,24 @@ class SyncHandler(Base):
         finally:
             st.hold(box, -1)
             rm.wait_end(box, token, began, early)
-            if st.box_exists(box):
+            if st.auth(self.headers.get("Authorization")) == box:
                 st.touch(box)
 
     def _state(self, box, q):
         body = self.json_body(cfg.CAP_STATE, empty_ok=False)
         if body is None:
             return
-        need = self.app.store.save_report(box, body)
-        self.send_json(200, {"need": need})
+        need, ack = self.app.store.save_report(box, body)
+        out = {"need": need}
+        if ack is not None:            # phase 5: the report had bookmarks
+            out["bookmarks_ack"] = ack
+        self.send_json(200, out)
+
+    def _bookmarks_get(self, box, q):
+        """Phase 5: this box's own bookmark files, {files: {name: data}},
+        for a box that just replaced another. Never cached, never logged."""
+        self.send_json(200, self.app.store.box_bookmarks(box),
+                       [("Cache-Control", "no-store")])
 
     def _live(self, box, q):
         """Phase 4a: {seq, results, status} from the box's side
@@ -867,7 +883,12 @@ class PwaHandler(Base):
             pair_id = str(body.get("pair_id") or "")
             if not re.fullmatch(_ID, pair_id) or not body.get("s"):
                 return self.send_json(400, {"error": "pair_id and s required"})
-            code, obj = st.pair_approve(pair_id, str(body["s"]))
+            # phase 5: "Erstatter <name>" - the box the new one replaces
+            rep = body.get("replaces")
+            if rep is not None and not (isinstance(rep, str)
+                                        and re.fullmatch(_ID, rep)):
+                return self.send_json(400, {"error": "replaces: a box id"})
+            code, obj = st.pair_approve(pair_id, str(body["s"]), rep)
             return self.send_json(code, obj)
         if path == "/wifi":
             return self._wifi_add(body)

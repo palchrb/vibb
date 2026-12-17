@@ -151,12 +151,14 @@ It checks, one ✓/✗ line each, with what to fix under a ✗:
 Exit 0 when all passed. `--hold <s>` (max 60) shortens the wait;
 `--allow-http` takes a plain-http sync address (tests only).
 
-## Data and backup
+## Data
 
 Everything lives in `./data`:
 
 - `vibb.db` (+ `-wal`, `-shm`): the library, the boxes (only SHA-256 of
-  their keys), ticks, entry covers, pairings
+  their keys), ticks, entry covers, pairings, each box's settings and,
+  since phase 5, each box's bookmarks (where every child is in every
+  book)
 - `covers/<sha256>.jpg`: content-addressed pictures
 - `secrets/` (0700): `storytel.json` (the Storytel login),
   `spotify-api.json` (the Spotify app credentials, from the first box),
@@ -166,10 +168,19 @@ Everything lives in `./data`:
 - `state/` (0700): the Storytel session
 - `cache/`: what lookups downloaded (can be deleted)
 
-Back up `./data` whole. For a consistent copy while running, take the
-database with SQLite's online backup and the rest with a plain copy:
+## Backup
+
+`./data` (`vibb.db`, `secrets/`, `covers/`) is now the one copy of the
+household's places: a linked box sends its bookmarks here (its own
+scheduled restic backup is off by default, phase 5), and a box whose SD
+card dies is replaced from here ("Erstatter <box>" when the new one is
+approved). Back up `./data` whole. For a consistent copy while running,
+take the database with SQLite's online backup, then any file backup of
+the copy and the rest:
 
 ```sh
+sqlite3 data/vibb.db ".backup data/vibb-backup.db"
+# or, without sqlite3 on the host:
 docker compose exec vibb-server python -c \
   "import sqlite3; s = sqlite3.connect('/data/vibb.db'); d = sqlite3.connect('/data/vibb-backup.db'); s.backup(d)"
 tar czf vibb-server-$(date +%F).tgz -C data vibb-backup.db covers secrets
@@ -190,6 +201,7 @@ python3 tests/server_netguard.py
 python3 tests/server_remove_box.py
 python3 tests/server_check.py
 python3 tests/server_wifi.py
+python3 tests/server_bookmarks.py
 ```
 
 Each starts the server in-process on ephemeral ports with a temp data dir

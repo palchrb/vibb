@@ -76,7 +76,9 @@ assert [x["id"] for x in b["boxes"]] == [r["box_id"]]
 one = b["boxes"][0]
 assert set(one) == {"id", "name", "host", "online", "last_seen", "battery",
                     "disk", "sw", "retained", "storytel",
-                    "remote"}, one             # phase 4a: remote control
+                    "remote",                  # phase 4a: remote control
+                    "bookmarks"}, one          # phase 5: count, newest at
+assert one["bookmarks"] is None, "no bookmarks sent yet"
 assert one["remote"] is False, "no wait with c=1 yet"
 assert one["name"] == "Kjøkken" and one["host"] == "k.local"
 

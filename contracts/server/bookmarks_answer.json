@@ -1,0 +1,9 @@
+{
+  "files": {
+    "state/snipp-snapp-snute.json": {"url": "https://example.com/snipp-snapp-snute/ep12.mp3", "pos": 612.4,
+                                     "id": "ep12", "updated": 1796721600.5,
+                                     "episodes": {"ep12": {"pos": 612.4, "url": "https://example.com/snipp-snapp-snute/ep12.mp3",
+                                                           "updated": 1796721600.5}}},
+    "soloist/order-0123456789ab.json": {"uri": "spotify:playlist:0000000000000000000000", "order": [3, 1, 2]}
+  }
+}

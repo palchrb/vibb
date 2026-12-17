@@ -8,7 +8,8 @@ answers with exactly the files' keys:
     names and entries land in the shared library);
  3. library_answer.json: GET library for that box, with `retain`;
  4. state_report.json: POST state is taken and kept key for key (the
-    server's REPORT_KEYS are the file's keys), its answer is {need};
+    server's REPORT_KEYS are the file's keys, `bookmarks` stored apart),
+    its answer is {need} (+ bookmarks_ack when it had bookmarks);
  5. boxes_answer.json: GET /boxes, with a box that reported and a pending
     pairing, and the report's battery/disk/retained/sw passed through;
  6. ticks_answer.json: GET /ticks, a box id -> entry ids map."""
@@ -73,9 +74,14 @@ assert set(REP) == set(server_store.REPORT_KEYS), \
      set(REP) ^ set(server_store.REPORT_KEYS))
 rep = dict(REP, covers={})
 st, _h, r = box("POST", "state", rep, auth=tok)
-assert st == 200 and set(r) == {"need"}, (st, r)
+# phase 5: a report with `bookmarks` is answered with `bookmarks_ack` too
+assert st == 200 and set(r) == {"need", "bookmarks_ack"}, (st, r)
 kept, _at = STORE.report(bid)
-same_shape(rep, kept, "kept report", maps={"status.entries", "covers"})
+assert "bookmarks" not in kept, "bookmarks are stored apart"
+same_shape({k: v for k, v in rep.items() if k != "bookmarks"}, kept,
+           "kept report", maps={"status.entries", "covers"})
+st, _h, r = box("POST", "state", dict(rep, bookmarks=None), auth=tok)
+assert st == 200 and set(r) == {"need"}, (st, r)
 st, _h, r = pwa("GET", f"/library/status?box={bid}")
 assert st == 200 and r["entries"] == REP["status"]["entries"], r
 print("4. POST state: every key the file has is kept, the answer is {need} OK")

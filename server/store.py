@@ -18,6 +18,11 @@ Tables
   box_settings  a box's settings as desired state (4c, schema 4): the
                 values, `rev`, per key the rev of its last change, and
                 the rev the box last said it had applied (`applied_rev`)
+  bookmarks     a box's bookmark files as it last sent them (phase 5,
+                schema 5): name, the box's sha256 of the file, its JSON,
+                the server's clock when stored. Per box, never shared; the
+                box is the only writer (the server is a mirror for
+                replacing a box)
 
 One connection, one lock: every read and write goes through Store.lock
 (an RLock), so a load->mutate->save never interleaves with another. No
@@ -28,6 +33,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -39,7 +45,7 @@ import wifivault
 from vibb import libdoc, settingspec
 from vibb.spotify import is_spotify
 
-SCHEMA = 4
+SCHEMA = 5
 _MIGRATIONS = {
     1: [
         "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
@@ -85,15 +91,31 @@ _MIGRATIONS = {
              rev INTEGER NOT NULL, key_revs TEXT NOT NULL,
              applied_rev INTEGER NOT NULL DEFAULT 0, as_of REAL)""",
     ],
+    # 5: a box's bookmark files (phase 5, AM-191), and the box a waiting
+    # pairing replaces (approved as "Erstatter <name>")
+    5: [
+        """CREATE TABLE bookmarks (
+             box_id TEXT NOT NULL, name TEXT NOT NULL, sha TEXT NOT NULL,
+             data TEXT NOT NULL, at REAL NOT NULL,
+             PRIMARY KEY (box_id, name))""",
+        "ALTER TABLE pairs ADD COLUMN replaces TEXT",
+    ],
 }
 
 # What a state report may carry; anything else is dropped on arrival.
 REPORT_KEYS = ("library_version", "status", "covers", "media", "disk",
                "battery", "sw", "engine", "storytel", "soloist", "host",
-               "name", "retained", "wifi", "settings", "soloist_key")
+               "name", "retained", "wifi", "settings", "soloist_key",
+               "bookmarks")
 WIFI_PENDING_MAX = 20      # waiting networks per box
 # What a box may say about the Soloist key the server delivered.
 KEY_RESULTS = ("applied", "removed", "own", "skipped", "failed")
+# Phase 5: a bookmark file's name (its path under the box's state dir or
+# Soloist's store), one file's JSON, and a report's whole `bookmarks`
+BM_NAME = re.compile(r"^(state|soloist)/[A-Za-z0-9._/-]{1,200}\.json$")
+BM_FILE_MAX = 128 * 1024
+BM_REPORT_MAX = 192 * 1024
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 EMPTY_DOC = {"version": 1, "sections": []}
 
@@ -133,6 +155,16 @@ def settings_report(raw):
         base = 0
     return {"base_rev": base,
             "values": settingspec.valid_only(raw.get("values"))}
+
+
+def bookmark_name_ok(name):
+    return (isinstance(name, str) and bool(BM_NAME.fullmatch(name))
+            and ".." not in name)
+
+
+def _compact(v):
+    """JSON as the box measures it (json.dumps' defaults, no spaces)."""
+    return json.dumps(v, separators=(",", ":"))
 
 
 def key_report(raw):
@@ -611,6 +643,9 @@ class Store:
 
     def boxes(self):
         out = []
+        bms = {r["box_id"]: {"count": r["n"], "at": r["at"]} for r in self._q(
+            "SELECT box_id, COUNT(*) AS n, MAX(at) AS at FROM bookmarks "
+            "GROUP BY box_id")}
         for r in self._q("SELECT * FROM boxes ORDER BY created_at"):
             rep = json.loads(r["report"]) if r["report"] else {}
             out.append({"id": r["id"], "name": r["name"], "host": r["host"],
@@ -619,7 +654,10 @@ class Store:
                         "battery": rep.get("battery"),
                         "disk": rep.get("disk"), "sw": rep.get("sw"),
                         "retained": rep.get("retained"),
-                        "storytel": rep.get("storytel")})
+                        "storytel": rep.get("storytel"),
+                        # phase 5: how many of its bookmark files are here,
+                        # and when the newest came (null: none)
+                        "bookmarks": bms.get(r["id"])})
         return out
 
     def rename(self, box_id, name):
@@ -629,8 +667,9 @@ class Store:
                 raise KeyError(box_id)
 
     def unlink(self, box_id):
-        """Remove a box: its row (key, last report), its ticks and its
-        retained copies. Idempotent (AM-187): a box already gone - e.g.
+        """Remove a box: its row (key, last report), its ticks, its
+        retained copies, its settings, its waiting Wi-Fi and its
+        bookmarks (phase 5, owner 2026-12-17: at once). Idempotent (AM-187): a box already gone - e.g.
         unlinked on its own page, then removed here - is no error.
         -> True when there was a box to remove."""
         with self.tx() as db:
@@ -639,6 +678,7 @@ class Store:
             db.execute("DELETE FROM ticks WHERE box_id=?", (box_id,))
             db.execute("DELETE FROM retained WHERE box_id=?", (box_id,))
             db.execute("DELETE FROM box_settings WHERE box_id=?", (box_id,))
+            db.execute("DELETE FROM bookmarks WHERE box_id=?", (box_id,))
             wids =[r["id"] for r in db.execute(
                 "SELECT id FROM wifi WHERE box_id=?", (box_id,))]
             db.execute("DELETE FROM wifi WHERE box_id=?", (box_id,))
@@ -665,9 +705,13 @@ class Store:
 
     def save_report(self, box_id, report):
         """Keep a state report (known keys only); the box's covers become
-        entry covers (a box's wins). -> the cover hashes the server lacks,
-        for entries in the shared document."""
+        entry covers (a box's wins). `bookmarks` (phase 5) is stored apart
+        (the bookmarks table), never in `report`: the PWA never sees it.
+        -> (the cover hashes the server lacks, for entries in the shared
+        document; {name: sha} of the bookmark files stored, or None when
+        the report carried no `bookmarks`)."""
         rep = {k: report[k] for k in REPORT_KEYS if k in report}
+        bm = rep.pop("bookmarks", None)
         if "wifi" in rep:
             rep["wifi"] = wifi_report(rep["wifi"])
         if "settings" in rep:
@@ -692,10 +736,77 @@ class Store:
                 [(k, v) for k, v in cmap.items() if k in known])
             moved = (self._merge_settings(db, box_id, rep["settings"])
                      if rep.get("settings") else False)
+            ack = (self._save_bookmarks(db, box_id, bm)
+                   if isinstance(bm, dict) else None)
         if moved:
             self.bump()       # the box's wait carries the new settings_rev
         return sorted({v for k, v in cmap.items()
-                       if k in known and not covers.have(v)})
+                       if k in known and not covers.have(v)}), ack
+
+    # --- bookmarks (phase 5) ----------------------------------------------------
+    def _save_bookmarks(self, db, box_id, bm):
+        """A report's `bookmarks` {files: {name: {sha, data}}, gone: [names],
+        full}, inside save_report's tx. A file with a bad name, a bad sha,
+        data that is not a JSON object/array or over BM_FILE_MAX is not
+        stored (and not acknowledged); the whole value over BM_REPORT_MAX
+        stores nothing. `full`: every name held for this box that the
+        report does not list goes. Logged by counts only, never data.
+        -> {name: sha} of what was stored."""
+        if len(_compact(bm)) > BM_REPORT_MAX:
+            cfg.log(f"bookmarks: box {box_id} sent over {BM_REPORT_MAX} "
+                    "bytes - nothing stored")
+            return {}
+        files = bm.get("files") if isinstance(bm.get("files"), dict) else {}
+        gone = bm.get("gone") if isinstance(bm.get("gone"), list) else []
+        now, ack, bad = time.time(), {}, 0
+        for name, f in files.items():
+            sha = f.get("sha") if isinstance(f, dict) else None
+            data = f.get("data") if isinstance(f, dict) else None
+            if not bookmark_name_ok(name) or not isinstance(sha, str) \
+                    or not _HEX64.match(sha) \
+                    or not isinstance(data, (dict, list)):
+                bad += 1
+                continue
+            text = _compact(data)
+            if len(text) > BM_FILE_MAX:
+                bad += 1
+                continue
+            db.execute("INSERT INTO bookmarks VALUES (?, ?, ?, ?, ?) "
+                       "ON CONFLICT(box_id, name) DO UPDATE SET "
+                       "sha=excluded.sha, data=excluded.data, at=excluded.at",
+                       (box_id, name, sha, text, now))
+            ack[name] = sha
+        gone = [n for n in gone if bookmark_name_ok(n) and n not in ack]
+        db.executemany("DELETE FROM bookmarks WHERE box_id=? AND name=?",
+                       [(box_id, n) for n in gone])
+        dropped = 0
+        if bm.get("full") is True:
+            held = [r["name"] for r in db.execute(
+                "SELECT name FROM bookmarks WHERE box_id=?", (box_id,))]
+            drop = [n for n in held if n not in ack]
+            db.executemany("DELETE FROM bookmarks WHERE box_id=? AND name=?",
+                           [(box_id, n) for n in drop])
+            dropped = len(drop)
+        if ack or gone or dropped or bad:
+            cfg.log(f"bookmarks: box {box_id} {len(ack)} stored, "
+                    f"{len(gone)} gone"
+                    + (f", {dropped} dropped (full)" if dropped else "")
+                    + (f", {bad} refused" if bad else ""))
+        return ack
+
+    def box_bookmarks(self, box_id):
+        """The box API's GET bookmarks: {files: {name: data}} - this box's
+        own only. A stored text that does not parse is left out, logged
+        by name."""
+        out = {}
+        for r in self._q("SELECT name, data FROM bookmarks WHERE box_id=? "
+                         "ORDER BY name", (box_id,)):
+            try:
+                out[r["name"]] = json.loads(r["data"])
+            except ValueError:
+                cfg.log(f"bookmarks: box {box_id} {r['name']} unreadable, "
+                        "left out")
+        return {"files": out}
 
     def report(self, box_id):
         """(report, at) — ({}, None) before the first one. KeyError: no
@@ -1002,7 +1113,14 @@ class Store:
                     f"{n} wrong codes")
 
     def pair_collect(self, pair_id, proof):
-        """-> (status, body). 200 hands out {box_id, key} exactly once."""
+        """-> (status, body). 200 hands out {box_id, key} exactly once.
+        Phase 5: a pairing approved as the replacement of a box takes over
+        that box's row - its id, name, ticks, hidden copies, settings,
+        waiting Wi-Fi and bookmarks - with the new key and host, its last
+        report cleared and `imported` kept (the new box's import answers
+        409: its empty library is never merged). The old key is dead at
+        once. -> {box_id, key, replaced: true}; when that box is gone by
+        now, a new box as usual, with replaced: false."""
         now = time.time()
         with self.tx() as db:
             row = self._pair(pair_id)
@@ -1014,18 +1132,39 @@ class Store:
                 return 403, {"error": "wrong proof"}
             if row["state"] == "waiting":
                 return 202, {"state": "waiting"}
-            box_id = secrets.token_hex(8)
             key = secrets.token_urlsafe(32)
-            db.execute("INSERT INTO boxes (id, name, host, key_hash, "
-                       "created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
-                       (box_id, row["name"], row["host"], key_hash(key),
-                        now, now))
+            old = row["replaces"]
+            replaced = bool(old) and db.execute(
+                "UPDATE boxes SET key_hash=?, host=?, report=NULL, "
+                "report_at=NULL, last_seen=?, imported=1 WHERE id=?",
+                (key_hash(key), row["host"], now, old)).rowcount > 0
+            if replaced:
+                box_id = old
+            else:
+                box_id = secrets.token_hex(8)
+                db.execute("INSERT INTO boxes (id, name, host, key_hash, "
+                           "created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+                           (box_id, row["name"], row["host"], key_hash(key),
+                            now, now))
             db.execute("UPDATE pairs SET state='collected' WHERE id=?",
                        (pair_id,))
-        cfg.log(f"box linked: {box_id} ({row['name']!r})")
-        return 200, {"box_id": box_id, "key": key}
+        out = {"box_id": box_id, "key": key}
+        if replaced:
+            cfg.log(f"box replaced: {box_id} taken over by {row['name']!r} "
+                    f"({row['host']}); the old key is refused")
+            out["replaced"] = True
+            self.bump()       # the old box's held wait answers 401 now
+        else:
+            cfg.log(f"box linked: {box_id} ({row['name']!r})"
+                    + (" - the box it was to replace is gone" if old else ""))
+            if old:
+                out["replaced"] = False
+        return 200, out
 
-    def pair_approve(self, pair_id, s):
+    def pair_approve(self, pair_id, s, replaces=None):
+        """The parent's yes. `replaces`: the id of a linked box the new
+        one takes over at collect (phase 5); 404 when there is no such
+        box (nothing approved)."""
         now = time.time()
         with self.tx() as db:
             row = self._pair(pair_id)
@@ -1035,9 +1174,14 @@ class Store:
             if not hmac.compare_digest(secret_hash(s), row["h"]):
                 self._wrong(db, row)
                 return 403, {"error": "wrong code"}
-            db.execute("UPDATE pairs SET state='approved' WHERE id=?",
-                       (pair_id,))
-        cfg.log(f"pairing approved for {row['name']!r}")
+            if replaces is not None and not db.execute(
+                    "SELECT 1 FROM boxes WHERE id=?", (replaces,)).fetchone():
+                return 404, {"error": "no such box"}
+            db.execute("UPDATE pairs SET state='approved', replaces=? "
+                       "WHERE id=?", (replaces, pair_id))
+        cfg.log(f"pairing approved for {row['name']!r}"
+                + (f" as the replacement of box {replaces}" if replaces
+                   else ""))
         return 200, {"ok": True}
 
     def pair_deny(self, pair_id):
