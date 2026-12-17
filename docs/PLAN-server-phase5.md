@@ -128,13 +128,13 @@ and logged by name.
 
 ## Order and rows
 
-AM-191, after AM-180's owed field run. Restore-on-replace and the upload can ship together; the PWA count and
+AM-191. The owner (2026-12-17) chose to build it now, before AM-180's owed field run. Restore-on-replace and the upload can ship together; the PWA count and
 the restic default are small follow-ups in the same row.
 
 ## Open for the owner
 
-1. Unlink deletes the bookmarks at once (as everything else today). Alternative: keep an unlinked box's
-   bookmarks 30 days so it can still be chosen as "Erstatter" after an unlink. Recommended: no, keep unlink
-   simple and say it in the confirm.
+1. ~~Unlink deletes the bookmarks at once (as everything else today). Alternative: keep an unlinked box's
+   bookmarks 30 days so it can still be chosen as "Erstatter" after an unlink.~~ **Decided (owner
+   2026-12-17): unlink deletes them at once**, said in the confirm.
 2. The Storytel position backup (box -> Storytel, via the token from the server) could move to the server, so
    boxes never talk to Storytel for it. Not in this phase.
