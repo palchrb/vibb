@@ -131,6 +131,29 @@ and logged by name.
 AM-191. The owner (2026-12-17) chose to build it now, before AM-180's owed field run. Restore-on-replace and the upload can ship together; the PWA count and
 the restic default are small follow-ups in the same row.
 
+## As built (2026-12-17)
+
+Built as above, with these readings where the code and the design met:
+
+- **`full` and the 192 KB cap.** `full` drops every name a report does not list, so it can only ride on a
+  report that lists every file. The box sends `full: true` only when all its files fit in one report; when
+  they do not, the files go in parts without `full` and the sweep is dropped (logged once). In practice a box's
+  files fit (~0.5-5 KB each).
+- **BUSY.** Today's state reports do go while BUSY (small JSON, the phase-4a rule), so "no exception" is read
+  as: while BUSY a report carries no `bookmarks`, and a bookmark change is no reason to report.
+- **"While playing"** is the daemon's `_audible_now` (passed to the link as `playing`). A report that goes
+  anyway (the 5-min floor, a status change) carries the changed files also while playing.
+- **The debounce** counts from the newest changed file's mtime, and is checked when a wait ends: a pause
+  reaches the server at the first wait end at least 30 s after it (bounded by the server's `VIBB_WAIT_S`).
+- **Not taken / too big / not JSON:** not resent until the file changes (logged once by name). A server that
+  answers without `bookmarks_ack` (older than phase 5) gets none until the next connection.
+- **Replace on the wire:** `POST /link` takes `replaces`; the collect answers `replaced: true`, `replaced:
+  false` when the box to replace was gone by then, and nothing new for a plain pairing. A held wait of the
+  old box answers 401 at once (the wait re-checks the key each wake).
+- **Restic:** the scheduled run (timer, way down) is gated by `backup.scheduled()`: the switch on the backup
+  page when set, else off on a linked box and on for one on its own. "Back up now" works either way.
+- **The PWA row** reads "Bokmerker: N, sist lagret <ago>" (Norwegian: "sist for 4 min siden" read oddly).
+
 ## Open for the owner
 
 1. ~~Unlink deletes the bookmarks at once (as everything else today). Alternative: keep an unlinked box's
