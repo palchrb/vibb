@@ -24,6 +24,8 @@ let BOX = null;                 // the chosen box (remembered on this phone)
 let TICKS = null;               // {box id: [entry ids]}; null = not known
 let MANAGED = null;   // the box's page of a linked box: GET /library's `managed`
 let LINK_OFFER = null;          // {pair_id, s} from the box's QR code (server)
+let NEWS = null;                // the server's GET /news ("Nytt"), see openNews
+let NEWS_AT = 0, NEWS_HEAD = null, NEWS_DOTS = new Set();
 
 /* The box token. Privileged endpoints (settings, Wi-Fi, Bluetooth,
    shutdown) need it; playback and reads never do, so an unlinked phone
@@ -665,6 +667,8 @@ const GLYPH = {
   folder: SVG('<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5'
               + 'a2 2 0 01-2-2z"/>'),
   chevron: SVG('<path d="M9 6l6 6-6 6"/>'),
+  offline: SVG('<path d="M2 2l20 20"/><path d="M8.5 16.5a5 5 0 017 0"/>'
+               + '<path d="M5 12.9a10 10 0 015.2-2.8"/><path d="M12 20h.01"/>'),
 };
 function entryGlyph(e) {
   const k = entryKind(e.target);
@@ -2871,6 +2875,7 @@ async function loadBoxes() {
   BOX = BOXES.find((b) => b.id === want) || BOXES[0] || null;
   renderBoxes();
   if ((BOX ? BOX.id : null) !== before) refreshForBox();
+  loadNews();   // "Nytt" rides on this refresh: no loop of its own
 }
 
 function chooseBox(id) {
@@ -3315,6 +3320,279 @@ function attentionGo(l) {
   if (b) { openBox(b); return; }
   const card = $(l.go === "storytel" ? "#storytel-card" : "#boxes-card");
   if (card && card.scrollIntoView) card.scrollIntoView({ block: "center" });
+}
+
+/* --- "Nytt": what is new on the boxes, and what needs the parent -----------
+   GET /news (server/news.py): `problems` (live from the boxes' reports,
+   gone by themselves when fixed) and `rows` (one per new episode, book or
+   playlist, a chip per box that has the entry). Asked when the app loads,
+   comes back into view or refreshes the boxes (loadBoxes - already on its
+   round while the page is looked at) and when the sheet opens: no loop of
+   its own. "Seen" belongs to this phone: {row key: what its chips said}
+   when the sheet was last open. A row new or changed since gets the dot;
+   the bell's badge counts those and the open problems. */
+const NEWS_SEEN_KEY = "vibb.news.seen";
+const NEWS_GAP_MS = 10000;      // loadBoxes may be called several times at once
+const WEEKDAYS = [N("Sunday"), N("Monday"), N("Tuesday"), N("Wednesday"),
+                  N("Thursday"), N("Friday"), N("Saturday")];
+// chip per box state: the class and the mark. `walked` is a Spotify show
+// under Soloist: the pass has been through the episode, which Soloist may
+// fetch as it plays - never "downloaded" (the library line's honesty).
+const NEWS_CHIP = { have: ["ok", "✓ "], wait: ["wait", "⋯ "],
+                    walked: ["walked", "↓ "], unknown: ["", ""] };
+
+function newsSig(r) {
+  return [r.count, r.streamed ? "s" : ""]
+    .concat((r.boxes || []).map((b) => b.id + ":" + b.state)).join("|");
+}
+function newsSeen() {
+  try {
+    const m = JSON.parse(storeGet(NEWS_SEEN_KEY) || "{}");
+    return m && typeof m === "object" ? m : {};
+  } catch (e) { return {}; }
+}
+function markNewsSeen(rows) {
+  const m = {};
+  for (const r of rows) m[r.key] = newsSig(r);
+  storeSet(NEWS_SEEN_KEY, JSON.stringify(m));
+}
+function newsUnseen(rows, seen) {
+  return new Set(rows.filter((r) => seen[r.key] !== newsSig(r)).map((r) => r.key));
+}
+function newsBadgeCount(news, seen) {
+  if (!news) return 0;
+  return news.problems.length + newsUnseen(news.rows, seen).size;
+}
+function newsIsOpen() {
+  return !!NEWS_HEAD && !$("#entry-sheet").hidden
+    && $("#entry-sheet-body").firstChild === NEWS_HEAD;
+}
+
+async function loadNews(force) {
+  if (!SERVER) return;
+  if (!force && Date.now() - NEWS_AT < NEWS_GAP_MS) return;
+  NEWS_AT = Date.now();
+  let r;
+  try { r = await api("/news?tz=" + -new Date().getTimezoneOffset()); } catch (e) { return; }
+  NEWS = { problems: Array.isArray(r.problems) ? r.problems : [],
+           rows: Array.isArray(r.rows) ? r.rows : [] };
+  if (newsIsOpen()) {   // looked at right now: what changed is seen, dotted
+    for (const k of newsUnseen(NEWS.rows, newsSeen())) NEWS_DOTS.add(k);
+    markNewsSeen(NEWS.rows);
+    renderNews();
+  }
+  renderNewsBadge();
+}
+
+function renderNewsBadge() {
+  const badge = $("#news-badge");
+  if (!badge) return;
+  const n = newsBadgeCount(NEWS, newsSeen());
+  badge.hidden = !n;
+  badge.textContent = n > 9 ? "9+" : String(n);
+}
+
+function openNews() {
+  NEWS_DOTS = NEWS ? newsUnseen(NEWS.rows, newsSeen()) : new Set();
+  if (NEWS) markNewsSeen(NEWS.rows);
+  renderNews();
+  $("#entry-sheet-body").scrollTop = 0;
+  showSheet("#entry-sheet");
+  renderNewsBadge();
+  return loadNews(true);
+}
+
+const hhmm = (d) => String(d.getHours()).padStart(2, "0") + ":"
+  + String(d.getMinutes()).padStart(2, "0");
+function newsDaysAgo(ts, now) {
+  const d = new Date(ts * 1000);
+  const day0 = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  return Math.round((day0(now) - day0(d)) / 86400000);
+}
+/* the heading of a day: I dag, I går, the weekday, else the date */
+function newsDay(ts, now) {
+  const ago = newsDaysAgo(ts, now), d = new Date(ts * 1000);
+  if (ago <= 0) return T("Today");
+  if (ago === 1) return T("Yesterday");
+  const label = WEEKDAYS[d.getDay()];   // marked where written
+  if (ago < 7) return T(label);
+  return d.toLocaleDateString(I18N && I18N.lang() === "no" ? "nb-NO" : "en-GB",
+                              { day: "numeric", month: "long" });
+}
+/* the same inside a sentence ("siden i går 18:02") */
+function newsWhen(ts, now) {
+  const ago = newsDaysAgo(ts, now);
+  let w = newsDay(ts, now);
+  if (ago <= 1 || (I18N && I18N.lang() === "no")) w = w.toLowerCase();
+  return ago < 7 ? w + " " + hhmm(new Date(ts * 1000)) : w;
+}
+
+function newsLine(r) {
+  const n = r.count || 1, t = (r.titles || [])[0];
+  let s;
+  if (r.kind === "playlist") {
+    s = r.user ? T("New playlist from @{user}", { user: r.user }) : T("New playlist");
+  } else if (r.kind === "book") {
+    s = n > 1 ? T("{n} new books", { n }) : t ? T("New book: «{title}»", { title: t })
+      : T("New book");
+  } else {
+    s = n > 1 ? T("{n} new episodes", { n }) : t ? T("New episode: «{title}»", { title: t })
+      : T("New episode");
+  }
+  return r.streamed ? s + " · " + T("streamed") : s;
+}
+
+function newsChips(list) {
+  const wrap = document.createElement("span");
+  wrap.className = "chips";
+  for (const [cls, text] of list) {
+    const c = document.createElement("span");
+    c.className = cls ? "chip " + cls : "chip";
+    c.textContent = text;
+    wrap.appendChild(c);
+  }
+  return wrap;
+}
+
+function newsRow(o) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "lib-row" + (o.dot ? " unseen" : "") + (o.trouble ? " trouble" : "");
+  const info = document.createElement("span");
+  info.className = "lib-info";
+  const name = document.createElement("strong");
+  name.textContent = o.title;
+  const line = document.createElement("small");
+  line.textContent = o.line;
+  info.append(name, line);
+  if (o.chips.length) info.appendChild(newsChips(o.chips));
+  const when = document.createElement("span");
+  when.className = "when";
+  when.textContent = o.when || "";
+  row.append(o.cover, info, when);
+  row.addEventListener("click", o.go);
+  return row;
+}
+
+function newsCover(e, glyph) {
+  if (e && (e.image || e.target)) return coverEl(e, false);
+  const box = document.createElement("span");
+  box.className = "cover";
+  box.innerHTML = glyph;
+  return box;
+}
+
+/* the entry's own sheet, in the library (the row's tap) */
+async function newsOpenEntry(id) {
+  const tab = document.querySelector('nav button[data-tab="library"]');
+  if (tab) tab.click();
+  const find = () => {
+    for (const s of LIB.sections) for (const e of s.entries) if (e.id === id) return [e, s];
+    return null;
+  };
+  let hit = find();
+  if (!hit) {
+    try { await loadLibrary(); } catch (e) { /* not reachable */ }
+    hit = find();
+  }
+  if (!hit) { closeSheets(); return; }
+  openEntry(hit[0], hit[1]);
+  $("#entry-sheet-body").scrollTop = 0;   // the news list may have been scrolled
+}
+
+function problemRow(p) {
+  const chips = (p.boxes || []).map((b) => ["bad", "! " + b.name]);
+  if (p.kind === "away") {
+    const b = (p.boxes || [])[0] || {};
+    return newsRow({ trouble: true, chips, title: b.name || "?",
+      line: T("Not online since {when}", { when: newsWhen(p.since, new Date()) }),
+      cover: newsCover(null, GLYPH.offline),
+      go: () => attentionGo({ go: "box", id: b.id }) });
+  }
+  if (p.kind === "storytel") {
+    return newsRow({ trouble: true, chips, title: "Storytel",
+      line: p.server ? T("The server's Storytel login was refused")
+        : T("The Storytel login was refused"),
+      cover: newsCover(null, GLYPH.book), go: () => attentionGo({ go: "storytel" }) });
+  }
+  const e = libEntry(LIB, p.entry) || { image: p.image, image_v: p.image_v, target: "" };
+  return newsRow({ trouble: true, chips, title: p.name || "?",
+    line: T("The box can't get it — the download is on hold"),
+    cover: newsCover(Object.assign({}, e, { image: p.image || e.image,
+                                            image_v: p.image_v || e.image_v }), GLYPH.music),
+    go: () => newsOpenEntry(p.entry) });
+}
+
+function newsEntryRow(r, now) {
+  const chips = r.streamed ? [] : (r.boxes || []).map((b) => {
+    const [cls, mark] = NEWS_CHIP[b.state] || NEWS_CHIP.unknown;
+    return [cls, mark + b.name];
+  });
+  const e = libEntry(LIB, r.entry) || { target: "" };
+  const ago = newsDaysAgo(r.at, now);
+  return newsRow({ dot: NEWS_DOTS.has(r.key), chips, title: r.name, line: newsLine(r),
+    when: ago <= 1 ? hhmm(new Date(r.at * 1000)) : "",
+    cover: newsCover(Object.assign({}, e, { image: r.image, image_v: r.image_v }),
+                     r.kind === "book" ? GLYPH.book : r.kind === "playlist"
+                       ? GLYPH.music : GLYPH.mic),
+    go: () => newsOpenEntry(r.entry) });
+}
+
+/* the legend: only the marks the sheet shows */
+function newsLegend(news) {
+  const states = new Set();
+  for (const r of news.rows) for (const b of r.boxes || []) states.add(b.state);
+  const bits = [T("✓ downloaded"), T("⋯ waiting for the box (it fetches when it is on)")];
+  if (states.has("walked")) bits.push(T("↓ the box has been through it, Spotify fetches it as it plays"));
+  if (states.has("unknown")) bits.push(T("a name alone: the box cannot say"));
+  if (news.problems.length) bits.push(T("! needs you"));
+  return bits.join(" · ") + ". " + T("The dot: new since you last looked here.");
+}
+
+function renderNews() {
+  const body = $("#entry-sheet-body");
+  body.textContent = "";
+  const { head } = sheetHead(T("News"), T("Last 30 days · all boxes"), null);
+  NEWS_HEAD = head;
+  body.appendChild(head);
+  const wrap = document.createElement("div");
+  wrap.className = "news";
+  body.appendChild(wrap);
+  const say = (text, cls) => {
+    const p = document.createElement("p");
+    p.className = cls;
+    p.textContent = text;
+    wrap.appendChild(p);
+  };
+  if (!NEWS) { say(T("Loading…"), "news-foot"); return; }
+  const group = (label, rows) => {
+    const h = document.createElement("div");
+    h.className = "news-day";
+    h.textContent = label;
+    const list = document.createElement("div");
+    for (const r of rows) list.appendChild(r);
+    wrap.append(h, list);
+  };
+  if (NEWS.problems.length) group(T("Needs you"), NEWS.problems.map(problemRow));
+  const now = new Date();
+  let label = null, rows = [];
+  for (const r of NEWS.rows) {
+    const l = newsDay(r.at, now);
+    if (l !== label && rows.length) { group(label, rows); rows = []; }
+    label = l;
+    rows.push(newsEntryRow(r, now));
+  }
+  if (rows.length) group(label, rows);
+  if (!NEWS.rows.length && !NEWS.problems.length) {
+    say(T("Nothing new in the last 30 days."), "news-foot");
+  } else {
+    say(newsLegend(NEWS), "news-foot");
+  }
+}
+
+{
+  const bell = $("#btn-news");
+  if (bell && bell.addEventListener) bell.addEventListener("click", () => { openNews(); });
 }
 
 async function denyPair(p) {

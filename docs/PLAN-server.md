@@ -219,6 +219,37 @@ it is on. Removing a network from a box is a live action (phase 4), not this.
 Fixtures: `contracts/server/wait_answer_wifi.json`, `wifi_item_answer.json`, `wifi_done.json`,
 `wifi_add.json`, `wifi_answer.json`; `state_report.json` has `wifi`. Fixture passwords are `FAKE-...`.
 
+## "Nytt": what is new, and what needs the parent (AM-192)
+
+Owner's design (2026-12-20): a bell in the server app's header with a badge; it opens "Nytt" (last 30
+days, all boxes). Built:
+
+- **Facts.** NRK/RSS: the server's own listings (`lister.check`: a changed listing's episodes above the
+  previous listing's newest, at most 10 a check; none on an entry's first listing, none when the two share
+  nothing - a relisting). Followed profiles: `apply_profiles`' new playlists (not a section's first fill).
+  Spotify shows and Storytel: only the boxes know, so the state report gains `newest` (`{entry id: {id,
+  title, unsure?}}`, `library.library_newest`: the newest item the box HAS; ids and titles, never an
+  address; never in the LAN-open `GET /library/status`). A box's new newest is a row only when its previous
+  report said it had all of the entry (`done`, `walked`) and named another newest: a first report, a box
+  catching up, a show walked bit by bit are only known (the baseline). New songs in a playlist are not news.
+- **Store** (schema 6): `news (entry_id, item, kind, title, first_at, seen_at, event)`, written when the
+  server learns something (a report saved, a listing refreshed, profiles applied), no timer of its own;
+  30 days / 200 rows in the feed; a row no box names for 30 days, or of an entry gone, is deleted.
+- **`GET /news?tz=<minutes east of UTC>`** (PWA port, the host check like every PWA route) ->
+  `{as_of, problems, rows}` (`contracts/server/news_answer.json`). Problems, live from the last reports and
+  gone when fixed: an entry `parked` on a box, a box away > 24 h (then nothing else about it), Storytel
+  refused (a box's report, or the server's own login: then every box with a Storytel entry). Rows: one per
+  new thing, several of one entry on one (phone's) day with the same chips coalesced; per box that has the
+  entry ticked `have` (its newest is this item or later: the listing's order for NRK/RSS, else when the
+  server first saw it; a playlist: status `done`), `walked` (a Spotify show under Soloist: walked, not known
+  to be whole - shown "↓ <box>", neutral, never the green ✓), `wait`, `unknown` (go-librespot, a box
+  without `newest`, no report); `streamed` (cache 0) has no chips.
+- **App**: the bell (server only) and badge = open problems + rows this phone has not seen (localStorage
+  `vibb.news.seen`: row key -> its chips when the sheet was last open); a dot on those rows. Fetched at
+  load, on `loadBoxes` (the existing refresh round, at most once per 10 s), on open; no loop of its own.
+  A tap opens the entry's sheet in the Library tab; a problem goes where it is fixed. The orange attention
+  lines stay as they are.
+
 ## Rows
 
 | Row | What | State |
@@ -236,3 +267,4 @@ Fixtures: `contracts/server/wait_answer_wifi.json`, `wifi_item_answer.json`, `wi
 | AM-189 | Phase 4a + 4b (`docs/PLAN-server-phase4.md`): the command channel (`POST /boxes/<id>/do`, `wait c=1`, the lease, `POST live`; `server/remote.py`, `pi/vibb/remote.py`, `daemon.REMOTE_OPS`), the player card in the server app, remote and box-page player taps count as activity, the hourly field-log lines | built 2026-12-08; owed: the go/no-go latency table, A2DP 30 min watched, packets watched vs. not, the card on a phone |
 | AM-190 | Phase 4c: box settings as desired state (schema 4 `box_settings`, `pi/vibb/settingspec.py`), plus the Soloist API key set once in the server app and delivered to Soloist boxes (`secrets/soloist.json` 0600, kept for new boxes; owner 2026-12-08 - replaces phase 4's "never the Soloist key"; pairing stays a 4f action) | built 2026-12-08; owed: offline brightness change applied on link-up, conflict trials, a real key delivered |
 | AM-191 | Phase 5 (`docs/PLAN-server-phase5.md`): each box's bookmarks mirrored on the server (per box, owner 2026-12-15) in the state report, and "Erstatter <box>" on approval so a new card inherits ticks, settings, Wi-Fi and bookmarks; restic stays for standalone boxes | built 2026-12-17 (`tests/server_bookmarks.py`, `tests/serverlink_bookmarks.py`); owed: the plan's three field checks (pause -> server within 60 s, tcpdump over BT, replace drill on zero2) |
+| AM-192 | "Nytt" (above): the bell and sheet in the server app, `news` (schema 6, `server/news.py`, `GET /news`), the box's `newest` in its report (`tests/server_news.py`, `tests/library_newest.py`, `tests/pwa_news.py`) | built 2026-12-20; headless Chromium only. Owed: a real NRK/RSS new episode turning ⋯ -> ✓ as a box catches up, a Storytel book and a Spotify show on a real Soloist box, the badge on a phone |

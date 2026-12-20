@@ -286,10 +286,13 @@ else:
     srv = run("server")
     assert srv["SERVER"] is True and "server-mode" in srv["bodyClass"], srv
     assert srv["boot"][0] == "GET /boxes", srv["boot"]
-    assert set(srv["boot"]) == {"GET /boxes", "GET /library", "GET /ticks",
-                                "GET /library/status?box=bx1",
-                                "GET /storytel/status",               # AM-185
-                                "GET /boxes/bx1/live"}, srv["boot"]   # phase 4b
+    news = [c for c in srv["boot"] if c.startswith("GET /news?tz=")]
+    assert len(news) == 1, "Nytt: asked once at load, with the phone's tz"
+    assert set(srv["boot"]) - set(news) == {
+        "GET /boxes", "GET /library", "GET /ticks",
+        "GET /library/status?box=bx1",
+        "GET /storytel/status",               # AM-185
+        "GET /boxes/bx1/live"}, srv["boot"]   # phase 4b
     assert srv["boot"].count("GET /boxes/bx1/live") == 1, "one poll, memoized"
     assert srv["tokens"] == [""], "the server gets no box token"
     assert srv["BOX"] == "bx1" and srv["chosenStored"] is None, "the first box, nothing stored"
@@ -297,7 +300,7 @@ else:
     assert srv2["BOX"] == "bx2" and "GET /library/status?box=bx2" in srv2["boot"], srv2
     gone = run("server", CHOSEN="bx9")
     assert gone["BOX"] == "bx1", "a remembered box that is gone falls back to the first"
-    print("3. server mode: /boxes, /library, /ticks, /library/status?box= — nothing else OK")
+    print("3. server mode: /boxes, /library, /ticks, /library/status?box=, /news — nothing else OK")
 
     # 4. rows, covers, writes
     assert srv["off"] == [False, True] and srv["metaOff"] == "Not on Stua · Storytel", srv

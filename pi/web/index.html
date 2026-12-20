@@ -19,7 +19,12 @@
        its wordmark font embedded as a data: URI — the PWA must render
        identically offline, so no external fetch may hide here. -->
   <h1><img src="logo.svg" alt="Vibb" class="logo"></h1>
-  <div id="battery" class="battery" title="Battery" data-i18n-title>–</div>
+  <div class="hdr-right">
+    <div id="battery" class="battery" title="Battery" data-i18n-title>–</div>
+    <!-- "Nytt" (server only): what is new on the boxes and what needs the
+         parent; the badge counts what this phone has not seen yet -->
+    <button type="button" id="btn-news" class="bell" data-server-only title="News" data-i18n-title><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="news-badge" class="badge" hidden></span></button>
+  </div>
 </header>
 
 <nav>

@@ -41,6 +41,45 @@ h1 { font-size: 1.3rem; margin: 0; color: var(--hilite); }
 }
 .battery { color: var(--dim); font-size: 0.9rem; }
 .battery.low { color: var(--danger); }
+.hdr-right { display: flex; align-items: center; gap: 0.6rem; }
+
+/* "Nytt" (server only): the bell, its badge and the sheet's rows */
+.bell {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  width: 2.4rem; height: 2.4rem; padding: 0; border-radius: 50%;
+  background: var(--card); color: var(--fg);
+}
+.bell svg { width: 1.25rem; height: 1.25rem; }
+.bell .badge {
+  position: absolute; top: -0.2rem; right: -0.25rem; min-width: 1.15rem; height: 1.15rem;
+  padding: 0 0.3rem; border-radius: 0.6rem; background: var(--hilite); color: #111;
+  font-size: 0.72rem; font-weight: 800; line-height: 1.15rem; text-align: center;
+}
+.bell .badge[hidden] { display: none; }
+.news-day {
+  color: var(--dim); font-size: 0.75rem; font-weight: 700; letter-spacing: 0.06em;
+  text-transform: uppercase; margin: 0.4rem 0 0.4rem;
+}
+.news .lib-info small { white-space: normal; }
+.news .when {
+  color: var(--dim); font-size: 0.75rem; flex: none; align-self: flex-start; margin-top: 0.35rem;
+}
+.news .unseen strong::before {
+  content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 50%;
+  background: var(--hilite); margin-right: 0.4rem; vertical-align: 0.12rem;
+}
+.news .trouble small { color: var(--danger); }
+.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.3rem; }
+.chip {
+  font-size: 0.74rem; font-weight: 700; padding: 0.12rem 0.5rem; border-radius: 0.8rem;
+  background: #26262f; color: var(--dim); white-space: nowrap;
+}
+.chip.ok { color: var(--good); background: rgba(80, 200, 120, 0.12); }
+.chip.wait { color: var(--hilite); background: rgba(255, 170, 30, 0.12); }
+/* a Spotify show under Soloist: walked, not known to be whole - neutral */
+.chip.walked { color: var(--fg); opacity: 0.7; font-weight: 600; }
+.chip.bad { color: var(--danger); background: rgba(230, 80, 80, 0.14); }
+.news-foot { color: var(--dim); font-size: 0.78rem; text-align: center; margin: 0.2rem 0 0; }
 
 nav {
   display: flex;
