@@ -11,19 +11,44 @@
 
 * { box-sizing: border-box; }
 
+/* The status bar's room. In the app installed on an iPhone, iOS 26 and
+   later draws a blurred fade over the top of the page unless a fixed,
+   full-width, opaque box sits at the page's top edge: .top-strip below,
+   first in the body. Its colour also becomes the status area's. Under the
+   translucent status bar it is the top inset; with no inset it is still
+   12 px so the box is there to be found. A browser tab, Android or a
+   desktop: the inset, usually 0 - no strip. Everything that sticks to the
+   top counts from --top-strip. */
+:root { --top-strip: env(safe-area-inset-top, 0px); }
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    :root { --top-strip: max(env(safe-area-inset-top, 0px), 12px); }
+  }
+}
+html { background: var(--bg); }   /* a lost edge falls back to the night */
+.top-strip {
+  position: fixed; top: 0; left: 0; right: 0;
+  height: var(--top-strip);
+  background: var(--bg);
+  z-index: 40;                    /* over the sheets and the toast */
+  pointer-events: none;
+}
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
   font-family: system-ui, -apple-system, sans-serif;
   padding-bottom: 3rem;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0.8rem 1rem 0.2rem;
+  padding: calc(0.8rem + env(safe-area-inset-top, 0px)) 1rem 0.2rem;
 }
 h1 { font-size: 1.3rem; margin: 0; color: var(--hilite); }
 /* The logo replaces the "Vibb" wordmark. Its LAYOUT box stays at the old
@@ -86,7 +111,7 @@ nav {
   gap: 0.4rem;
   padding: 0.6rem 1rem;
   position: sticky;
-  top: 0;
+  top: var(--top-strip);
   background: var(--bg);
 }
 nav button {
@@ -424,7 +449,7 @@ dd { margin: 0; text-align: right; }
    to the box, which is not something to blink for two seconds. */
 .banner {
   position: sticky;
-  top: 0;
+  top: var(--top-strip);
   z-index: 10;
   padding: 0.6rem 0.9rem;
   background: #7a3d00;
