@@ -83,7 +83,8 @@ db.execute("INSERT INTO pairs (id, name, host, h, asked_at, expires_at, "
            "state) VALUES ('p', 'n', 'h', 'x', 0, 0, 'waiting')")
 db.close()
 s5 = server_store.Store(old_db)
-assert s5._q("SELECT v FROM meta WHERE k='schema'")[0]["v"] == "5"
+assert s5._q("SELECT v FROM meta WHERE k='schema'")[0]["v"] \
+    == str(server_store.SCHEMA)          # 5, and on to today's (6: news)
 assert s5._q("SELECT replaces FROM pairs")[0]["replaces"] is None
 assert s5._q("SELECT COUNT(*) AS n FROM bookmarks")[0]["n"] == 0
 s5.db.close()

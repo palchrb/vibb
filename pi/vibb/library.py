@@ -1494,6 +1494,28 @@ def _pick_order(d):
             "complete": bool(d.get("complete"))}
 
 
+# The listings, as (id, title) in the file's own order. One pick per file
+# (_picked keeps one value per path): the status uses the ids, the
+# report's `newest` (library_newest) the titles too.
+def _pick_nrk(c):          # NRK catalog-*.json, oldest first
+    return [(str(ep["id"]), ep.get("title")) for ep in c["episodes"]]
+
+
+def _pick_feed(c):             # <feed key>/feed.json, newest first
+    return [(content._feed_episode_id(it[0]), it[1] if len(it) > 1 else None)
+            for it in c["items"]]
+
+
+def _pick_shelf(s):            # Storytel shelf.json, reading order
+    return [(str(b["consumable_id"]), b.get("title"))
+            for b in s.get("books") or [] if b.get("consumable_id")]
+
+
+def _pick_episode_names(d):    # soloistd's meta.json: episode names only
+    return {u: t.get("name") for u, t in d.items()
+            if u.startswith("spotify:episode:") and isinstance(t, dict)}
+
+
 def _pick_ledger(d):
     out = {}
     for uri, e in d.items():
@@ -1518,6 +1540,22 @@ def _spotify_facts():
     return {"ledger": _picked(os.path.join(SOLOIST_STORE, "ledger.json"), _pick_ledger),
             "cache_id": cache_id, "z_mb": z_mb, "strikes": _strikes(),
             "warming": _radio.warming(), "now": time.time()}
+
+
+def _warmed_now(row, facts):
+    """A ledger row's `warmed` uris that still count, or None when they
+    cannot be held against the cache they were made in."""
+    warmed = row.get("warmed") if isinstance(row.get("warmed"), list) else []
+    if warmed:
+        if not facts["cache_id"] or facts["z_mb"] is None:
+            return None
+        at = row.get("warmed_at") or 0
+        if (row.get("cache_id") != facts["cache_id"]
+                or (row.get("z_mb") or 0) > facts["z_mb"]
+                or (at and facts["now"] - at > LEDGER_TTL_S)):
+            return []       # another cache, a smaller one, or a month old:
+            #                 the sidecar forgets these rows at its next pass
+    return warmed
 
 
 def _spotify_status(e, n, facts):
@@ -1558,17 +1596,10 @@ def _spotify_status(e, n, facts):
     if ledger is None:
         # a ledger that cannot be read: how much is here is not known
         return out if "state" in out else None
-    warmed = row.get("warmed") if isinstance(row.get("warmed"), list) else []
-    if warmed:
-        if not facts["cache_id"] or facts["z_mb"] is None:
-            # the rows cannot be held against the cache they were made in
-            return out if "state" in out else None
-        at = row.get("warmed_at") or 0
-        if (row.get("cache_id") != facts["cache_id"]
-                or (row.get("z_mb") or 0) > facts["z_mb"]
-                or (at and now - at > LEDGER_TTL_S)):
-            warmed = []     # another cache, a smaller one, or a month old:
-            #                 the sidecar forgets these rows at its next pass
+    warmed = _warmed_now(row, facts)
+    if warmed is None:
+        # the rows cannot be held against the cache they were made in
+        return out if "state" in out else None
     got = set(warmed)
     skip = set(row.get("unavailable") or [])
     out["have"] = sum(1 for u in tracks if u in got) if tracks else len(got)
@@ -1633,10 +1664,7 @@ def _entry_status(e, facts):
     if storytel.is_storytel(target):
         # the shelf is in reading order and a count is the FIRST n books
         d = storytel.cache_dir(target)
-        ids = _picked(os.path.join(d, "shelf.json"), lambda s: [
-            str(b["consumable_id"]) for b in s.get("books") or []
-            if b.get("consumable_id")])
-        ids = None if ids in (_ABSENT, None) else ids
+        ids = _ids(_picked(os.path.join(d, "shelf.json"), _pick_shelf))
         if ids is not None and e.get("storytel") == "series":
             # the whole series: n books from where the child is
             ids, n = storytel.series_window(target, ids, n), -1
@@ -1648,17 +1676,20 @@ def _entry_status(e, facts):
     if argv[0] == "sync":                       # NRK: its catalog, oldest first
         slug, kind = argv[1], argv[3]
         prefix = "catalog" if kind == "podcast" else f"catalog-{kind}"
-        ids = _picked(os.path.join(CACHE_DIR, f"{prefix}-{slug}.json"), lambda c: [
-            str(ep["id"]) for ep in c["episodes"]])
+        ids = _ids(_picked(os.path.join(CACHE_DIR, f"{prefix}-{slug}.json"),
+                           _pick_nrk))
         d, newest_first = os.path.join(CACHE_DIR, slug), False
         exts = (".mp3",) if kind == "podcast" else (".m4a",)
     else:                                       # a feed: feed.json, newest first
         d = os.path.join(CACHE_DIR, content.feed_key(target))
-        ids = _picked(os.path.join(d, "feed.json"), lambda c: [
-            content._feed_episode_id(it[0]) for it in c["items"]])
+        ids = _ids(_picked(os.path.join(d, "feed.json"), _pick_feed))
         newest_first, exts = True, (".mp3",)
-    return _files_status("episodes", None if ids in (_ABSENT, None) else ids,
-                         n, newest_first, _names(d), exts, argv)
+    return _files_status("episodes", ids, n, newest_first, _names(d), exts, argv)
+
+
+def _ids(rows):
+    """The ids of a picked listing, or None when there is none."""
+    return None if rows in (_ABSENT, None) else [i for i, _t in rows]
 
 
 def library_status():
@@ -1703,6 +1734,103 @@ def library_status():
         val = {"entries": entries}
         _STATUS.update(key=key, at=time.monotonic(), val=val)
         return val
+
+
+# --- the newest item the box HAS, per entry (the server's "Nytt") ----------------
+# For the link's state report ONLY: it carries titles, so it never goes into
+# library_status (GET /library/status is open to the LAN). The same local
+# reads and files as the status; asked once per report, nothing on a timer.
+#
+# Per entry {"id": <stable id>, "title": <title or null>}, plus "unsure":
+# true where library_status says unsure (a Spotify show: the pass walked
+# the row, nothing more is claimed). "Newest" is the listing's own order:
+#   NRK            the catalog's last episode whose file is here (oldest first)
+#   podcast feed   the feed's first item whose file is here (newest first)
+#   Storytel       the last book in reading order whose file is here
+#   Spotify show   (soloistd only) the last row of the remembered order the
+#                  ledger has as warmed (rows a pass finds are appended: the
+#                  last is the newest, AM-97); the id is the episode's Spotify
+#                  id, the title from the sidecar's meta.json
+# Nothing for music (new songs are not news), own folders, an entry with the
+# download off, or Spotify under go-librespot (no ledger). Ids and titles
+# only: never an address.
+NEWEST_TITLE_MAX = 200
+
+
+def _title(t):
+    return t[:NEWEST_TITLE_MAX] if isinstance(t, str) and t else None
+
+
+def _newest_files(rows, names, exts, newest_first):
+    """{id, title} of the newest listed item whose file is here, or None."""
+    if rows in (_ABSENT, None):
+        return None
+    for i, t in (rows if newest_first else reversed(rows)):
+        if any(f"{i}{x}" in names for x in exts):
+            return {"id": i, "title": _title(t)}
+    return None
+
+
+def _newest_spotify(e, facts):
+    uri = _spotify_uri_local(e["target"])
+    if not uri or uri.split(":")[1] != "show":
+        return None
+    rec = _picked(os.path.join(
+        SOLOIST_STORE, "order-" + hashlib.sha1(uri.encode()).hexdigest()[:12] + ".json"),
+        _pick_order)
+    ledger = facts["ledger"]
+    if rec in (_ABSENT, None) or not isinstance(ledger, dict):
+        return None
+    got = set(_warmed_now(ledger.get(uri) or {}, facts) or ())
+    newest = next((u for u in reversed(rec["tracks"]) if u in got), None)
+    if not newest:
+        return None
+    names = _picked(os.path.join(SOLOIST_STORE, "meta.json"), _pick_episode_names)
+    title = names.get(newest) if isinstance(names, dict) else None
+    return {"id": newest.rsplit(":", 1)[1], "title": _title(title), "unsure": True}
+
+
+def _entry_newest(e, facts):
+    target, n = e["target"], e.get("cache") or 0
+    if n == 0 or target.startswith("/"):
+        return None
+    if is_spotify(target):
+        if not _soloist():
+            return None
+        if "spotify" not in facts:
+            facts["spotify"] = _spotify_facts()
+        return _newest_spotify(e, facts["spotify"])
+    if storytel.is_storytel(target):
+        d = storytel.cache_dir(target)
+        return _newest_files(_picked(os.path.join(d, "shelf.json"), _pick_shelf),
+                             _names(d), (".mp3",), False)
+    argv = _sync_args_for(target, n)
+    if not argv:
+        return None
+    if argv[0] == "sync":
+        slug, kind = argv[1], argv[3]
+        prefix = "catalog" if kind == "podcast" else f"catalog-{kind}"
+        rows = _picked(os.path.join(CACHE_DIR, f"{prefix}-{slug}.json"), _pick_nrk)
+        exts = (".mp3",) if kind == "podcast" else (".m4a",)
+        return _newest_files(rows, _names(os.path.join(CACHE_DIR, slug)), exts, False)
+    d = os.path.join(CACHE_DIR, content.feed_key(target))
+    return _newest_files(_picked(os.path.join(d, "feed.json"), _pick_feed),
+                         _names(d), (".mp3",), True)
+
+
+def library_newest():
+    """{entry id: {"id", "title", "unsure"?}} - see the note above."""
+    out, facts = {}, {}
+    for s in load_library()["sections"]:
+        for e in s["entries"]:
+            try:
+                one = _entry_newest(e, facts)
+            except Exception as exc:   # one odd entry never takes the rest
+                log(f"library newest: {e.get('id')}: {type(exc).__name__}")
+                one = None
+            if one:
+                out[e["id"]] = one
+    return out
 
 
 # --- static files + artwork proxy (the PWA) --------------------------------------

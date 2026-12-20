@@ -21,7 +21,13 @@ cadence; older, the boxes list that source themselves.
 
 State: the files in /data/cache, plus /data/listings.json (per entry:
 version, checked/changed/tried times, failures). The served snapshot is
-held in memory, so a box never sees a file half-way through a check."""
+held in memory, so a box never sees a file half-way through a check.
+
+"Nytt" (news.py): a changed listing's episodes above the newest one the
+previous listing had are new - written to the store as feed rows. Not on
+an entry's first listing (that is the entry, not news), and not when the
+two listings share no episode at all (a feed that re-addressed every
+item: a relisting, not ten new episodes)."""
 
 import json
 import os
@@ -56,6 +62,39 @@ def _write(name, data):
     os.replace(path + ".tmp", path)
 
 
+NEWS_PER_CHECK = 10
+
+
+def listing_items(files):
+    """[(id, title)] newest first of a listing {name: text}, ids as the
+    box names them (vibb.library's `newest`): an NRK catalog's episode
+    ids, a feed's sha1-of-enclosure ids. [] for one that does not read."""
+    for name, text in sorted(files.items()):
+        try:
+            d = json.loads(text)
+            if name.endswith("feed.json"):
+                return [(content._feed_episode_id(it[0]),
+                         it[1] if len(it) > 1 else None)
+                        for it in d["items"]]
+            return [(str(ep["id"]), ep.get("title"))
+                    for ep in reversed(d["episodes"])]
+        except (ValueError, KeyError, TypeError, IndexError):
+            continue
+    return []
+
+
+def new_items(old, new):
+    """The items of `new` above the newest one `old` had (both newest
+    first), at most NEWS_PER_CHECK; none when they share nothing."""
+    known = {i for i, _t in old}
+    out = []
+    for i, t in new:
+        if i in known:
+            return out[:NEWS_PER_CHECK]
+        out.append((i, t))
+    return []
+
+
 def _same_catalog(a, b):
     """Two catalog files with the same image and episodes (fetched_at
     aside): a check that found nothing new."""
@@ -73,6 +112,7 @@ class Lister:
         self.lock = threading.Lock()
         self.state = {}      # entry id -> dict (see _save)
         self.snap = {}       # entry id -> (version, {name: text})
+        self._items = {}     # entry id -> (version, listing_items)
         self._thread = None
         self._stop = threading.Event()
         self._load()
@@ -147,6 +187,21 @@ class Lister:
         with self.lock:
             return self.snap.get(eid)
 
+    def items(self, eid):
+        """[(id, title)] newest first of the listing on offer, or None;
+        parsed once per version (news.py asks on every GET /news)."""
+        with self.lock:
+            snap = self.snap.get(eid)
+            hit = self._items.get(eid)
+        if not snap:
+            return None
+        if hit and hit[0] == snap[0]:
+            return hit[1]
+        rows = listing_items(snap[1])
+        with self.lock:
+            self._items[eid] = (snap[0], rows)
+        return rows
+
     # --- checking -------------------------------------------------------------
     def check(self, eid, target):
         """List one entry now. -> True when its listing changed."""
@@ -201,6 +256,11 @@ class Lister:
             self._save()
         if changed:
             cfg.log(f"listings: {eid}: new listing {version}")
+            if prev is not None:
+                fresh = new_items(listing_items(prev[1]),
+                                  listing_items(files))
+                if fresh:
+                    self.store.news_listed(eid, fresh)
         return changed
 
     def forget(self, eids):
@@ -209,6 +269,7 @@ class Lister:
             for eid in eids:
                 st = self.state.pop(eid, None) or {}
                 self.snap.pop(eid, None)
+                self._items.pop(eid, None)
                 for n in st.get("names") or []:
                     try:
                         os.remove(os.path.join(content.CACHE_DIR, n))

@@ -162,7 +162,9 @@ print("3. GET library: the file's answer applied, `retain` kept OK")
 SENT.pop("state", None)
 link.send_state()
 same_shape(REP, SENT["state"], "state report",
-           maps={"status.entries", "covers"}, opaque={"status.entries{}"})
+           maps={"status.entries", "covers", "newest"},
+           opaque={"status.entries{}", "newest{}"})
+assert isinstance(SENT["state"]["newest"], dict)     # "Nytt": library_newest
 assert SENT["state"]["battery"] == {"pct": 64, "charging": False}
 assert [m["collection"] for m in SENT["state"]["media"]] == ["Sanger"]
 assert SENT["state"]["sw"] == REP["sw"], SENT["state"]["sw"]   # AM-187

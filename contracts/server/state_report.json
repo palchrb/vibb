@@ -5,6 +5,10 @@
       "345d0c93": {"unit": "episodes", "have": 2, "want": 3, "state": "partial"}
     }
   },
+  "newest": {
+    "345d0c93": {"id": "l_6", "title": "Nissen som mistet skjegget"},
+    "7c1e9a20": {"id": "4rOoJ6Egrf8K2IrywzwOMk", "title": "Episode 12", "unsure": true}
+  },
   "covers": {
     "345d0c93": "9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c"
   },

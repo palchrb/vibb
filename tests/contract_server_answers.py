@@ -79,12 +79,16 @@ assert st == 200 and set(r) == {"need", "bookmarks_ack"}, (st, r)
 kept, _at = STORE.report(bid)
 assert "bookmarks" not in kept, "bookmarks are stored apart"
 same_shape({k: v for k, v in rep.items() if k != "bookmarks"}, kept,
-           "kept report", maps={"status.entries", "covers"})
+           "kept report", maps={"status.entries", "covers", "newest"},
+           opaque={"newest{}"})
+# "Nytt": the box's newest item per entry is kept as sent (`unsure` only
+# where the box says so)
+assert kept["newest"] == REP["newest"], kept["newest"]
 st, _h, r = box("POST", "state", dict(rep, bookmarks=None), auth=tok)
 assert st == 200 and set(r) == {"need"}, (st, r)
 st, _h, r = pwa("GET", f"/library/status?box={bid}")
 assert st == 200 and r["entries"] == REP["status"]["entries"], r
-print("4. POST state: every key the file has is kept, the answer is {need} OK")
+print("4. POST state: every key the file has is kept, `newest` as sent, the answer is {need} OK")
 
 # 5 -------------------------------------------------------------------------
 BOXES = load("boxes_answer.json")

@@ -33,6 +33,7 @@ import coverfill
 import netguard
 import remote as remote_mod
 from lister import Lister
+import news
 import soloistkey
 import storytel_token
 from profiles import ProfileSync
@@ -677,6 +678,8 @@ class PwaHandler(Base):
             self._live_view(box)
         elif path == "/ticks":
             self.send_json(200, st.all_ticks())
+        elif path == "/news":
+            self._news(q)
         elif path == "/spotify/profile":
             self._spotify_profile(q)
         elif path == "/":
@@ -706,6 +709,20 @@ class PwaHandler(Base):
                              "remote": remote, "status": status,
                              "status_at": status_at, "age_s": age_s,
                              "watching": watching},
+                       [("Cache-Control", "no-store")])
+
+    def _news(self, q):
+        """The "Nytt" sheet (news.py): problems and new things over the
+        last 30 days, all boxes. `tz`: the phone's minutes east of UTC,
+        for its days. Computed from what is stored; costs no box anything."""
+        try:
+            tz = max(-900, min(900, int(self.q1(q, "tz") or 0)))
+        except ValueError:
+            tz = 0
+        refused = storytel.configured() and storytel.cooldown_left() > 0
+        self.send_json(200, news.build(self.app.store, self.app.lister,
+                                       tz_min=tz,
+                                       server_storytel_refused=refused),
                        [("Cache-Control", "no-store")])
 
     def _wifi_view(self, box):

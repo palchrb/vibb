@@ -614,8 +614,8 @@ from vibb import token as _token  # noqa: E402 — privileged-endpoint gate
 from vibb import library as _library  # noqa: E402 — BUSY_CHECK wiring
 from vibb import radio as _radio  # noqa: E402 — shared-radio yield markers
 from vibb.library import (  # noqa: E402
-    artwork_allowed, expand_target, find_entry, library_status,
-    library_with_covers,
+    artwork_allowed, expand_target, find_entry, library_newest,
+    library_status, library_with_covers,
     load_library, normalize_library, save_library, state_key, _cache_sweeper,
     _natural_order, _sync_wake)
 from vibb.netmgmt import (  # noqa: E402
@@ -4168,6 +4168,9 @@ def _server_report():
         storytel = "ok"
     return {
         "status": library_status(),
+        # the server's "Nytt": per entry the newest item this box HAS
+        # (ids and titles, never an address; library.library_newest)
+        "newest": library_newest(),
         "media": [{"collection": c["name"], "path": c["path"],
                    "files": c["files"], "bytes": c["bytes"]}
                   for c in media_collections()],

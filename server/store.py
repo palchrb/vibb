@@ -23,6 +23,13 @@ Tables
                 the server's clock when stored. Per box, never shared; the
                 box is the only writer (the server is a mirror for
                 replacing a box)
+  news          the phone app's "Nytt" (news.py, schema 6): per entry the
+                items the server has learnt of - a new episode in its own
+                NRK/RSS listing, a new playlist of a followed profile, a
+                box's newest Spotify-show episode or Storytel book - with
+                the server's clock when first seen. `event` 1 = a row in
+                the feed; 0 = only known (a box's newest when nothing said
+                it was new: the baseline, so it never turns into news)
 
 One connection, one lock: every read and write goes through Store.lock
 (an RLock), so a load->mutate->save never interleaves with another. No
@@ -45,7 +52,7 @@ import wifivault
 from vibb import libdoc, settingspec
 from vibb.spotify import is_spotify
 
-SCHEMA = 5
+SCHEMA = 6
 _MIGRATIONS = {
     1: [
         "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
@@ -100,13 +107,23 @@ _MIGRATIONS = {
              PRIMARY KEY (box_id, name))""",
         "ALTER TABLE pairs ADD COLUMN replaces TEXT",
     ],
+    # 6: the phone app's "Nytt" feed (news.py)
+    6: [
+        """CREATE TABLE news (
+             entry_id TEXT NOT NULL, item TEXT NOT NULL,
+             kind TEXT NOT NULL, title TEXT,
+             first_at REAL NOT NULL, seen_at REAL NOT NULL,
+             event INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (entry_id, item))""",
+        "CREATE INDEX news_event ON news (event, first_at)",
+    ],
 }
 
 # What a state report may carry; anything else is dropped on arrival.
 REPORT_KEYS = ("library_version", "status", "covers", "media", "disk",
                "battery", "sw", "engine", "storytel", "soloist", "host",
                "name", "retained", "wifi", "settings", "soloist_key",
-               "bookmarks")
+               "bookmarks", "newest")
 WIFI_PENDING_MAX = 20      # waiting networks per box
 # What a box may say about the Soloist key the server delivered.
 KEY_RESULTS = ("applied", "removed", "own", "skipped", "failed")
@@ -116,6 +133,13 @@ BM_NAME = re.compile(r"^(state|soloist)/[A-Za-z0-9._/-]{1,200}\.json$")
 BM_FILE_MAX = 128 * 1024
 BM_REPORT_MAX = 192 * 1024
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# "Nytt": rows live 30 days, at most 200 in the feed; a report's `newest`
+# is kept for at most NEWEST_MAX entries, titles cut at TITLE_MAX
+NEWS_DAYS = 30
+NEWS_MAX = 200
+NEWEST_MAX = 500
+TITLE_MAX = 200
+_SHOW = re.compile(r"(/show/|^spotify:show:)")
 
 EMPTY_DOC = {"version": 1, "sections": []}
 
@@ -165,6 +189,41 @@ def bookmark_name_ok(name):
 def _compact(v):
     """JSON as the box measures it (json.dumps' defaults, no spaces)."""
     return json.dumps(v, separators=(",", ":"))
+
+
+def newest_report(raw):
+    """A report's `newest` as kept: {entry id: {id, title, unsure?}} - ids
+    and titles only (the box never sends an address), else None."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k, v in list(raw.items())[:NEWEST_MAX]:
+        if not isinstance(k, str) or not 0 < len(k) <= 64 \
+                or not isinstance(v, dict):
+            continue
+        i, t = v.get("id"), v.get("title")
+        if not isinstance(i, str) or not 0 < len(i) <= 64:
+            continue
+        one = {"id": i, "title": t[:TITLE_MAX] if isinstance(t, str) and t
+               else None}
+        if v.get("unsure") is True:
+            one["unsure"] = True
+        out[k] = one
+    return out
+
+
+def box_news_kind(target):
+    """What a box's newest item of an entry is, for the entries only the
+    boxes know about: a Storytel book or a Spotify show's episode. None
+    for the rest (NRK/RSS: the server's own listing says; music: new
+    songs are not news)."""
+    if not isinstance(target, str):
+        return None
+    if target.startswith("storytel:"):
+        return "book"
+    if is_spotify(target) and _SHOW.search(target):
+        return "episode"
+    return None
 
 
 def key_report(raw):
@@ -538,7 +597,7 @@ class Store:
             seen = {e["target"] for s in doc["sections"]
                     if not s.get("spotify_user") for e in s["entries"]}
             pend = self._meta("follow_first", {})
-            changed, to_tick = False, []
+            changed, to_tick, news = False, [], []
             for sec in doc["sections"]:
                 user = sec.get("spotify_user")
                 if not user:
@@ -576,6 +635,9 @@ class Store:
                          for e in entries]
                 to_tick += [(b, i) for b in holders for i in fresh
                             if i not in before]
+                if before:     # a first fill is the profile, not news
+                    news += [(i, e["name"]) for i, e in zip(fresh, entries)
+                             if i not in before]
                 sec["entries"] = entries
                 changed = True
                 cfg.log(f"profile sync: section {sec['id']}: "
@@ -588,6 +650,13 @@ class Store:
                                 to_tick)
             self._set_meta("follow_first", pend)
             self._save_doc(doc)
+            now = time.time()
+            for i, name in news:
+                self._news_add(self.db, i, "playlist", [(i, name)], now)
+            if news:
+                self._news_prune(self.db, now)
+                cfg.log(f"news: {len(news)} new playlist(s) of followed "
+                        "profiles")
         self.bump()
         return True
 
@@ -718,11 +787,17 @@ class Store:
             rep["settings"] = settings_report(rep["settings"])
         if "soloist_key" in rep:
             rep["soloist_key"] = key_report(rep["soloist_key"])
+        if "newest" in rep:
+            rep["newest"] = newest_report(rep["newest"])
         cmap = rep.get("covers") if isinstance(rep.get("covers"), dict) else {}
         cmap = {str(k)[:64]: v for k, v in cmap.items() if covers.is_sha(v)}
         rep["covers"] = cmap
         host = rep.get("host")
         with self.tx() as db:
+            prev = db.execute("SELECT report FROM boxes WHERE id=?",
+                              (box_id,)).fetchone()
+            prev = json.loads(prev["report"]) if prev and prev["report"] \
+                else {}
             db.execute("UPDATE boxes SET report=?, report_at=?, last_seen=? "
                        "WHERE id=?", (json.dumps(rep), time.time(),
                                       time.time(), box_id))
@@ -738,10 +813,128 @@ class Store:
                      if rep.get("settings") else False)
             ack = (self._save_bookmarks(db, box_id, bm)
                    if isinstance(bm, dict) else None)
+            if isinstance(rep.get("newest"), dict):
+                self._news_from_report(db, box_id, prev, rep["newest"])
         if moved:
             self.bump()       # the box's wait carries the new settings_rev
         return sorted({v for k, v in cmap.items()
                        if k in known and not covers.have(v)}), ack
+
+    # --- "Nytt" (news.py) ---------------------------------------------------------
+    def _news_from_report(self, db, box_id, prev, newest):
+        """A report's `newest`, inside save_report's tx, for the entries
+        only boxes know about (box_news_kind). An item the server knows
+        already is only marked seen. An unknown one is NEWS when this box
+        said before that it had all of the entry ("done", or "walked" for
+        a show) and named another newest then: the box moved on to
+        something new. Otherwise it is only known (a first report, a box
+        catching up, a show being walked bit by bit): the baseline, never
+        a row. Counted in the log, never titled."""
+        now = time.time()
+        targets = {e["id"]: e["target"] for s in self.doc()["sections"]
+                   for e in s["entries"]}
+        pnew = prev.get("newest") if isinstance(prev.get("newest"), dict) \
+            else {}
+        pst = prev.get("status") if isinstance(prev.get("status"), dict) \
+            else {}
+        pst = pst.get("entries") if isinstance(pst.get("entries"), dict) \
+            else {}
+        made = 0
+        for eid, x in newest.items():
+            kind = box_news_kind(targets.get(eid))
+            if not kind:
+                continue
+            if db.execute("SELECT 1 FROM news WHERE entry_id=? AND item=?",
+                          (eid, x["id"])).fetchone():
+                db.execute("UPDATE news SET seen_at=?, title=COALESCE("
+                           "title, ?) WHERE entry_id=? AND item=?",
+                           (now, x["title"], eid, x["id"]))
+                continue
+            was = pnew.get(eid) if isinstance(pnew.get(eid), dict) else {}
+            st = pst.get(eid) if isinstance(pst.get(eid), dict) else {}
+            event = bool(was.get("id")) and was["id"] != x["id"] \
+                and st.get("state") in ("done", "walked")
+            db.execute("INSERT INTO news VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (eid, x["id"], kind, x["title"], now, now, int(event)))
+            made += event
+        if made:
+            cfg.log(f"news: box {box_id}: {made} new item(s)")
+            self._news_prune(db, now)
+
+    def _news_add(self, db, entry_id, kind, items, now):
+        """Rows in the feed: items [(id, title)] newest first (the newest
+        gets the highest rowid: the order within one moment)."""
+        n = 0
+        for item, title in reversed(items):
+            t = title[:TITLE_MAX] if isinstance(title, str) and title \
+                else None
+            n += db.execute(
+                "INSERT INTO news VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT"
+                "(entry_id, item) DO NOTHING",
+                (entry_id, str(item)[:64], kind, t, now, now)).rowcount
+        return n
+
+    def news_listed(self, entry_id, items):
+        """The lister found new episodes of an NRK/RSS entry: [(id,
+        title)], newest first. -> how many were new here."""
+        now = time.time()
+        with self.tx() as db:
+            if entry_id not in entry_ids(self.doc()):
+                return 0
+            n = self._news_add(db, entry_id, "episode", items, now)
+            self._news_prune(db, now)
+        if n:
+            cfg.log(f"news: {entry_id}: {n} new episode(s) listed")
+        return n
+
+    def _news_prune(self, db, now):
+        """30 days, 200 rows: an older or surplus row leaves the feed (it
+        stays known while a box still names it as its newest); a row no
+        box has named for 30 days, or of an entry no longer in the
+        library, goes."""
+        cut = now - NEWS_DAYS * 86400
+        db.execute("UPDATE news SET event=0 WHERE event=1 AND first_at<?",
+                   (cut,))
+        db.execute("UPDATE news SET event=0 WHERE event=1 AND rowid NOT IN "
+                   "(SELECT rowid FROM news WHERE event=1 ORDER BY "
+                   "first_at DESC, rowid DESC LIMIT ?)", (NEWS_MAX,))
+        db.execute("DELETE FROM news WHERE seen_at<? AND event=0", (cut,))
+        known = entry_ids(self.doc())
+        gone = [r["entry_id"] for r in db.execute(
+            "SELECT DISTINCT entry_id FROM news")
+            if r["entry_id"] not in known]
+        db.executemany("DELETE FROM news WHERE entry_id=?",
+                       [(i,) for i in gone])
+
+    def news_events(self, now=None):
+        """The feed's rows, newest first: [{entry, item, kind, title, at,
+        seq}] of the last NEWS_DAYS days, at most NEWS_MAX."""
+        now = time.time() if now is None else now
+        return [{"entry": r["entry_id"], "item": r["item"],
+                 "kind": r["kind"], "title": r["title"], "at": r["first_at"],
+                 "seq": r["rowid"]} for r in self._q(
+            "SELECT rowid, * FROM news WHERE event=1 AND first_at>=? "
+            "ORDER BY first_at DESC, rowid DESC LIMIT ?",
+            (now - NEWS_DAYS * 86400, NEWS_MAX))]
+
+    def news_items(self):
+        """{entry id: {item: (event, first_at, rowid)}} - every item known,
+        for 'is a box's newest this one or a later one'."""
+        out = {}
+        for r in self._q("SELECT rowid, entry_id, item, event, first_at "
+                         "FROM news"):
+            out.setdefault(r["entry_id"], {})[r["item"]] = (
+                bool(r["event"]), r["first_at"], r["rowid"])
+        return out
+
+    def news_boxes(self):
+        """[{id, name, online, last_seen, report}] in the boxes' order."""
+        return [{"id": r["id"], "name": r["name"],
+                 "online": self.online(r["id"], r["last_seen"]),
+                 "last_seen": r["last_seen"],
+                 "report": json.loads(r["report"]) if r["report"] else {}}
+                for r in self._q("SELECT id, name, last_seen, report FROM "
+                                 "boxes ORDER BY created_at")]
 
     # --- bookmarks (phase 5) ----------------------------------------------------
     def _save_bookmarks(self, db, box_id, bm):

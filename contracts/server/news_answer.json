@@ -1,0 +1,36 @@
+{
+  "as_of": 1797000000.5,
+  "problems": [
+    {"key": "parked:a2b3c4d5", "kind": "parked", "entry": "a2b3c4d5", "name": "Coco",
+     "image": "cover:9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c", "image_v": 1,
+     "since": null, "server": false, "boxes": [{"id": "bx1", "name": "Stua"}]},
+    {"key": "away:bx2", "kind": "away", "entry": null, "name": null, "image": null, "image_v": null,
+     "since": 1796900000.0, "server": false, "boxes": [{"id": "bx2", "name": "Hytta"}]},
+    {"key": "storytel", "kind": "storytel", "entry": null, "name": null, "image": null, "image_v": null,
+     "since": null, "server": true, "boxes": [{"id": "bx1", "name": "Stua"}]}
+  ],
+  "rows": [
+    {"key": "345d0c93:l_6", "kind": "episode", "entry": "345d0c93", "name": "Barnetimen for de minste",
+     "image": "cover:8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b", "image_v": 1,
+     "titles": ["Nissen som mistet skjegget"], "count": 1, "user": null, "at": 1796995920.0,
+     "streamed": false,
+     "boxes": [{"id": "bx1", "name": "Stua", "state": "have"},
+               {"id": "bx3", "name": "Sverre", "state": "wait"}]},
+    {"key": "7c1e9a20:4rOoJ6Egrf8K2IrywzwOMk", "kind": "episode", "entry": "7c1e9a20", "name": "Kokosbananas",
+     "image": null, "image_v": null, "titles": ["Episode 13", "Episode 12"], "count": 2, "user": null,
+     "at": 1796993880.0, "streamed": false,
+     "boxes": [{"id": "bx1", "name": "Stua", "state": "walked"},
+               {"id": "bx3", "name": "Sverre", "state": "unknown"}]},
+    {"key": "c0ffee12:5411", "kind": "book", "entry": "c0ffee12", "name": "Kaptein Sabeltann",
+     "image": null, "image_v": null, "titles": ["Kaptein Sabeltann og skatten i Kjuttaviga"], "count": 1,
+     "user": null, "at": 1796992800.0, "streamed": false,
+     "boxes": [{"id": "bx3", "name": "Sverre", "state": "wait"}]},
+    {"key": "b16b00b5:b16b00b5", "kind": "playlist", "entry": "b16b00b5", "name": "Juleturen",
+     "image": null, "image_v": null, "titles": ["Juleturen"], "count": 1, "user": "pappa",
+     "at": 1796922120.0, "streamed": false,
+     "boxes": [{"id": "bx1", "name": "Stua", "state": "have"}]},
+    {"key": "5eed5eed:3f1a9c0b2d4e", "kind": "episode", "entry": "5eed5eed", "name": "Strømmes",
+     "image": null, "image_v": null, "titles": [null], "count": 1, "user": null,
+     "at": 1796920000.0, "streamed": true, "boxes": []}
+  ]
+}
