@@ -667,8 +667,6 @@ const GLYPH = {
   folder: SVG('<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5'
               + 'a2 2 0 01-2-2z"/>'),
   chevron: SVG('<path d="M9 6l6 6-6 6"/>'),
-  offline: SVG('<path d="M2 2l20 20"/><path d="M8.5 16.5a5 5 0 017 0"/>'
-               + '<path d="M5 12.9a10 10 0 015.2-2.8"/><path d="M12 20h.01"/>'),
 };
 function entryGlyph(e) {
   const k = entryKind(e.target);
@@ -3268,8 +3266,9 @@ $("#btn-srv-soloist-remove").addEventListener("click", async () => {
 /* --- what needs the parent (AM-185) ----------------------------------------
    Say nothing when all is well; one short orange line for each thing a
    parent must fix, naming the box, and a tap goes where it is fixed. One
-   line per box at most: a box not seen for a week says only that (what it
-   last said is old news). `storytel` on a box is its own report's login
+   line per box at most. A box not seen for a week says nothing at all: away
+   is normal (nobody has listened for a while - the owner, 2026-12-21), and
+   what it last said is old news. `storytel` on a box is its own report's login
    state; `refused` on the server's GET /storytel/status is the server's. */
 const ATTN_AWAY_S = 7 * 86400;
 const ATTN_LOW_DISK = 1e9;
@@ -3285,9 +3284,8 @@ function attentionLines(boxes, pending, story, now) {
     const away = !b.online && typeof b.last_seen === "number" ? now - b.last_seen : 0;
     const free = b.disk && typeof b.disk.free === "number" ? b.disk.free : null;
     let text = "";
-    if (away > ATTN_AWAY_S) {
-      text = T("{box}: not seen for {n} days", { box: b.name, n: Math.floor(away / 86400) });
-    } else if (b.storytel === "refused") {
+    if (away > ATTN_AWAY_S) continue;
+    if (b.storytel === "refused") {
       text = T("{box}: Storytel login refused", { box: b.name });
     } else if (free !== null && free < ATTN_LOW_DISK) {
       text = T("{box}: under 1 GB free", { box: b.name });
@@ -3419,13 +3417,6 @@ function newsDay(ts, now) {
   return d.toLocaleDateString(I18N && I18N.lang() === "no" ? "nb-NO" : "en-GB",
                               { day: "numeric", month: "long" });
 }
-/* the same inside a sentence ("siden i går 18:02") */
-function newsWhen(ts, now) {
-  const ago = newsDaysAgo(ts, now);
-  let w = newsDay(ts, now);
-  if (ago <= 1 || (I18N && I18N.lang() === "no")) w = w.toLowerCase();
-  return ago < 7 ? w + " " + hhmm(new Date(ts * 1000)) : w;
-}
 
 function newsLine(r) {
   const n = r.count || 1, t = (r.titles || [])[0];
@@ -3502,13 +3493,6 @@ async function newsOpenEntry(id) {
 
 function problemRow(p) {
   const chips = (p.boxes || []).map((b) => ["bad", "! " + b.name]);
-  if (p.kind === "away") {
-    const b = (p.boxes || [])[0] || {};
-    return newsRow({ trouble: true, chips, title: b.name || "?",
-      line: T("Not online since {when}", { when: newsWhen(p.since, new Date()) }),
-      cover: newsCover(null, GLYPH.offline),
-      go: () => attentionGo({ go: "box", id: b.id }) });
-  }
   if (p.kind === "storytel") {
     return newsRow({ trouble: true, chips, title: "Storytel",
       line: p.server ? T("The server's Storytel login was refused")

@@ -643,7 +643,6 @@
     // AM-185: the short orange lines at the top, and a linked box's own page
     "Server: Storytel login refused": "Serveren: Storytel-innloggingen ble avvist",
     "{box}: waiting for approval": "{box}: venter på godkjenning",
-    "{box}: not seen for {n} days": "{box}: ikke sett på {n} dager",
     "{box}: Storytel login refused": "{box}: Storytel-innloggingen ble avvist",
     "{box}: under 1 GB free": "{box}: under 1 GB ledig",
     "The login is kept on the server": "Innloggingen ligger på serveren",
@@ -736,7 +735,6 @@
     "Thursday": "Torsdag",
     "Friday": "Fredag",
     "Saturday": "Lørdag",
-    "Not online since {when}": "Har ikke vært på nett siden {when}",
     "The server's Storytel login was refused": "Serverens Storytel-innlogging ble avvist",
     "The Storytel login was refused": "Storytel-innloggingen ble avvist",
     "The box can't get it — the download is on hold": "Boksen får den ikke — nedlastingen er satt på vent",

@@ -4,11 +4,12 @@ parent, over the last 30 days and every box (GET /news).
 Two parts, both computed when the app asks (nothing here runs on a timer):
 
 problems  live from the boxes' last reports, gone by themselves once fixed:
-          an entry parked on a box (its status `parked`), a box not seen
-          for more than 24 h, Storytel refused (a box's report says so, or
-          the server's own login is refused: then every box with a
-          Storytel entry). A box away that long says only that (what it
-          last said is old news - the attention lines' rule).
+          an entry parked on a box (its status `parked`), Storytel
+          refused (a box's report says so, or the server's own login is
+          refused: then every box with a Storytel entry). A box not seen
+          for more than 24 h says nothing: away is normal (a box nobody
+          has listened to for a while), and what it last said is old news.
+          The owner, 2026-12-21.
 rows      the store's news rows (store.py: written when the server learns
           something - a listing refreshed, profiles applied, a report
           saved), one per new thing, with a chip per box that has the
@@ -64,10 +65,7 @@ def _problem(key, kind, boxes, e=None, since=None, server=False):
 def problems(boxes, entries, ticks, now, server_storytel_refused=False):
     out, here = [], []
     for b in boxes:
-        if _away(b, now):
-            out.append(_problem("away:" + b["id"], "away", [_who(b)],
-                                since=b["last_seen"]))
-        else:
+        if not _away(b, now):
             here.append(b)
     parked = {}
     for b in here:

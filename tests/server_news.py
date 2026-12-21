@@ -22,10 +22,10 @@ GET /news). Feeds and Spotify are stubbed: no outside network.
     is "walked" (Soloist fetches as it plays: never "have"); a box that
     sends no `newest` (older) is "unknown"; a box reaching a known item
     makes no second row, and its chip turns "have".
- 6. problems: parked (per entry, a chip per box), a box away > 24 h (and
-    then nothing else about it), Storytel refused (a box's report, or the
+ 6. problems: parked (per entry, a chip per box), Storytel refused (a box's report, or the
     server's own login: the boxes with a Storytel entry) - and each goes
-    away when fixed.
+    away when fixed. A box away > 24 h is none, and nothing else about it
+    is either.
  7. caps: 30 days, 200 rows; a row of an entry gone from the library goes.
  8. the route: the contract's shape (contracts/server/news_answer.json),
     no-store, the host check; no title and no secret in the log."""
@@ -293,8 +293,9 @@ with STORE.tx() as db:
                (time.time() - 25 * 3600, IB))
 STORE._held.pop(IB, None)
 p = probs()
-assert p[f"away:{IB}"]["since"] < time.time() - 24 * 3600
-assert f"parked:{SH}" not in p, "a box away says only that"
+assert f"away:{IB}" not in p and not any(k.startswith("away") for k in p), \
+    "a box away is no problem (the owner, 2026-12-21)"
+assert f"parked:{SH}" not in p, "a box away says nothing, not even old news"
 conf, left = storytel.configured, storytel.cooldown_left
 storytel.configured, storytel.cooldown_left = (lambda: True), (lambda: 3600)
 p = probs()["storytel"]
@@ -303,8 +304,8 @@ storytel.configured, storytel.cooldown_left = conf, left
 report(A, {}, {})
 report(B, {}, {})                         # back: the report touches last_seen
 assert probs() == {}, "fixed: gone by themselves"
-print("6. problems: parked, away > 24 h, Storytel refused - and gone when "
-      "fixed OK")
+print("6. problems: parked, Storytel refused - a box away > 24 h says "
+      "nothing - and gone when fixed OK")
 
 # 7 -------------------------------------------------------------------------
 n = STORE.news_listed(E["Barnetimen"], [(f"many{i}", None) for i in range(205)])
@@ -340,7 +341,7 @@ assert {x["entry"] for x in r["rows"]} == {E["Barnetimen"], E["Strømmes"]}, \
     r["rows"]
 FX = load("news_answer.json")
 same_shape(FX, r, "GET /news")
-assert {p["kind"] for p in FX["problems"]} == {"parked", "away", "storytel"}
+assert {p["kind"] for p in FX["problems"]} == {"parked", "storytel"}
 assert {x["kind"] for x in FX["rows"]} == {"episode", "book", "playlist"}
 assert {c["state"] for x in FX["rows"] for c in x["boxes"]} == \
     {"have", "wait", "walked", "unknown"}

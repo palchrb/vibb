@@ -6,10 +6,11 @@ needs the parent), and a linked box's own Storytel card.
 app (the real app.js under node, fed contracts/server/boxes_answer.json)
  1. all well = no line at all;
  2. a line each for: the server's Storytel login refused (`refused` on
-    GET /storytel/status), a pending box, a box not seen for over 7 days,
-    a box whose report says Storytel `refused`, a box under 1 GB free -
-    the box named, the state in a few words; at most one line per box (not
-    seen wins: what it last said is old news);
+    GET /storytel/status), a pending box, a box whose report says
+    Storytel `refused`, a box under 1 GB free - the box named, the state in
+    a few words; at most one line per box. A box not seen for over 7 days
+    gets no line at all, not even for what its last report said (away is
+    normal - the owner, 2026-12-21 - and that report is old news);
  3. the lines are drawn under the picker and tap through to Settings (the
     box's sheet, the Boxes card or the Storytel card);
  4. the box's own page, linked (`managed`): the Storytel card says the
@@ -229,7 +230,6 @@ else:
     assert srv["cases"][2] == [
         "Server: Storytel login refused",
         "barnerommet: waiting for approval",
-        "stua: not seen for 9 days",
         "hytta: Storytel login refused",
         "kjøkken: under 1 GB free",
     ], srv["cases"][2]
@@ -238,13 +238,13 @@ else:
     print("2. a short line per thing to fix, the box named, one per box OK")
     # 3
     d = srv["drawn"]
-    assert d["hidden"] is False and [x[0] for x in d["lines"]] == ["BUTTON"] * 5, d
+    assert d["hidden"] is False and [x[0] for x in d["lines"]] == ["BUTTON"] * 4, d
     assert [x[1] for x in d["lines"]] == srv["cases"][2]
     go = srv["go"]
     assert all(g["clicked"] == ["settings"] for g in go), go
     assert go[0]["scrolled"] == ["storytel-card"] and go[1]["scrolled"] == ["boxes-card"], go
-    assert go[2]["sheet"].startswith("stua") and go[3]["sheet"].startswith("hytta") \
-        and go[4]["sheet"].startswith("kjøkken"), go
+    assert go[2]["sheet"].startswith("hytta") \
+        and go[3]["sheet"].startswith("kjøkken"), go
     print("3. drawn as buttons; a tap opens Settings at the box, Boxes or Storytel OK")
 
     # 4

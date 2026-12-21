@@ -14,7 +14,8 @@ contract answer (contracts/server/news_answer.json).
     Sverre" (orange), "↓ Stua" for a walked Spotify show (neutral, never
     the green ✓), a bare name when the box cannot say; the legend names
     the marks shown.
- 3. a box away: "Har ikke vært på nett siden i går HH:MM".
+ 3. a box away is no problem (the server sends none): the problems
+    are the parked entry and Storytel only.
  4. fetches: once at load (with the phone's tz), not again on a refresh
     within 10 s, at once when the sheet opens; never on a timer of its own.
  5. a tap on a row opens the entry's own sheet in the Library tab; a tap on
@@ -116,7 +117,6 @@ const at = (days, h, m) => (mid.getTime() - days * 86400000) / 1000 + h * 3600 +
 const NEWS = IN.news;
 const WHEN = [[0, 7, 12], [0, 6, 40], [1, 18, 2], [3, 12, 0], [10, 9, 30]];
 NEWS.rows.forEach((r, i) => { r.at = at(...WHEN[i]); });
-NEWS.problems.find((p) => p.kind === "away").since = at(1, 18, 2);
 const LIBDOC = { version: 1, sections: [{ id: "s", name: "Alt", entries: NEWS.rows.map((r) => (
   { id: r.entry, name: r.name, target: "https://example.org/" + r.entry + ".xml",
     order: "auto", cache: 3, resume: true })) }] };
@@ -134,7 +134,7 @@ global.fetch = async (path) => {
 (0, eval)(fs.readFileSync(process.env.I18N, "utf8"));
 let src = fs.readFileSync(process.env.APPJS, "utf8");
 src += `
-;globalThis.__t = { loadNews, openNews, loadBoxes, newsDay, newsWhen, newsBadgeCount,
+;globalThis.__t = { loadNews, openNews, loadBoxes, newsDay, newsBadgeCount,
   get NEWS() { return NEWS; }, set NEWS_AT(v) { NEWS_AT = v; }, closeSheets };`;
 (0, eval)(src);
 const t = globalThis.__t;
@@ -198,7 +198,6 @@ function sheet() {
   // labels
   out.days = [t.newsDay(at(0, 9, 0), new Date()), t.newsDay(at(1, 9, 0), new Date()),
               t.newsDay(at(10, 9, 0), new Date())];
-  out.when = t.newsWhen(at(1, 18, 2), new Date());
   // 6. storage that throws
   THROW = true;
   t.NEWS_AT = 0; await t.loadNews(); await flush();
@@ -246,7 +245,7 @@ else:
         trouble[0]["line"] == "Boksen får den ikke — nedlastingen er satt på vent"
     assert all(c[0] == "chip bad" and c[1].startswith("! ") for r in trouble
                for c in r["chips"]), trouble
-    assert trouble[2]["line"] == "Serverens Storytel-innlogging ble avvist"
+    assert trouble[1]["line"] == "Serverens Storytel-innlogging ble avvist"
     news = [r for r in o["rows"] if "trouble" not in r["cls"]]
     lines = {r["title"]: r for r in news}
     ep, show, book, pl, stream = (lines[r["name"]] for r in rows)
@@ -267,12 +266,11 @@ else:
     print("2. Trenger deg first, then by day; one row per thing, the chips, "
           "↓ never ✓, the legend OK")
     # 3
-    away = trouble[1]
-    assert away["title"] == "Hytta" and away["line"].startswith(
-        "Har ikke vært på nett siden i går 18:02"), away
+    assert [r["title"] for r in trouble] == ["Coco", "Storytel"], \
+        ("a box away is not a problem", [r["title"] for r in trouble])
+    assert "Hytta" not in json.dumps(o), "the away box is named nowhere"
     assert out["days"][:2] == ["I dag", "I går"]
-    assert out["when"] == "i går 18:02", out["when"]
-    print("3. a box away: since when, in words OK")
+    print("3. a box away is no problem: parked and Storytel only OK")
     # 4
     assert len(out["boot"]) == 1 and out["boot"][0] in ("/news?tz=60", "/news?tz=120"), out["boot"]
     assert out["afterRefresh"] == 1, "a refresh within 10 s asks nothing more"

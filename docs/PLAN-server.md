@@ -237,8 +237,10 @@ days, all boxes). Built:
   30 days / 200 rows in the feed; a row no box names for 30 days, or of an entry gone, is deleted.
 - **`GET /news?tz=<minutes east of UTC>`** (PWA port, the host check like every PWA route) ->
   `{as_of, problems, rows}` (`contracts/server/news_answer.json`). Problems, live from the last reports and
-  gone when fixed: an entry `parked` on a box, a box away > 24 h (then nothing else about it), Storytel
-  refused (a box's report, or the server's own login: then every box with a Storytel entry). Rows: one per
+  gone when fixed: an entry `parked` on a box, Storytel refused (a box's report, or the server's own
+  login: then every box with a Storytel entry). A box away > 24 h raises nothing, not even what its last
+  report said (owner 2026-12-21: away is normal - nobody has listened for a while); the same for the
+  orange lines under the box picker (away > 7 days). "Last seen" in grey stays. Rows: one per
   new thing, several of one entry on one (phone's) day with the same chips coalesced; per box that has the
   entry ticked `have` (its newest is this item or later: the listing's order for NRK/RSS, else when the
   server first saw it; a playlist: status `done`), `walked` (a Spotify show under Soloist: walked, not known

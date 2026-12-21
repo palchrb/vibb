@@ -4,8 +4,6 @@
     {"key": "parked:a2b3c4d5", "kind": "parked", "entry": "a2b3c4d5", "name": "Coco",
      "image": "cover:9b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c", "image_v": 1,
      "since": null, "server": false, "boxes": [{"id": "bx1", "name": "Stua"}]},
-    {"key": "away:bx2", "kind": "away", "entry": null, "name": null, "image": null, "image_v": null,
-     "since": 1796900000.0, "server": false, "boxes": [{"id": "bx2", "name": "Hytta"}]},
     {"key": "storytel", "kind": "storytel", "entry": null, "name": null, "image": null, "image_v": null,
      "since": null, "server": true, "boxes": [{"id": "bx1", "name": "Stua"}]}
   ],
