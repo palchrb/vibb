@@ -2418,27 +2418,8 @@ async function loadSystem() {
     /* AM-153: the box's own ledger of what each charge lasted — the only
        battery measurement there is (the PiSugar has no current sensor) */
     const bl = await api("/battery/ledger");
-    const dur = (s) => {
-      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-      return h ? T("{h} h {m} min", { h, m }) : `${m} min`;
-    };
-    const span = (a, b) => (a == null || b == null) ? ""
-      : `, ${Math.round(a)} → ${Math.round(b)} %`;
-    const cur = bl.current, hist = bl.history || [];
-    if (cur) {
-      rows.push([T("This charge"),
-        T("{t} on", { t: dur(cur.on_s) }) + span(cur.start_pct, cur.last_pct)]);
-    }
-    if (hist.length) {
-      const last = hist[hist.length - 1];
-      /* what it went to: the playing kinds that got a minute or more */
-      const by = [["bt", "Bluetooth"], ["local", T("Built-in")], ["sonos", "Sonos"]]
-        .filter(([k]) => last.by[k] >= 60)
-        .map(([k, name]) => `${name} ${dur(last.by[k])}`);
-      rows.push([T("Last charge"), dur(last.on_s)
-        + (by.length ? ` (${by.join(", ")})` : "")
-        + span(last.start_pct, last.end_pct)]);
-    }
+    const hist = bl.history || [];
+    rows.push(...chargeRows(bl.current, hist[hist.length - 1]));
   } catch (e) { /* an older daemon has no such endpoint */ }
   if (sys.disk) {
     rows.push([T("SD card free"), T("{free} of {total}",
@@ -2455,13 +2436,8 @@ async function loadSystem() {
        the hours of audio it has played over Bluetooth */
     const bc = await api("/bt/crashes");
     if (!bc.disabled) {
-      const h = Math.round(bc.bt_play_s / 360) / 10;
-      rows.push([T("Bluetooth crashes"),
-        T("{n} in {h} h of Bluetooth", { n: bc.count, h })]);
-      if (bc.count) {
-        const last = bc.events[bc.events.length - 1];
-        rows.push([T("Last crash"), new Date(last.at * 1000).toLocaleString()]);
-      }
+      const last = bc.events[bc.events.length - 1];
+      rows.push(...btCrashRows(bc.count, bc.bt_play_s, last && last.at));
     }
   } catch (e) { /* an older daemon has no such endpoint */ }
   $("#spotify-current").textContent = sys.spotify_open
@@ -2964,18 +2940,59 @@ function renderPicker() {
 }
 
 /* name: value rows about a box (its card on the player tab, its sheet) */
+/* AM-153 and AM-149 in rows: what this charge and the last one lasted,
+   and the Bluetooth crashes against the hours of Bluetooth audio. The
+   box's own card (from /battery/ledger and /bt/crashes) and a box's facts
+   in server mode (its report's `stats`) say them the same way. */
+function chargeDur(s) {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? T("{h} h {m} min", { h, m }) : `${m} min`;
+}
+function chargeRows(cur, last) {
+  const span = (a, b) => (a == null || b == null) ? ""
+    : `, ${Math.round(a)} → ${Math.round(b)} %`;
+  const rows = [];
+  if (cur && typeof cur.on_s === "number") {
+    rows.push([T("This charge"),
+      T("{t} on", { t: chargeDur(cur.on_s) }) + span(cur.start_pct, cur.last_pct)]);
+  }
+  if (last && typeof last.on_s === "number") {
+    /* what it went to: the playing kinds that got a minute or more */
+    const lby = last.by || {};
+    const by = [["bt", "Bluetooth"], ["local", T("Built-in")], ["sonos", "Sonos"]]
+      .filter(([k]) => lby[k] >= 60)
+      .map(([k, name]) => `${name} ${chargeDur(lby[k])}`);
+    rows.push([T("Last charge"), chargeDur(last.on_s)
+      + (by.length ? ` (${by.join(", ")})` : "")
+      + span(last.start_pct, last.end_pct)]);
+  }
+  return rows;
+}
+function btCrashRows(count, playS, lastAt) {
+  if (typeof count !== "number" || typeof playS !== "number") return [];
+  const h = Math.round(playS / 360) / 10;
+  const rows = [[T("Bluetooth crashes"), T("{n} in {h} h of Bluetooth", { n: count, h })]];
+  if (count && typeof lastAt === "number") {
+    rows.push([T("Last crash"), new Date(lastAt * 1000).toLocaleString()]);
+  }
+  return rows;
+}
+
 function boxFacts(b, dl) {
   dl.textContent = "";
   const rows = [];
+  const st = b.stats || {};
   const bat = boxBattery(b);
   if (bat) {
     rows.push([T("Battery"), `${Math.round(bat.battery)}%`
       + (bat.plugged ? ` (${T("charging")})` : "")]);
   }
+  if (st.charge) rows.push(...chargeRows(st.charge.current, st.charge.last));
   if (b.disk && typeof b.disk.free === "number") {
     rows.push([T("SD card free"), T("{free} of {total}",
       { free: fmtBytes(b.disk.free), total: fmtBytes(b.disk.total) })]);
   }
+  if (st.bt) rows.push(...btCrashRows(st.bt.count, st.bt.bt_play_s, st.bt.last_at));
   // copies kept for entries taken off this box (hidden, still on its card)
   const kept = b.retained;
   if (kept && kept.count > 0 && typeof kept.bytes === "number") {

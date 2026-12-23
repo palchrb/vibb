@@ -84,6 +84,18 @@ same_shape({k: v for k, v in rep.items() if k != "bookmarks"}, kept,
 # "Nytt": the box's newest item per entry is kept as sent (`unsure` only
 # where the box says so)
 assert kept["newest"] == REP["newest"], kept["newest"]
+# the box's ledgers (AM-149/153): kept as sent; numbers only, junk dropped
+assert kept["stats"] == REP["stats"], kept["stats"]
+junk = server_store.stats_report({
+    "bt": {"count": True, "bt_play_s": 5}, "extra": "x",
+    "charge": {"current": {"on_s": 60, "start_pct": 300, "last_pct": "77",
+                           "who": "x"},
+               "last": {"on_s": 9, "by": {"bt": 61, "evil": 1, "local": None}}}})
+assert junk == {"bt": None, "charge": {
+    "current": {"on_s": 60, "start_pct": None, "last_pct": None},
+    "last": {"on_s": 9, "by": {"bt": 61, "local": 0, "sonos": 0},
+             "start_pct": None, "end_pct": None}}}, junk
+assert server_store.stats_report("x") is None
 st, _h, r = box("POST", "state", dict(rep, bookmarks=None), auth=tok)
 assert st == 200 and set(r) == {"need"}, (st, r)
 st, _h, r = pwa("GET", f"/library/status?box={bid}")
@@ -97,7 +109,7 @@ st, _h, r = pwa("GET", "/boxes")
 assert st == 200, st
 same_shape(BOXES, r, "GET /boxes")
 mine = [b for b in r["boxes"] if b["id"] == bid][0]
-for k in ("battery", "disk", "retained", "sw"):
+for k in ("battery", "disk", "retained", "sw", "stats"):
     assert mine[k] == REP[k], (k, mine[k])
 assert [p["pair_id"] for p in r["pending"]] == [pending], r["pending"]
 print("5. GET /boxes has the file's keys; the report passes through OK")

@@ -86,8 +86,15 @@ most every 5 min while linked):
  "media": [{"collection", "path", "files", "bytes"}], "disk": {"free", "total"},
  "battery": {"pct", "charging"} | null, "sw": "<short hash> (<branch>)" | null, "engine": "soloist|golibrespot",
  "storytel": "ok|none|refused", "soloist": "<state>", "host": "<name>.local", "name": "<box name>",
- "retained": {"count", "bytes"}, "wifi": {"saved": [names], "current": name | null} | null}
+ "retained": {"count", "bytes"}, "wifi": {"saved": [names], "current": name | null} | null,
+ "stats": {"bt": {"count", "bt_play_s", "last_at"} | null,
+           "charge": {"current": {"on_s", "start_pct", "last_pct"} | null,
+                      "last": {"on_s", "by": {"bt", "local", "sonos"}, "start_pct", "end_pct"} | null} | null}}
 ```
+
+`stats` (2026-12-23): the box's Bluetooth crash count (AM-149) and charge ledger (AM-153) in short,
+from the daemon's in-memory summaries, so the box's facts in the server's phone app show the same
+rows as the box's own card. Numbers only (store.stats_report); `/boxes` passes it through.
 
 No secrets. The names of the box's saved Wi-Fi networks and the one it is on are reported (owner
 2026-12-08, AM-188, reversing the earlier "no SSIDs"); never a password.

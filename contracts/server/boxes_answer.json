@@ -11,6 +11,14 @@
       "sw": "ee3d7be (server)",
       "retained": {"count": 1, "bytes": 52428800},
       "storytel": "ok",
+      "stats": {
+        "bt": {"count": 2, "bt_play_s": 228240, "last_at": 1796096460.0},
+        "charge": {
+          "current": {"on_s": 51600, "start_pct": 100, "last_pct": 77},
+          "last": {"on_s": 147900, "by": {"bt": 22200, "local": 0, "sonos": 0},
+                   "start_pct": 100, "end_pct": 4}
+        }
+      },
       "bookmarks": {"count": 12, "at": 1796721600.5},
       "remote": true
     }

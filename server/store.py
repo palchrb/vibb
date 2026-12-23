@@ -123,7 +123,7 @@ _MIGRATIONS = {
 REPORT_KEYS = ("library_version", "status", "covers", "media", "disk",
                "battery", "sw", "engine", "storytel", "soloist", "host",
                "name", "retained", "wifi", "settings", "soloist_key",
-               "bookmarks", "newest")
+               "bookmarks", "newest", "stats")
 WIFI_PENDING_MAX = 20      # waiting networks per box
 # What a box may say about the Soloist key the server delivered.
 KEY_RESULTS = ("applied", "removed", "own", "skipped", "failed")
@@ -167,6 +167,47 @@ def wifi_report(raw):
     cur = raw.get("current")
     return {"saved": sorted({n for n in saved if ssid_ok(n)})[:50],
             "current": cur if ssid_ok(cur) else None}
+
+
+def _n(v, lo=0, hi=1e10):
+    """A number in [lo, hi], else None (a bool is no number)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) \
+            or v != v or not lo <= v <= hi:
+        return None
+    return v
+
+
+def stats_report(raw):
+    """A report's `stats` as kept: {bt: {count, bt_play_s, last_at} |
+    None, charge: {current: {on_s, start_pct, last_pct} | None, last:
+    {on_s, by: {bt, local, sonos}, start_pct, end_pct} | None} | None} -
+    numbers only, every other key dropped; else None (an older box)."""
+    if not isinstance(raw, dict):
+        return None
+    out = {"bt": None, "charge": None}
+    bt = raw.get("bt")
+    if isinstance(bt, dict) and _n(bt.get("count"), 0, 1e6) is not None \
+            and _n(bt.get("bt_play_s")) is not None:
+        out["bt"] = {"count": int(bt["count"]),
+                     "bt_play_s": int(bt["bt_play_s"]),
+                     "last_at": _n(bt.get("last_at"))}
+    ch = raw.get("charge")
+    if isinstance(ch, dict):
+        cur, last = ch.get("current"), ch.get("last")
+        out["charge"] = {"current": None, "last": None}
+        if isinstance(cur, dict) and _n(cur.get("on_s")) is not None:
+            out["charge"]["current"] = {
+                "on_s": _n(cur.get("on_s")),
+                "start_pct": _n(cur.get("start_pct"), 0, 100),
+                "last_pct": _n(cur.get("last_pct"), 0, 100)}
+        if isinstance(last, dict) and _n(last.get("on_s")) is not None:
+            by = last.get("by") if isinstance(last.get("by"), dict) else {}
+            out["charge"]["last"] = {
+                "on_s": _n(last.get("on_s")),
+                "by": {a: _n(by.get(a)) or 0 for a in ("bt", "local", "sonos")},
+                "start_pct": _n(last.get("start_pct"), 0, 100),
+                "end_pct": _n(last.get("end_pct"), 0, 100)}
+    return out
 
 
 def settings_report(raw):
@@ -724,6 +765,9 @@ class Store:
                         "disk": rep.get("disk"), "sw": rep.get("sw"),
                         "retained": rep.get("retained"),
                         "storytel": rep.get("storytel"),
+                        # Bluetooth crashes and the charges, as the box's
+                        # own page shows them (null: an older box)
+                        "stats": rep.get("stats"),
                         # phase 5: how many of its bookmark files are here,
                         # and when the newest came (null: none)
                         "bookmarks": bms.get(r["id"])})
@@ -789,6 +833,8 @@ class Store:
             rep["soloist_key"] = key_report(rep["soloist_key"])
         if "newest" in rep:
             rep["newest"] = newest_report(rep["newest"])
+        if "stats" in rep:
+            rep["stats"] = stats_report(rep["stats"])
         cmap = rep.get("covers") if isinstance(rep.get("covers"), dict) else {}
         cmap = {str(k)[:64]: v for k, v in cmap.items() if covers.is_sha(v)}
         rep["covers"] = cmap

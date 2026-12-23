@@ -168,6 +168,33 @@ assert isinstance(SENT["state"]["newest"], dict)     # "Nytt": library_newest
 assert SENT["state"]["battery"] == {"pct": 64, "charging": False}
 assert [m["collection"] for m in SENT["state"]["media"]] == ["Sanger"]
 assert SENT["state"]["sw"] == REP["sw"], SENT["state"]["sw"]   # AM-187
+# the ledgers' short form: both keys always there (null: a ledger off)
+assert set(SENT["state"]["stats"]) == {"bt", "charge"}, SENT["state"]["stats"]
+
+
+class _Rec:            # btcrash.Recorder.summary's shape
+    def summary(self):
+        return {"events": [{"at": 1.0}, {"at": 1796096460.0}], "count": 2,
+                "bt_play_s": 228240, "since": 0, "per_100h": 0.9}
+
+
+class _Led:            # battledger.Ledger.summary's shape (_view)
+    def summary(self):
+        p = {"start": 0, "boots": 1, "min_pct": 3, "end_pct": None}
+        return {"current": dict(p, on_s=51600, start_pct=100, last_pct=77,
+                                by={"bt": 0, "local": 0, "sonos": 0, "idle": 1}),
+                "history": [dict(p, on_s=1, by={}),
+                            dict(p, on_s=147900, start_pct=100, end_pct=4,
+                                 by={"bt": 22200, "local": 0, "sonos": 0,
+                                     "idle": 9})]}
+
+
+was = daemon._BTCRASH[0], daemon._BATTLEDGER[0]
+daemon._BTCRASH[0], daemon._BATTLEDGER[0] = _Rec(), _Led()
+try:
+    assert daemon._server_stats() == REP["stats"], daemon._server_stats()
+finally:
+    daemon._BTCRASH[0], daemon._BATTLEDGER[0] = was
 print("4. POST state: the report has the file's keys, `retained` and `sw` too OK")
 
 srv.shutdown()

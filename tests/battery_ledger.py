@@ -386,6 +386,11 @@ print("10. bt / local / sonos / idle are told apart; GET /battery/ledger OK")
 app = open(os.path.join(REPO, "pi", "web", "app.js"), encoding="utf-8").read()
 start = app.index('const bl = await api("/battery/ledger");')
 block = app[start:app.index("} catch (e)", start)]
+# the rows' words live in helpers shared with the server's box facts
+# (2026-12-23): take them along
+for fn in ("function chargeDur(", "function chargeRows("):
+    _f = app[app.index(fn):]
+    block = _f[:_f.index("\n}\n") + 3] + block
 HIST = [{"on_s": 600, "start_pct": 100.0, "end_pct": 97.0,
          "by": {"bt": 0, "local": 0, "sonos": 0, "idle": 600}},
         {"on_s": 18240, "start_pct": 100.0, "end_pct": 8.2,

@@ -77,6 +77,7 @@ one = b["boxes"][0]
 assert set(one) == {"id", "name", "host", "online", "last_seen", "battery",
                     "disk", "sw", "retained", "storytel",
                     "remote",                  # phase 4a: remote control
+                    "stats",                   # BT crashes, charges
                     "bookmarks"}, one          # phase 5: count, newest at
 assert one["bookmarks"] is None, "no bookmarks sent yet"
 assert one["remote"] is False, "no wait with c=1 yet"

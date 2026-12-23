@@ -4184,7 +4184,45 @@ def _server_report():
         "name": _box_name(),
         "retained": _serverlink.retained_usage(),
         "wifi": _server_wifi_names(),
+        "stats": _server_stats(),
     }
+
+
+def _server_stats():
+    """The box's own two ledgers in short, for the box's facts in the
+    server's phone app (the same rows as /system's card here): Bluetooth
+    crashes against hours of Bluetooth audio (AM-149), and what this charge
+    and the last one lasted (AM-153). In-memory summaries: no read that
+    wakes anything. A ledger that is off is null."""
+    bt = charge = None
+    try:
+        rec = _BTCRASH[0]
+        if rec is not None:
+            s = rec.summary()
+            ev = s.get("events") or []
+            bt = {"count": s["count"], "bt_play_s": s["bt_play_s"],
+                  "last_at": ev[-1].get("at") if ev else None}
+    except Exception:  # noqa: BLE001 - a fact row is never worth a report
+        bt = None
+    try:
+        led = _BATTLEDGER[0]
+        if led is not None:
+            s = led.summary()
+            cur, hist = s.get("current"), s.get("history") or []
+            last = hist[-1] if hist else None
+            charge = {
+                "current": ({k: cur.get(k) for k in
+                             ("on_s", "start_pct", "last_pct")}
+                            if cur else None),
+                "last": ({"on_s": last.get("on_s"),
+                          "by": {a: (last.get("by") or {}).get(a, 0)
+                                 for a in ("bt", "local", "sonos")},
+                          "start_pct": last.get("start_pct"),
+                          "end_pct": last.get("end_pct")}
+                         if last else None)}
+    except Exception:  # noqa: BLE001
+        charge = None
+    return {"bt": bt, "charge": charge}
 
 
 def _server_wifi_names():
